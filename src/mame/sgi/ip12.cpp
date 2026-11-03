@@ -60,6 +60,7 @@
 #include "int2.h"
 #include "kbd.h"
 #include "light.h"
+#include "sgi_gr1.h"
 #include "pic1.h"
 
 //#define VERBOSE (LOG_GENERAL)
@@ -90,6 +91,7 @@ public:
 		, m_dac(*this, "dac%u", 0U)
 		, m_adc(*this, "adc")
 		, m_gfx(*this, "gfx")
+		, m_gr1(*this, "gr1")
 	{
 	}
 
@@ -105,6 +107,7 @@ protected:
 	void pi4d3x(machine_config &config);
 
 	void ip12_map(address_map &map) ATTR_COLD;
+	void indigo_map(address_map &map) ATTR_COLD;
 	void pi4d3x_map(address_map &map) ATTR_COLD;
 	void pbus_map(address_map &map) ATTR_COLD;
 	void dsp_miscsr_w(u8 data);
@@ -138,7 +141,8 @@ protected:
 	memory_bank_creator m_dsp_bank_y;  // all of the SRAM
 	required_device_array<dac_16bit_r2r_twos_complement_device, 2> m_dac;
 	required_device<sgi_audio_input_device> m_adc;
-	required_device<sgi_lg1_device> m_gfx;
+	optional_device<sgi_lg1_device> m_gfx; // the Indigo's LG1
+	optional_device<sgi_gr1_device> m_gr1; // the 4D/30 and 4D/35's GR1
 
 	u8 m_dsp_miscsr = 0;
 	bool m_dsp_hpc_irq = false;
@@ -459,7 +463,7 @@ void ip12_state::ip12_map(address_map &map)
 
 	map(0x1000'0000, 0x1eff'ffff).lr32([this]() { m_cpu->berr_w(1); return 0; }, "buserror"); // vme
 
-	map(0x1f3f'0000, 0x1f3f'7fff).m(m_gfx, FUNC(sgi_lg1_device::map));
+	// 1f3f'0000-1f3f'7fff // lg1 (indigo_map)
 	// 1f3f'8000-1f3f'ffff // lg2x2 second head
 
 	// 0x1f40'0000-0x1f5'ffff gio slot 0
@@ -495,9 +499,19 @@ void ip12_state::ip12_map(address_map &map)
 	map(0x1fc0'0000, 0x1fc3'ffff).rom().region("prom", 0);
 }
 
+void ip12_state::indigo_map(address_map &map)
+{
+	ip12_map(map);
+
+	map(0x1f3f'0000, 0x1f3f'7fff).m(m_gfx, FUNC(sgi_lg1_device::map));
+}
+
 void ip12_state::pi4d3x_map(address_map &map)
 {
 	ip12_map(map);
+
+	// GR1 in the first of the four 64KiB windows the PROM probes for it
+	map(0x1f00'0000, 0x1f00'7fff).m(m_gr1, FUNC(sgi_gr1_device::map)).mirror(0x8000);
 
 	// a 512KiB PROM (256Kx16): the 4.0.1 Rev C image fills all of it, with
 	// its graphics drivers' tables in the upper half
@@ -686,9 +700,6 @@ void ip12_state::ip12(machine_config &config)
 	mic.add_route(0, m_adc, 1.0, 0);
 	mic.add_route(1, m_adc, 1.0, 1);
 
-
-	SGI_LG1(config, m_gfx);
-	m_gfx->write_vblank().set(m_int, FUNC(sgi_int2_device::lio1_w<sgi_int2_device::LIO1_GIO2>));
 }
 
 void ip12_state::pi4d3x(machine_config &config)
@@ -696,6 +707,13 @@ void ip12_state::pi4d3x(machine_config &config)
 	ip12(config);
 
 	m_pic->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(pi4d3x_pic1));
+
+	// GR1 graphics: FIFO full, geometry engine and vertical retrace on the
+	// INT2 inputs named for them
+	SGI_GR1(config, m_gr1);
+	m_gr1->out_vblank().set(m_int, FUNC(sgi_int2_device::lio1_w<sgi_int2_device::LIO1_GIO2>));
+	m_gr1->out_int().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO1>));
+	m_gr1->out_int_fifo().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO0>));
 
 	// serial port 3
 	// FIXME: HSKO/HSKI/GPI
@@ -739,7 +757,7 @@ static const u16 indigo_nvram[] =
 void ip12_state::indigo(machine_config &config)
 {
 	R3000A(config, m_cpu, 66.0_MHz_XTAL / 2, 32768, 32768);
-	m_cpu->set_addrmap(AS_PROGRAM, &ip12_state::ip12_map);
+	m_cpu->set_addrmap(AS_PROGRAM, &ip12_state::indigo_map);
 	// FIXME: route fpu interrupt via int2
 	m_cpu->set_fpu(r3000a_device::MIPS_R3010A, INPUT_LINE_IRQ0);
 	// IRIX 5.3 idle(): bnez t3 back to the top of its spin on the
@@ -747,6 +765,9 @@ void ip12_state::indigo(machine_config &config)
 	m_cpu->set_idle_branch(0x80015ac8, 0x1560fff2);
 
 	ip12(config);
+
+	SGI_LG1(config, m_gfx);
+	m_gfx->write_vblank().set(m_int, FUNC(sgi_int2_device::lio1_w<sgi_int2_device::LIO1_GIO2>));
 
 	m_pic->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(indigo_pic1));
 	m_nvram->default_data(indigo_nvram, sizeof(indigo_nvram));

@@ -63,6 +63,8 @@ SOUNDS["DAC"] = true
 --------------------------------------------------
 
 --VIDEOS["MC6845"] = true
+VIDEOS["BT431"] = true  -- sgi_gr1.cpp (ip12.cpp: 4D/30, 4D/35)
+VIDEOS["BT45X"] = true  -- sgi_gr1.cpp
 VIDEOS["BT47X"] = true  -- light.cpp (ip20.cpp)
 VIDEOS["MC6845"] = true
 VIDEOS["PS2GIF"] = true
@@ -101,6 +103,7 @@ MACHINES["AT_KEYBC"] = true
 MACHINES["BANKDEV"] = true
 MACHINES["CHESSMACHINE"] = true
 MACHINES["DP8573A"] = true  -- ip20.cpp
+MACHINES["WTL3132"] = true  -- sgi_ge5.cpp (GR1 geometry engine FPU)
 MACHINES["DS1386"] = true
 MACHINES["EDLC"] = true
 MACHINES["EEPROMDEV"] = true
@@ -300,6 +303,14 @@ files{
 	MAME_DIR .. "src/mame/sgi/kbd.h",
 	MAME_DIR .. "src/mame/sgi/light.cpp",
 	MAME_DIR .. "src/mame/sgi/light.h",
+	MAME_DIR .. "src/mame/sgi/sgi_gr1.cpp",
+	MAME_DIR .. "src/mame/sgi/sgi_gr1.h",
+	MAME_DIR .. "src/mame/sgi/sgi_ge5.cpp",
+	MAME_DIR .. "src/mame/sgi/sgi_ge5.h",
+	MAME_DIR .. "src/mame/sgi/sgi_re2.cpp",
+	MAME_DIR .. "src/mame/sgi/sgi_re2.h",
+	MAME_DIR .. "src/mame/sgi/sgi_xmap2.cpp",
+	MAME_DIR .. "src/mame/sgi/sgi_xmap2.h",
 	MAME_DIR .. "src/mame/sgi/vc1.cpp",
 	MAME_DIR .. "src/mame/sgi/vc1.h",
 }
