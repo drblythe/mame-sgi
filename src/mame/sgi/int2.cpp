@@ -174,6 +174,14 @@ template <unsigned N> void sgi_int2_device::vme_w(int state)
 	m_vme[1]->in_w<N>(state);
 }
 
+void sgi_int2_device::vrstat_w(int state)
+{
+	if (state)
+		m_vstatus |= 1U << 0;
+	else
+		m_vstatus &= ~(1U << 0);
+}
+
 void sgi_int2_device::lio_update()
 {
 	for (unsigned l = 0; l < 2; l++)

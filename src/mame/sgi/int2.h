@@ -41,6 +41,9 @@ public:
 	template <unsigned N> void lio0_w(int state);
 	template <unsigned N> void lio1_w(int state);
 	template <unsigned N> void vme_w(int state);
+	// vertical retrace status from the graphics board: bit 0 of the VME
+	// interrupt status register, a level that raises no interrupt
+	void vrstat_w(int state);
 
 	void map(address_map &map) ATTR_COLD;
 
