@@ -499,6 +499,10 @@ void ip12_state::pi4d3x_map(address_map &map)
 {
 	ip12_map(map);
 
+	// a 512KiB PROM (256Kx16): the 4.0.1 Rev C image fills all of it, with
+	// its graphics drivers' tables in the upper half
+	map(0x1fc0'0000, 0x1fc7'ffff).rom().region("prom", 0);
+
 	map(0x1fb8'0d20, 0x1fb8'0d2f).rw(m_scc[2], FUNC(scc85c30_device::ab_dc_r), FUNC(scc85c30_device::ab_dc_w)).umask32(0xff);
 }
 
