@@ -6,9 +6,9 @@
  *
  * TODO:
  *   - z buffer r/w and function
- *   - stipple, dither, raster operations
+ *   - dither, raster operations
  *   - other pixel modes
- *   - line drawing
+ *   - antialiased lines
  */
 
 #include "emu.h"
@@ -263,12 +263,12 @@ void sgi_re2_device::execute()
 
 	case IR_TOPLINE:
 		LOG("ri draw top of anti-aliased line\n");
-		m_state = IDLE;
+		draw_line();
 		break;
 
 	case IR_BOTLINE:
 		LOG("ri draw bottom of anti-aliased line\n");
-		m_state = IDLE;
+		draw_line();
 		break;
 
 	case IR_READBUF:
@@ -344,6 +344,59 @@ void sgi_re2_device::draw_flat_span(unsigned const n)
 		if ((i % n) == 0)
 			increment();
 	}
+
+	m_state = IDLE;
+}
+
+/*
+ * Draw a line: each pixel is written unless outside the screen mask or
+ * rejected by the stipple or window id checks. The stipple pattern's least
+ * significant bit conditions STIPCOUNT pixel writes, then the pattern
+ * rotates right and each following bit conditions REPSTIP pixel writes;
+ * the pattern and count are left in their registers, so the stipple
+ * continues through the segments of a polyline (and the rows of a glyph,
+ * which the microcode draws as lines with the row's bits as the pattern).
+ */
+void sgi_re2_device::draw_line()
+{
+	u32 const mask = (m_reg[REG_AUXMASK] << 24) | m_reg[REG_PIXMASK];
+	u32 const aux = m_nopup ?
+		(m_reg[REG_WIDDATA] << 28) | (m_reg[REG_UAUXDATA] << 24) :
+		(m_reg[REG_WIDDATA] << 28) | ((m_reg[REG_UAUXDATA] & 0x3) << 26) | (m_pupdata << 24);
+
+	while (m_numpix)
+	{
+		m_numpix--;
+
+		bool write = true;
+		if (m_reg[REG_ENABSTIP])
+		{
+			write = BIT(m_stip, 0);
+
+			if (!--m_stipcount)
+			{
+				m_stip = (m_stip >> 1) | (m_stip << 15);
+				m_stipcount = m_reg[REG_REPSTIP];
+			}
+		}
+
+		// TODO: z buffer check, antialiasing
+		if (write && m_clip.contains(m_x >> 14, m_y >> 14))
+		{
+			offs_t const offset = (m_y >> 14) * 0x500 + (m_x >> 14);
+			if (wid(m_ir, offset))
+			{
+				u32 const color = (m_r >> 11) << 0 | (m_g >> 11) << 8 | (m_b >> 11) << 16;
+
+				vram_w(offset, aux | color, mask);
+			}
+		}
+
+		increment();
+	}
+
+	m_reg[REG_STIP] = m_stip;
+	m_reg[REG_STIPCOUNT] = m_stipcount;
 
 	m_state = IDLE;
 }

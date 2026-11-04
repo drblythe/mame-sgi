@@ -125,6 +125,7 @@ protected:
 	// drawing functions
 	void draw_shaded_span();
 	void draw_flat_span(unsigned const n);
+	void draw_line();
 	void read_buffer();
 	void write_buffer();
 
