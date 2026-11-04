@@ -81,7 +81,8 @@ void sgi_re2_device::device_reset()
 {
 	u8 const options = m_options_port->read();
 	m_vram_mask = 0xffffffffU;
-	m_dram_mask = (options & 0x10) ? 0xffffffff : 0;
+	// the z buffer option is fitted when the bit is clear
+	m_dram_mask = (options & 0x10) ? 0 : 0xffffffff;
 
 	m_state = IDLE;
 	m_ir_pending = false;
