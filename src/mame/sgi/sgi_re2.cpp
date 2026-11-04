@@ -460,7 +460,10 @@ void sgi_re2_device::read_buffer()
 {
 	if (m_numpix > 0)
 	{
-		m_reg[REG_RWDATA] = read_pixel((m_y >> 14) * 0x500 + (m_x >> 14));
+		// reads are not clipped, so they can start or run off the screen
+		u32 const x = m_x >> 14;
+		u32 const y = m_y >> 14;
+		m_reg[REG_RWDATA] = (x < 1280 && y < 1024) ? read_pixel(y * 0x500 + x) : 0;
 
 		increment();
 		m_numpix--;
