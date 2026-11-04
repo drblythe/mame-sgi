@@ -364,7 +364,7 @@ void sgi_re2_device::draw_shaded_span()
 			}
 		}
 
-		increment();
+		increment_span();
 	}
 
 	m_state = IDLE;
@@ -393,7 +393,7 @@ void sgi_re2_device::draw_flat_span(unsigned const n)
 		}
 
 		if ((i % n) == 0)
-			increment();
+			increment_color();
 	}
 
 	m_state = IDLE;
@@ -467,6 +467,27 @@ void sgi_re2_device::increment()
 	m_b += m_db;
 }
 
+/*
+ * Spans and the read and write buffer instructions work along the scan line
+ * in Y, one pixel to the right at a time: DX and DY only step lines (the
+ * microcode leaves a line's slopes in them).
+ */
+void sgi_re2_device::increment_span()
+{
+	m_x += 1 << 14;
+	increment_color();
+}
+
+// the color and z values only (flat spans write consecutive pixels)
+void sgi_re2_device::increment_color()
+{
+	m_z += m_dz;
+
+	m_r += m_dr;
+	m_g += m_dg;
+	m_b += m_db;
+}
+
 void sgi_re2_device::read_buffer()
 {
 	if (m_numpix > 0)
@@ -476,7 +497,7 @@ void sgi_re2_device::read_buffer()
 		u32 const y = m_y >> 14;
 		m_reg[REG_RWDATA] = (x < 1280 && y < 1024) ? read_pixel(y * 0x500 + x) : 0;
 
-		increment();
+		increment_span();
 		m_numpix--;
 
 		m_state = DMA_R;
@@ -516,7 +537,7 @@ void sgi_re2_device::write_buffer()
 				}
 			}
 
-			increment();
+			increment_span();
 			m_numpix--;
 		}
 	}

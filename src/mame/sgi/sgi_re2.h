@@ -164,6 +164,8 @@ protected:
 	void zwrite(offs_t const offset) { if (BIT(m_reg[REG_AUXMASK], 8)) dram_w(offset, u32(m_z >> 14)); }
 
 	void increment();
+	void increment_span();
+	void increment_color();
 
 	void vram_w(offs_t const offset, u32 const data, u32 const mem_mask) { m_vram[offset] = (m_vram[offset] & ~mem_mask) | (data & mem_mask & m_vram_mask); }
 
