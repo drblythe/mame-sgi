@@ -18,6 +18,7 @@ sgi_xmap2_device::sgi_xmap2_device(machine_config const &mconfig, char const *ta
 	, device_palette_interface(mconfig, *this)
 	, m_map_select(false)
 	, m_options(0)
+	, m_generation(0)
 {
 }
 
@@ -103,6 +104,7 @@ void sgi_xmap2_device::reg_w(offs_t offset, u8 data)
 		break;
 
 	case 1: // blue data
+		m_generation++;
 		if (m_addr & 0x1000)
 		{
 			unsigned const index = m_map_select ? m_addr : (m_addr & 0xfff);
@@ -118,6 +120,7 @@ void sgi_xmap2_device::reg_w(offs_t offset, u8 data)
 		break;
 
 	case 2: // green data
+		m_generation++;
 		if (m_addr & 0x1000)
 		{
 			unsigned const index = m_map_select ? m_addr : (m_addr & 0xfff);
@@ -133,6 +136,7 @@ void sgi_xmap2_device::reg_w(offs_t offset, u8 data)
 		break;
 
 	case 3: // red data
+		m_generation++;
 		if (m_addr & 0x1000)
 		{
 			unsigned const index = m_map_select ? m_addr : (m_addr & 0xfff);
@@ -152,6 +156,7 @@ void sgi_xmap2_device::reg_w(offs_t offset, u8 data)
 		break;
 
 	case 5: // other data
+		m_generation++;
 		if (m_addr < 0x20)
 		{
 			u16 &mode = m_mode[(m_addr >> 1) & 0xf];
@@ -182,6 +187,7 @@ void sgi_xmap2_device::map_select_w(int state)
 	if (m_map_select ^ bool(state))
 	{
 		m_map_select = bool(state);
+		m_generation++;
 
 		// update mame palette
 		unsigned const base = m_map_select ? 4096 : 0;

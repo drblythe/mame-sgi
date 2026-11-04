@@ -65,6 +65,9 @@ public:
 
 	bool cur_r(unsigned x, unsigned y) const;
 
+	// the screen area cur_r() can return true in (an empty rectangle if none)
+	rectangle bounds() const;
+
 protected:
 	static constexpr u16 ADDRESS_MASK = 0x01ff;
 

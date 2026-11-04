@@ -66,6 +66,12 @@ void sgi_re2_device::device_start()
 	m_vram = std::make_unique<u32[]>(1280 * 1024);
 	m_dram = std::make_unique<u32[]>(1280 * 1024);
 
+	std::fill(std::begin(m_row_dirty), std::end(m_row_dirty), 3);
+	m_compose_bitmap[0] = m_compose_bitmap[1] = nullptr;
+	m_compose_cursor.set(0, -1, 0, -1);
+	std::fill(std::begin(m_xmap_generation), std::end(m_xmap_generation), ~u32(0));
+	std::fill(&m_ramdac_lut[0][0], &m_ramdac_lut[0][0] + sizeof(m_ramdac_lut), 0);
+
 	// save state
 	for (unsigned i = 0; i < std::size(m_reg); i++)
 		if (regmask[i])
@@ -825,28 +831,120 @@ bool sgi_re2_device::pattern(unsigned const x, unsigned const n) const
 	return BIT(m_pat, 31 - index);
 }
 
+/*
+ * Display composition. A scan line is recomposed only when it may have
+ * changed: a frame buffer write marks its row, a change to the XMAP2 modes
+ * or colour maps or to the RAMDAC tables marks every row, and the rows the
+ * cursors cover are always recomposed (and those they covered before they
+ * moved, once more). The screen alternates between two bitmaps, so a row
+ * is marked for each of them; a bitmap not seen before is composed whole.
+ */
 u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect)
 {
+	rectangle const &visible = screen.visible_area();
+
+	// display state changes recompose everything
+	bool all = false;
+	for (unsigned i = 0; i < 5; i++)
+	{
+		u32 const generation = m_xmap[i]->generation();
+		if (generation != m_xmap_generation[i])
+		{
+			m_xmap_generation[i] = generation;
+			all = true;
+		}
+	}
+	for (unsigned c = 0; c < 3; c++)
+		for (unsigned i = 0; i < 256; i++)
+		{
+			u8 const level = m_ramdac[c]->lookup(i, 0);
+			if (level != m_ramdac_lut[c][i])
+			{
+				m_ramdac_lut[c][i] = level;
+				all = true;
+			}
+		}
+	if (all)
+		std::fill(std::begin(m_row_dirty), std::end(m_row_dirty), 3);
+
+	// which of the two bitmaps this is
+	unsigned slot;
+	if (&bitmap == m_compose_bitmap[0])
+		slot = 0;
+	else if (&bitmap == m_compose_bitmap[1])
+		slot = 1;
+	else
+	{
+		slot = m_compose_bitmap[0] ? 1 : 0;
+		if (m_compose_bitmap[0] && m_compose_bitmap[1])
+			slot = 0;
+		m_compose_bitmap[slot] = &bitmap;
+		for (u8 &dirty : m_row_dirty)
+			dirty |= 1U << slot;
+	}
+	u8 const bit = 1U << slot;
+
+	// the cursors' area, in screen coordinates
+	rectangle cursor(0, -1, 0, -1);
+	for (bt431_device *const c : m_cursor)
+	{
+		rectangle const area = c->bounds();
+		if (area.empty())
+			continue;
+		if (cursor.empty())
+			cursor = area;
+		else
+			cursor |= area;
+	}
+
+	// rows the cursors covered before they moved must lose them in both
+	// bitmaps
+	if (cursor != m_compose_cursor)
+	{
+		if (!m_compose_cursor.empty())
+			for (int y = std::max(m_compose_cursor.min_y, visible.min_y); y <= std::min(m_compose_cursor.max_y, visible.max_y); y++)
+			{
+				int const mem_y = 1023 - (y - visible.min_y);
+				if (mem_y >= 0)
+					m_row_dirty[mem_y] = 3;
+			}
+		m_compose_cursor = cursor;
+	}
+
+	// mode registers of the five XMAP2s, by window id
+	u16 mode[5][16];
+	for (unsigned i = 0; i < 5; i++)
+		for (unsigned w = 0; w < 16; w++)
+			mode[i][w] = m_xmap[i]->mode_r(w);
+
 	// TODO: variable topscan row and column
-	for (unsigned screen_y = screen.visible_area().min_y, mem_y = 1023; screen_y <= screen.visible_area().max_y; screen_y++, mem_y--)
-		for (unsigned screen_x = screen.visible_area().min_x, mem_x = 0; screen_x <= screen.visible_area().max_x; screen_x++, mem_x++)
+	for (int screen_y = visible.min_y, mem_y = 1023; screen_y <= visible.max_y && mem_y >= 0; screen_y++, mem_y--)
+	{
+		bool const cursor_row = !cursor.empty() && screen_y >= cursor.min_y && screen_y <= cursor.max_y;
+		if (!(m_row_dirty[mem_y] & bit) && !cursor_row)
+			continue;
+		m_row_dirty[mem_y] &= ~bit;
+
+		u32 const *const row = &m_vram[mem_y * 0x500];
+		u32 *const dest = &bitmap.pix(screen_y);
+		for (int screen_x = visible.min_x, mem_x = 0; screen_x <= visible.max_x && mem_x < 1280; screen_x++, mem_x++)
 		{
 			unsigned const channel = mem_x % 5;
-			u32 const data = m_vram[(mem_y * 0x500) + mem_x];
-			u16 const mode = m_xmap[channel]->mode_r(data >> 28);
+			u32 const data = row[mem_x];
+			u16 const m = mode[channel][data >> 28];
 
 			// default is 24 bit rgb single buffered
 			rgb_t color = rgb_t(data >> 0, data >> 8, data >> 16);
 
 			// check overlay or underlay
-			if (((data >> 20) & mode & sgi_xmap2_device::MODE_OE) || ((mode & sgi_xmap2_device::MODE_UE) && !(data & 0x00ffffffU)))
+			if (((data >> 20) & m & sgi_xmap2_device::MODE_OE) || ((m & sgi_xmap2_device::MODE_UE) && !(data & 0x00ffffffU)))
 				color = m_xmap[channel]->overlay_r(data >> 24);
 			else
-				switch (mode & sgi_xmap2_device::MODE_DM)
+				switch (m & sgi_xmap2_device::MODE_DM)
 				{
 				case 0: // 8 bit indexed single buffered
 					{
-						u16 const index = BIT(mode, sgi_xmap2_device::BIT_ME) ? ((mode & sgi_xmap2_device::MODE_MC) >> 2) | u8(data) : u8(data);
+						u16 const index = BIT(m, sgi_xmap2_device::BIT_ME) ? ((m & sgi_xmap2_device::MODE_MC) >> 2) | u8(data) : u8(data);
 
 						color = m_xmap[channel]->pen_color(index);
 					}
@@ -854,8 +952,8 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 
 				case 1: // 4 bit indexed double buffered
 					{
-						u8 const buffer = BIT(mode, sgi_xmap2_device::BIT_BS) ? u8(data) >> 4 : data & 0x0f;
-						u16 const index = BIT(mode, sgi_xmap2_device::BIT_ME) ? ((mode & sgi_xmap2_device::MODE_MC) >> 2) | buffer : buffer;
+						u8 const buffer = BIT(m, sgi_xmap2_device::BIT_BS) ? u8(data) >> 4 : data & 0x0f;
+						u16 const index = BIT(m, sgi_xmap2_device::BIT_ME) ? ((m & sgi_xmap2_device::MODE_MC) >> 2) | buffer : buffer;
 
 						color = m_xmap[channel]->pen_color(index);
 					}
@@ -863,15 +961,15 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 
 				case 2: // 12 bit indexed double buffered
 					{
-						u16 const buffer = u16(BIT(mode, sgi_xmap2_device::BIT_BS) ? data >> 12 : data) & 0x0fff;
-						u16 const index = BIT(mode, sgi_xmap2_device::BIT_ME) ? ((mode & sgi_xmap2_device::MODE_MC) >> 2) | (buffer & 0xff) : buffer;
+						u16 const buffer = u16(BIT(m, sgi_xmap2_device::BIT_BS) ? data >> 12 : data) & 0x0fff;
+						u16 const index = BIT(m, sgi_xmap2_device::BIT_ME) ? ((m & sgi_xmap2_device::MODE_MC) >> 2) | (buffer & 0xff) : buffer;
 
 						color = m_xmap[channel]->pen_color(index);
 					}
 					break;
 
 				case 5: // 12 bit rgb double buffered
-					color = BIT(mode, sgi_xmap2_device::BIT_BS) ?
+					color = BIT(m, sgi_xmap2_device::BIT_BS) ?
 						rgb_t(
 							((data >> 0x00) & 0xf0) | ((data >> 0x04) & 0x0f),
 							((data >> 0x08) & 0xf0) | ((data >> 0x0c) & 0x0f),
@@ -883,17 +981,19 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 					break;
 				}
 
-			// read the cursor devices
-			u8 const cursor =
-				(m_cursor[0]->cur_r(screen_x, screen_y) ? 1 : 0) |
-				(m_cursor[1]->cur_r(screen_x, screen_y) ? 2 : 0);
+			// the cursors, only where they can be
+			u8 const cursor_bits = (cursor_row && screen_x >= cursor.min_x && screen_x <= cursor.max_x) ?
+				((m_cursor[0]->cur_r(screen_x, screen_y) ? 1 : 0) | (m_cursor[1]->cur_r(screen_x, screen_y) ? 2 : 0)) : 0;
 
 			// apply the gamma ramp and output the pixel
-			bitmap.pix(screen_y, screen_x) = rgb_t(
-				m_ramdac[0]->lookup(color.r(), cursor),
-				m_ramdac[1]->lookup(color.g(), cursor),
-				m_ramdac[2]->lookup(color.b(), cursor));
+			dest[screen_x] = cursor_bits ?
+				rgb_t(
+					m_ramdac[0]->lookup(color.r(), cursor_bits),
+					m_ramdac[1]->lookup(color.g(), cursor_bits),
+					m_ramdac[2]->lookup(color.b(), cursor_bits)) :
+				rgb_t(m_ramdac_lut[0][color.r()], m_ramdac_lut[1][color.g()], m_ramdac_lut[2][color.b()]);
 		}
+	}
 
 	return 0;
 }

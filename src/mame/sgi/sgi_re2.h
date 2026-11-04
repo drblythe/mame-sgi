@@ -167,7 +167,11 @@ protected:
 	void increment_span();
 	void increment_color();
 
-	void vram_w(offs_t const offset, u32 const data, u32 const mem_mask) { m_vram[offset] = (m_vram[offset] & ~mem_mask) | (data & mem_mask & m_vram_mask); }
+	void vram_w(offs_t const offset, u32 const data, u32 const mem_mask)
+	{
+		m_vram[offset] = (m_vram[offset] & ~mem_mask) | (data & mem_mask & m_vram_mask);
+		m_row_dirty[offset / 0x500] = 3;
+	}
 
 	// the raster operation the instruction took is a plain copy (FUNC 3)
 	bool rop_copy() const { return m_func[0] && m_func[1] && !m_func[2] && !m_func[3]; }
@@ -253,6 +257,15 @@ private:
 	std::unique_ptr<u32[]> m_dram;
 	u32 m_vram_mask;
 	u32 m_dram_mask;
+
+	// display composition: rows still to be recomposed into each of the
+	// screen's two alternating bitmaps (one bit each), the bitmaps, and the
+	// state they were composed with
+	u8 m_row_dirty[1024];
+	bitmap_rgb32 *m_compose_bitmap[2];
+	rectangle m_compose_cursor;
+	u32 m_xmap_generation[5];
+	u8 m_ramdac_lut[3][256];
 };
 
 DECLARE_DEVICE_TYPE(SGI_RE2, sgi_re2_device)

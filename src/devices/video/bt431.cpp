@@ -258,6 +258,30 @@ void bt431_device::update()
 	}
 }
 
+rectangle bt431_device::bounds() const
+{
+	rectangle area;
+	bool any = false;
+
+	if (m_command & CR_D5)
+	{
+		area = m_ch_h;
+		area |= m_ch_v;
+		any = true;
+	}
+
+	if (m_command & CR_D6)
+	{
+		if (any)
+			area |= m_bm_window;
+		else
+			area = m_bm_window;
+		any = true;
+	}
+
+	return any ? area : rectangle(0, -1, 0, -1);
+}
+
 bool bt431_device::cur_r(unsigned x, unsigned y) const
 {
 	bool data = false;

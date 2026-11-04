@@ -26,6 +26,9 @@ public:
 	void map_select_w(int state);
 	void options_w(u8 data) { m_options = data; }
 
+	// changes whenever the colour maps, overlay map or mode registers change
+	u32 generation() const { return m_generation; }
+
 	u16 mode_r(unsigned const index) const { return m_mode[index]; }
 	rgb_t overlay_r(u8 data) const { return m_wid_aux ? m_overlay[data & 0x3] : m_overlay[data & 0xf]; }
 
@@ -52,6 +55,7 @@ private:
 	bool m_wid_aux;
 	bool m_map_select;
 	u8 m_options;
+	u32 m_generation;
 };
 
 DECLARE_DEVICE_TYPE(SGI_XMAP2, sgi_xmap2_device)
