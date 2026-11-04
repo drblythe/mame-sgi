@@ -376,11 +376,15 @@ void sgi_re2_device::draw_flat_span(unsigned const n)
 	u32 const aux = m_nopup ?
 		(m_reg[REG_WIDDATA] << 28) | (m_reg[REG_UAUXDATA] << 24) :
 		(m_reg[REG_WIDDATA] << 28) | ((m_reg[REG_UAUXDATA] & 0x3) << 26) | (m_pupdata << 24);
-	offs_t const offset = (m_y >> 14) * 0x500 + (m_x >> 14);
+	unsigned const x = m_x >> 14;
+	unsigned const y = m_y >> 14;
+	offs_t const offset = y * 0x500 + x;
 
+	// the pixels are consecutive from X: the clip test must not follow
+	// the per-group increment
 	for (unsigned i = 0; i < m_numpix; i++)
 	{
-		if (m_clip.contains((m_x >> 14) + i, m_y >> 14))
+		if (m_clip.contains(x + i, y))
 		{
 			u32 const color = pixel();
 
