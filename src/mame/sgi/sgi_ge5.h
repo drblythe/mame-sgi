@@ -19,6 +19,8 @@ public:
 	auto out_int() { return m_int_cb.bind(); }
 	auto fifo_empty() { return m_fifo_empty.bind(); }
 	auto fifo_read() { return m_fifo_read.bind(); }
+	auto host_dma_ready() { return m_host_dma_ready.bind(); }
+	auto host_dma_w() { return m_host_dma_w.bind(); }
 
 	// raster engine interface
 	void re_rdy_w(int state) { m_re_rdy = bool(state); }
@@ -84,6 +86,8 @@ private:
 	devcb_write_line m_int_cb;
 	devcb_read_line m_fifo_empty;
 	devcb_read64 m_fifo_read;
+	devcb_read_line m_host_dma_ready;
+	devcb_write32 m_host_dma_w;
 	devcb_read32 m_re_r;
 	devcb_write32 m_re_w;
 

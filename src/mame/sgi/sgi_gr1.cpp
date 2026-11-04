@@ -77,6 +77,7 @@ sgi_gr1_device::sgi_gr1_device(machine_config const &mconfig, char const *tag, d
 	, m_cursor(*this, "cursor%u", 0U)
 	, m_ramdac(*this, "ramdac%u", 0U)
 	, m_int_fifo_cb(*this)
+	, m_dma_drq_cb(*this)
 {
 }
 
@@ -201,6 +202,7 @@ void sgi_gr1_device::device_start()
 	//save_item(NAME());
 
 	m_reset = true;
+	m_dma_wait = false;
 }
 
 void sgi_gr1_device::device_reset()
@@ -215,6 +217,7 @@ void sgi_gr1_device::device_reset()
 
 	m_fifo.clear();
 	m_int_fifo_cb(CLEAR_LINE);
+	m_dma_wait = false;
 }
 
 u8 sgi_gr1_device::dr0_r()
@@ -305,7 +308,26 @@ u64 sgi_gr1_device::fifo_r()
 		m_int_fifo_cb(CLEAR_LINE);
 	}
 
+	if (m_dma_wait)
+	{
+		m_dma_wait = false;
+		m_dma_drq_cb(1);
+	}
+
 	return data;
+}
+
+/*
+ * Host dma fills the fifo only to half full, so it does not raise the fifo
+ * half full interrupt meant for programmed writes.
+ */
+int sgi_gr1_device::dma_full_r()
+{
+	if (m_fifo.queue_length() < 256)
+		return 0;
+
+	m_dma_wait = true;
+	return 1;
 }
 
 void sgi_gr1_device::fifo_w(offs_t offset, u32 data, u32 mem_mask)
@@ -336,6 +358,7 @@ void sgi_gr1_device::reset_w(int state)
 		m_fifo.clear();
 		m_dr3 = (m_dr3 & ~DR3_FIFOEMPTY) | DR3_FIFOFULL;
 		m_int_fifo_cb(CLEAR_LINE);
+		m_dma_wait = false;
 	}
 
 	m_reset = !state;

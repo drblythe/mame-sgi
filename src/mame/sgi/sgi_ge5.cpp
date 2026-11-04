@@ -14,7 +14,7 @@
  * now, but the exact timing and function of some operations remains unknown.
  *
  * TODO:
- *   - implement host dma
+ *   - host dma ready and dma reset operations
  *   - verify some operations
  *   - implement single stepping
  *   - redo disassembly
@@ -136,6 +136,8 @@ sgi_ge5_device::sgi_ge5_device(machine_config const &mconfig, char const *tag, d
 	, m_int_cb(*this)
 	, m_fifo_empty(*this, 0)
 	, m_fifo_read(*this, 0)
+	, m_host_dma_ready(*this, 0)
+	, m_host_dma_w(*this)
 	, m_re_r(*this, 0)
 	, m_re_w(*this)
 	, m_icount(0)
@@ -444,7 +446,21 @@ void sgi_ge5_device::execute_run()
 				else
 					m_re_w(m_reptr, m_bus);
 				break;
-			case 1: // TODO: bus?
+			case 1: // bus
+				/*
+				 * A dma cycle to the bus transfers the word to the host. The
+				 * GE stalls until the host dma is ready to take it.
+				 */
+				if (m_decode.control == 0xf)
+				{
+					if (m_host_dma_ready())
+						m_host_dma_w(u32(m_bus));
+					else
+					{
+						m_state = WRITE;
+						m_icount = 0;
+					}
+				}
 				break;
 			case 2: // memptr
 				space(1).write_dword(m_memptr, m_bus);

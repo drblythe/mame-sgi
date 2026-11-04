@@ -30,8 +30,13 @@ public:
 	auto out_int() { return m_ge.lookup()->out_int(); }
 	auto out_int_fifo() { return m_int_fifo_cb.bind(); }
 
-	u32 dma_r() { return m_ge.lookup()->buffer_r(0); }
+	// host dma: words from the GE, host ready for them; words to the GE
+	// through the fifo, fifo busy, fifo ready for more words
+	auto out_dma() { return m_ge.lookup()->host_dma_w(); }
+	auto dma_ready() { return m_ge.lookup()->host_dma_ready(); }
 	void dma_w(u32 data) { fifo_w(0, data, 0xffffffffU); }
+	int dma_full_r();
+	auto out_dma_drq() { return m_dma_drq_cb.bind(); }
 
 	void reset_w(int state);
 
@@ -71,6 +76,7 @@ private:
 	required_device_array<bt457_device, 3> m_ramdac;
 
 	devcb_write_line m_int_fifo_cb;
+	devcb_write_line m_dma_drq_cb;
 
 	enum dr0_mask : u8
 	{
@@ -135,6 +141,7 @@ private:
 	u8 m_dr4;
 
 	util::fifo<u64, 512> m_fifo;
+	bool m_dma_wait; // host dma waiting for fifo space
 
 	bool m_reset;
 };
