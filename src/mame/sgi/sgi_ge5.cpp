@@ -273,7 +273,43 @@ void sgi_ge5_device::execute_run()
 					m_icount = 0;
 				}
 				else
+				{
 					m_bus = m_fifo_read();
+
+					/*
+					 * Tokens 0xf0-0xff are context switch tokens, recognized
+					 * by the hardware even when the microcode reads the fifo
+					 * for data: a context switch can arrive before a token
+					 * has all of its parameters. The address of the reading
+					 * instruction is saved as the restart point and the token
+					 * is dispatched as by a fetch. The following instruction
+					 * has already been decoded, so its pointer increments
+					 * have been applied as well; the host undoes both when
+					 * it restores the context.
+					 */
+					if ((m_bus >> 32) >= 0xf0 && m_decode.control != 0x8)
+					{
+						m_pcsave = m_pc - (m_decode.secondary ? 2 : 1);
+
+						u64 const next = space(0).read_qword(m_pc);
+						if (BIT(next, 35))
+							m_memptr = (m_memptr + 1) & 0x7fff;
+						if (BIT(next, 37))
+							m_reptr = (m_reptr + 1) & 0x3f;
+
+						if (m_memptr_temp & 0x8000)
+						{
+							m_memptr = m_memptr_temp & 0x7fff;
+							m_memptr_temp = 0;
+						}
+
+						m_pc = (m_bus >> 31) & 0x1fe;
+						m_bus_prev = u32(m_bus);
+						m_state = DECODE;
+						m_completed++;
+						m_icount--;
+					}
+				}
 				break;
 			case 2: // memptr
 				m_bus = space(1).read_dword(m_memptr);
