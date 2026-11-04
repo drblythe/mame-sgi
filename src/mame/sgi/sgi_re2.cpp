@@ -384,7 +384,8 @@ void sgi_re2_device::write_buffer()
 {
 	if (m_state == DMA_W)
 	{
-		for (unsigned i = 0; i <= m_reg[REG_UPACMODE]; i++)
+		// a packed word may hold more pixels than remain
+		for (unsigned i = 0; i <= m_reg[REG_UPACMODE] && m_numpix > 0; i++)
 		{
 			if (m_clip.contains(m_x >> 14, m_y >> 14))
 			{
