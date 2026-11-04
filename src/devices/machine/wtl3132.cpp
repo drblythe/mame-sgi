@@ -30,6 +30,19 @@ ALLOW_SAVE_TYPE(float32_t);
 // helper for extracting opcode fields
 #define OPF(c, x) ((c & M_##x) >> S_##x)
 
+/*
+ * There are no denormalized numbers: the arithmetic functions flush
+ * denormalized operands to zero (keeping the sign) before the operation,
+ * and replace results smaller than 2^-126 with zero.
+ */
+static float32_t ftz(float32_t v)
+{
+	if (!(v.v & 0x7f800000U))
+		v.v &= 0x80000000U;
+
+	return v;
+}
+
 DEFINE_DEVICE_TYPE(WTL3132, wtl3132_device, "wtl3132", "Weitek 3132")
 
 wtl3132_device::wtl3132_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock)
@@ -271,12 +284,12 @@ void wtl3132_device::stage2(unsigned const index)
 	case F_FMNA:
 	case F_FMNS:
 		// multiply and negate
-		m_m_out = f32_mul(f32_mul(m_ma_in, m_mb_in), i32_to_f32(-1));
+		m_m_out = ftz(f32_mul(f32_mul(ftz(m_ma_in), ftz(m_mb_in)), i32_to_f32(-1)));
 		LOG("slot %d stage 2 -(%f * %f) == %f\n", index, u2f(m_ma_in.v), u2f(m_mb_in.v), u2f(m_m_out.v));
 		break;
 	case F_FMAC:
 		// multiply
-		m_m_out = f32_mul(m_ma_in, m_mb_in);
+		m_m_out = ftz(f32_mul(ftz(m_ma_in), ftz(m_mb_in)));
 		LOG("slot %d stage 2 %f * %f == %f\n", index, u2f(m_ma_in.v), u2f(m_mb_in.v), u2f(m_m_out.v));
 		break;
 	}
@@ -305,10 +318,10 @@ void wtl3132_device::stage3(unsigned const index)
 		switch (OPF(code, BADD))
 		{
 		case MF_FABS:
-			if (f32_lt(m_aa_in[1], i32_to_f32(0)))
-				m_a_out = f32_mul(m_aa_in[1], i32_to_f32(-1));
+			if (f32_lt(ftz(m_aa_in[1]), i32_to_f32(0)))
+				m_a_out = f32_mul(ftz(m_aa_in[1]), i32_to_f32(-1));
 			else
-				m_a_out = m_aa_in[1];
+				m_a_out = ftz(m_aa_in[1]);
 
 			if (m_mode & MODE_RTN)
 				m_cr = f32_eq(m_a_out, i32_to_f32(0));
@@ -350,28 +363,28 @@ void wtl3132_device::stage3(unsigned const index)
 		}
 		break;
 	case F_FSUBR:
-		m_a_out = f32_sub(m_ab_in[1], m_aa_in[1]);
+		m_a_out = ftz(f32_sub(ftz(m_ab_in[1]), ftz(m_aa_in[1])));
 		LOG("slot %d stage 3 fsubr %f - %f == %f\n", index, u2f(m_ab_in[1].v), u2f(m_aa_in[1].v), u2f(m_a_out.v));
 		break;
 	case F_FSUB:
-		m_a_out = f32_sub(m_aa_in[1], m_ab_in[1]);
+		m_a_out = ftz(f32_sub(ftz(m_aa_in[1]), ftz(m_ab_in[1])));
 		LOG("slot %d stage 3 fsub %f - %f == %f\n", index, u2f(m_aa_in[1].v), u2f(m_ab_in[1].v), u2f(m_a_out.v));
 		break;
 	case F_FADD:
-		m_a_out = f32_add(m_aa_in[1], m_ab_in[1]);
+		m_a_out = ftz(f32_add(ftz(m_aa_in[1]), ftz(m_ab_in[1])));
 		LOG("slot %d stage 3 fadd %f + %f == %f\n", index, u2f(m_aa_in[1].v), u2f(m_ab_in[1].v), u2f(m_a_out.v));
 		break;
 
 	case F_FMNA:
-		m_a_out = f32_add(m_m_out, m_ab_in[1]);
+		m_a_out = ftz(f32_add(m_m_out, ftz(m_ab_in[1])));
 		LOG("slot %d stage 3 fmna %f + %f == %f\n", index, u2f(m_m_out.v), u2f(m_ab_in[1].v), u2f(m_a_out.v));
 		break;
 	case F_FMNS:
-		m_a_out = f32_sub(m_m_out, m_ab_in[1]);
+		m_a_out = ftz(f32_sub(m_m_out, ftz(m_ab_in[1])));
 		LOG("slot %d stage 3 fmns %f - %f == %f\n", index, u2f(m_m_out.v), u2f(m_ab_in[1].v), u2f(m_a_out.v));
 		break;
 	case F_FMAC:
-		m_a_out = f32_add(m_m_out, m_ab_in[1]);
+		m_a_out = ftz(f32_add(m_m_out, ftz(m_ab_in[1])));
 		LOG("slot %d stage 3 fmac %f + %f == %f\n", index, u2f(m_m_out.v), u2f(m_ab_in[1].v), u2f(m_a_out.v));
 		break;
 	}
