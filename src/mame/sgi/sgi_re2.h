@@ -155,6 +155,12 @@ protected:
 	bool wid(unsigned const ir, offs_t const offset);
 	bool pattern(unsigned const x, unsigned const n) const;
 	bool zcheck(offs_t const offset, u32 const color) const;
+	u32 pixel() const;
+
+	// FBOPTION: 1 is the 24 bitplane frame buffer, and bit 0 the four
+	// window id and uaux bitplane layout (3 with the 8 bitplane frame buffer)
+	bool fb24() const { return (m_reg[REG_FBOPTION] & 3) == 1; }
+	bool wid4() const { return m_reg[REG_FBOPTION] & 1; }
 	void zwrite(offs_t const offset) { if (BIT(m_reg[REG_AUXMASK], 8)) dram_w(offset, u32(m_z >> 14)); }
 
 	void increment();

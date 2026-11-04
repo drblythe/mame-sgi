@@ -353,7 +353,7 @@ void sgi_re2_device::draw_shaded_span()
 				offs_t const offset = (m_y >> 14) * 0x500 + (m_x >> 14);
 				if (wid(IR_SHADED, offset))
 				{
-					u32 const color = (m_r >> 11) << 0 | (m_g >> 11) << 8 | (m_b >> 11) << 16;
+					u32 const color = pixel();
 
 					if (zcheck(offset, color))
 					{
@@ -382,7 +382,7 @@ void sgi_re2_device::draw_flat_span(unsigned const n)
 	{
 		if (m_clip.contains((m_x >> 14) + i, m_y >> 14))
 		{
-			u32 const color = (m_r >> 11) << 0 | (m_g >> 11) << 8 | (m_b >> 11) << 16;
+			u32 const color = pixel();
 
 			vram_w(offset + i, aux | color, mask);
 			zwrite(offset + i);
@@ -433,7 +433,7 @@ void sgi_re2_device::draw_line()
 			offs_t const offset = (m_y >> 14) * 0x500 + (m_x >> 14);
 			if (wid(m_ir, offset))
 			{
-				u32 const color = (m_r >> 11) << 0 | (m_g >> 11) << 8 | (m_b >> 11) << 16;
+				u32 const color = pixel();
 
 				if (zcheck(offset, color))
 				{
@@ -500,9 +500,8 @@ void sgi_re2_device::write_buffer()
 				// the window id check applies to the frame buffer, pup and
 				// uaux planes only (frame buffer only on the base adapter)
 				unsigned const rwmode = m_reg[REG_RWMODE];
-				bool const enhanced = m_reg[REG_FBOPTION] & 1;
 				bool const checked = (rwmode == RWMODE_FB) || (rwmode == RWMODE_FB_P)
-					|| (enhanced && (rwmode == RWMODE_PUP || rwmode == RWMODE_UAUX));
+					|| (wid4() && (rwmode == RWMODE_PUP || rwmode == RWMODE_UAUX));
 
 				if (!checked || wid(IR_WRITEBUF, offset))
 				{
@@ -538,7 +537,8 @@ void sgi_re2_device::write_buffer()
  */
 u32 sgi_re2_device::read_pixel(offs_t const offset) const
 {
-	bool const enhanced = m_reg[REG_FBOPTION] & 1;
+	bool const enhanced = fb24();
+	bool const aux4 = wid4();
 	u32 const fb = m_vram[offset];
 	u32 const z = m_dram[offset] & 0x00ffffffU;
 
@@ -571,11 +571,11 @@ u32 sgi_re2_device::read_pixel(offs_t const offset) const
 	case RWMODE_ZB:
 		return z;
 	case RWMODE_WID:
-		return (fb >> 28) & (enhanced ? 0xfU : 0x3U);
+		return (fb >> 28) & (aux4 ? 0xfU : 0x3U);
 	case RWMODE_FB_P:
-		return enhanced ? (fb & 0x0fffffffU) : (fb & 0xffU);
+		return aux4 ? (fb & (enhanced ? 0x0fffffffU : 0x0f0000ffU)) : (fb & 0xffU);
 	case RWMODE_ZB_P:
-		return enhanced ?
+		return aux4 ?
 			((fb & 0xf0000000U) >> 4) | z :
 			((fb & 0x03000000U) << 2) | ((fb & 0x30000000U) >> 4) | z;
 	}
@@ -585,10 +585,11 @@ u32 sgi_re2_device::read_pixel(offs_t const offset) const
 
 void sgi_re2_device::write_pixel(offs_t const offset, u32 const data)
 {
-	bool const enhanced = m_reg[REG_FBOPTION] & 1;
+	bool const enhanced = fb24();
+	bool const aux4 = wid4();
 	u32 const auxmask = m_reg[REG_AUXMASK];
 	u32 const pixmask = m_reg[REG_PIXMASK] & (enhanced ? 0x00ffffffU : 0xffU);
-	u32 const widmask = enhanced ? ((auxmask >> 4) & 0xfU) << 28 : ((auxmask >> 4) & 0x3U) << 28;
+	u32 const widmask = aux4 ? ((auxmask >> 4) & 0xfU) << 28 : ((auxmask >> 4) & 0x3U) << 28;
 
 	switch (m_reg[REG_RWMODE])
 	{
@@ -637,13 +638,13 @@ void sgi_re2_device::write_pixel(offs_t const offset, u32 const data)
 		vram_rop_w(offset, (data & 0xfU) << 28, widmask);
 		break;
 	case RWMODE_FB_P:
-		if (enhanced)
+		if (aux4)
 			vram_rop_w(offset, data & 0x0fffffffU, pixmask | ((auxmask & 0xfU) << 24));
 		else
 			vram_rop_w(offset, data & 0xffU, pixmask);
 		break;
 	case RWMODE_ZB_P:
-		if (enhanced)
+		if (aux4)
 			vram_rop_w(offset, (data & 0x0f000000U) << 4, widmask);
 		else
 			vram_rop_w(offset, ((data & 0x0c000000U) >> 2) | ((data & 0x03000000U) << 4), ((auxmask & 0x3U) << 24) | widmask);
@@ -675,7 +676,7 @@ bool sgi_re2_device::wid(unsigned const ir, offs_t const offset)
 	unsigned const wid = m_vram[offset] >> 28;
 
 	// 2 or 4 wid bitplanes?
-	if (m_reg[REG_FBOPTION] & 1)
+	if (wid4())
 	{
 		if (BIT(m_reg[REG_DEPTHFN], 3))
 			return (wid & 0xe) == (m_reg[REG_CURWID] & 0xe);
@@ -687,12 +688,81 @@ bool sgi_re2_device::wid(unsigned const ir, offs_t const offset)
 }
 
 /*
+ * Frame buffer pixel formation from the R, G and B registers (11 fraction
+ * bits) for the pixel type, with the 4x4 ordered dither when enabled: an
+ * RGB component's upper nibble is incremented when its lower nibble
+ * exceeds the dither value, a color index's lower 8 bits when its 4 most
+ * significant fraction bits do. The 24 bit frame buffer takes 24 bit RGB
+ * (not dithered), 12 bit RGB and 12 bit color index, the 8 bit frame buffer
+ * 8 bit (2-3-3 blue-green-red) RGB when ENABRGB is set, otherwise red only,
+ * and 8 bit color index. Double buffered types are written to both
+ * buffers' bits, the pixel mask selecting the buffer.
+ */
+u32 sgi_re2_device::pixel() const
+{
+	static u8 const matrix[4][4] =
+	{
+		{  0,  8,  2, 10 },
+		{ 12,  4, 14,  6 },
+		{  3, 11,  1,  9 },
+		{ 15,  7, 13,  5 },
+	};
+
+	bool const dither = m_reg[REG_ENABDITH] & 1;
+	unsigned const d = matrix[(m_y >> 14) & 3][(m_x >> 14) & 3];
+	auto const component = [dither, d](u32 c)
+	{
+		c &= 0xffU;
+		if (dither && (c & 0xfU) > d && (c & 0xf0U) != 0xf0U)
+			c += 0x10U;
+		return c;
+	};
+
+	switch (m_reg[REG_PIXTYPE] & 3)
+	{
+	case 0: // rgb
+		if (fb24())
+			return (m_r >> 11 & 0xffU) | (m_g >> 11 & 0xffU) << 8 | (m_b >> 11 & 0xffU) << 16;
+		else if (m_enabrgb)
+			return (component(m_b >> 11) & 0xc0U) | (component(m_g >> 11) & 0xe0U) >> 2 | component(m_r >> 11) >> 5;
+		else
+			return m_r >> 11 & 0xffU;
+
+	case 1: // 12 bit rgb
+		{
+			u32 const r = component(m_r >> 11) >> 4;
+			u32 const g = component(m_g >> 11) >> 4;
+			u32 const b = component(m_b >> 11) >> 4;
+			u32 const n = r | g << 8 | b << 16;
+			return n | n << 4;
+		}
+
+	case 2: // color index
+	case 3: // 4 bit color index
+		{
+			u32 index = m_r >> 11;
+			if (dither && ((m_r >> 7) & 0xfU) > d)
+				index = (index & ~0xffU) | ((index + 1) & 0xffU);
+
+			if (m_reg[REG_PIXTYPE] & 1)
+				return (index & 0xfU) | (index & 0xfU) << 4;
+			else if (fb24())
+				return (index & 0xfffU) | (index & 0xfffU) << 12;
+			else
+				return index & 0xffU;
+		}
+	}
+
+	return 0;
+}
+
+/*
  * Z buffer or color comparison check: DEPTHFN bits 2-0 select which of
  * greater, equal and less pass (7, the default for no z buffering, always
  * passes). The new value is the Z register (24 bit two's complement)
  * compared with the z buffer, or with COLORCMP set (antialiased lines) the
- * new frame buffer pixel compared with the frame buffer. On the enhanced
- * adapter DEPTHFN bit 3 makes a pixel whose window id LSB is set pass
+ * new frame buffer pixel compared with the frame buffer. With four window
+ * id bitplanes DEPTHFN bit 3 makes a pixel whose window id LSB is set pass
  * (fast z clear: the z value there is invalid).
  */
 bool sgi_re2_device::zcheck(offs_t const offset, u32 const color) const
@@ -701,17 +771,16 @@ bool sgi_re2_device::zcheck(offs_t const offset, u32 const color) const
 	if ((fn & 7) == 7)
 		return true;
 
-	bool const enhanced = m_reg[REG_FBOPTION] & 1;
 	s32 a, b;
 	if (m_reg[REG_COLORCMP] & 1)
 	{
-		u32 const fbmask = enhanced ? 0x00ffffffU : 0xffU;
+		u32 const fbmask = fb24() ? 0x00ffffffU : 0xffU;
 		a = color & fbmask;
 		b = m_vram[offset] & fbmask;
 	}
 	else
 	{
-		if (enhanced && BIT(fn, 3) && BIT(m_vram[offset], 28))
+		if (wid4() && BIT(fn, 3) && BIT(m_vram[offset], 28))
 			return true;
 
 		a = util::sext(u32(m_z >> 14), 24);
