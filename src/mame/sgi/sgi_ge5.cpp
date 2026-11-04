@@ -186,6 +186,7 @@ void sgi_ge5_device::device_reset()
 	m_reptr = 0;
 	m_memptr = 0;
 	m_memptr_temp = 0;
+	m_pcsave = 0;
 	m_bus_prev = 0;
 
 	set_int(false);
@@ -242,6 +243,10 @@ void sgi_ge5_device::execute_run()
 
 		case READ:
 			m_state = CONTROL;
+
+			// a store operation drives the bus instead of the source
+			if (m_decode.secondary && m_decode.operation == 0x3c)
+				break;
 
 			// fetch source
 			switch (m_decode.source)
@@ -328,6 +333,12 @@ void sgi_ge5_device::execute_run()
 				m_pc = m_stack[m_sp];
 				break;
 			case 0x8: // fetch
+				/*
+				 * The address of the fetch is saved, so a context switch
+				 * token's handler can store it and the restored context
+				 * resumes by branching back to fetch its next token.
+				 */
+				m_pcsave = m_pc - (m_decode.secondary ? 2 : 1);
 				m_pc = (m_bus >> 31) & 0x1fe;
 
 				debugger_exception_hook(m_bus >> 32);
@@ -516,7 +527,8 @@ void sgi_ge5_device::secondary()
 	case 0x3c: // store register
 		switch (m_decode.immediate)
 		{
-		case 0: // TODO: store pcsave?
+		case 0: // store pcsave
+			m_bus = m_pcsave;
 			break;
 
 		case 1: // store memptr

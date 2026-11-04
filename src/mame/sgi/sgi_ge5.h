@@ -115,6 +115,7 @@ private:
 	u8 m_reptr;
 	u16 m_memptr;
 	u16 m_memptr_temp;
+	u16 m_pcsave;
 	u16 m_dma_count;
 	u32 m_finish[2];
 
