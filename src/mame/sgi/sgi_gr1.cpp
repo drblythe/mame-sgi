@@ -297,7 +297,7 @@ u64 sgi_gr1_device::fifo_r()
 	u64 data = m_fifo.dequeue();
 
 	if (m_fifo.empty())
-		m_dr3 &= DR3_FIFOEMPTY;
+		m_dr3 &= ~DR3_FIFOEMPTY;
 
 	if (!(m_dr3 & DR3_FIFOFULL) && (m_fifo.queue_length() <= 256))
 	{
