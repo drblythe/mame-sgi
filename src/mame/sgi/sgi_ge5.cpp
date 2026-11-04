@@ -596,6 +596,14 @@ void sgi_ge5_device::command_w(offs_t offset, u16 data, u16 mem_mask)
 		LOG("clear stall\n");
 		m_state = DECODE;
 
+		/*
+		 * The host starts the microcode and shortly afterwards reads results
+		 * it stores (e.g. the raster engine revision, 10us after start in
+		 * the IRIX driver). Run the GE in step with the host for a while so
+		 * those results are in place in time.
+		 */
+		machine().scheduler().perfect_quantum(attotime::from_msec(1));
+		machine().scheduler().abort_timeslice();
 		debugger_exception_hook(0);
 		break;
 
