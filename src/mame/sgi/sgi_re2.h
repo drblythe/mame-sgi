@@ -154,6 +154,11 @@ protected:
 	void increment();
 
 	void vram_w(offs_t const offset, u32 const data, u32 const mem_mask) { m_vram[offset] = (m_vram[offset] & ~mem_mask) | (data & mem_mask & m_vram_mask); }
+	void dram_w(offs_t const offset, u32 const data) { m_dram[offset] = data & 0x00ffffffU & m_dram_mask; }
+
+	// read and write buffer pixel formats
+	u32 read_pixel(offs_t const offset) const;
+	void write_pixel(offs_t const offset, u32 const data);
 
 private:
 	required_device_array<sgi_xmap2_device, 5> m_xmap;

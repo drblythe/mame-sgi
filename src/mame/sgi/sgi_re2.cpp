@@ -363,12 +363,7 @@ void sgi_re2_device::read_buffer()
 {
 	if (m_numpix > 0)
 	{
-		switch (m_reg[REG_RWMODE])
-		{
-		case RWMODE_FB_P:
-			m_reg[REG_RWDATA] = m_vram[(m_y >> 14) * 0x500 + (m_x >> 14)];
-			break;
-		}
+		m_reg[REG_RWDATA] = read_pixel((m_y >> 14) * 0x500 + (m_x >> 14));
 
 		increment();
 		m_numpix--;
@@ -392,25 +387,20 @@ void sgi_re2_device::write_buffer()
 			{
 				offs_t const offset = (m_y >> 14) * 0x500 + (m_x >> 14);
 
-				// FIXME: wid only for rwmode 0, 1, 2, 6
-				if (wid(IR_WRITEBUF, offset))
+				// the window id check applies to the frame buffer, pup and
+				// uaux planes only (frame buffer only on the base adapter)
+				unsigned const rwmode = m_reg[REG_RWMODE];
+				bool const enhanced = m_reg[REG_FBOPTION] & 1;
+				bool const checked = (rwmode == RWMODE_FB) || (rwmode == RWMODE_FB_P)
+					|| (enhanced && (rwmode == RWMODE_PUP || rwmode == RWMODE_UAUX));
+
+				if (!checked || wid(IR_WRITEBUF, offset))
 				{
 					// unpack pixel (TODO: HADDR != 0)
 					u32 const data = unpack(m_reg[REG_RWDATA], i, m_reg[REG_UPACMODE]);
 
-					// TODO: xzoom
-					// TODO: pattern
-
-					// format and write
-					// TODO: raster op
-
-					// write the pixel
-					switch (m_reg[REG_RWMODE])
-					{
-					case RWMODE_UAUX:
-						vram_w(offset, data << 24, (m_reg[REG_AUXMASK] & (m_nopup ? 0xf : 0xc)) << 24);
-						break;
-					}
+					// TODO: xzoom, pattern, raster op, z compare
+					write_pixel(offset, data);
 				}
 			}
 
@@ -425,6 +415,133 @@ void sgi_re2_device::write_buffer()
 		m_state = IDLE;
 
 	set_drq(m_state == DMA_W);
+}
+
+/*
+ * Pixel data for read and write buffer. The bitplanes are kept as one word
+ * per pixel with the window id in bits 31:28, uaux and pup in 27:24 (uaux
+ * in 27:26 and pup in 25:24, or uaux in 27:24 without pup) and the frame
+ * buffer in 23:0, and a separate z buffer word. The hardware has two 28-bit
+ * ports: on the enhanced adapter the frame buffer port carries uaux, pup
+ * and the frame buffer and the z port carries the window id and z; on the
+ * base adapter the frame buffer port carries 8 frame buffer bits and the z
+ * port carries pup in 27:26, a 2-bit window id in 25:24 and z.
+ */
+u32 sgi_re2_device::read_pixel(offs_t const offset) const
+{
+	bool const enhanced = m_reg[REG_FBOPTION] & 1;
+	u32 const fb = m_vram[offset];
+	u32 const z = m_dram[offset] & 0x00ffffffU;
+
+	switch (m_reg[REG_RWMODE])
+	{
+	case RWMODE_FB:
+		{
+			bool const buffer = m_reg[REG_READBUF] & 1;
+
+			switch (m_reg[REG_PIXTYPE] & 3)
+			{
+			case 0: // rgb (8 bit 233 on the base adapter)
+				return enhanced ? (fb & 0x00ffffffU) : (fb & 0xffU);
+			case 1: // 12 bit rgb: the selected nibble of each byte, duplicated
+				{
+					u32 const n = (buffer ? (fb >> 4) : fb) & 0x000f0f0fU;
+					return n | (n << 4);
+				}
+			case 2: // color index: 12 bits, or 8 bits on the base adapter
+				return enhanced ? ((buffer ? (fb >> 12) : fb) & 0xfffU) : (fb & 0xffU);
+			case 3: // 4 bit color index
+				return (buffer ? (fb >> 4) : fb) & 0xfU;
+			}
+		}
+		break;
+	case RWMODE_PUP:
+		return (fb >> 24) & 0x3U;
+	case RWMODE_UAUX:
+		return m_nopup ? ((fb >> 24) & 0xfU) : ((fb >> 26) & 0x3U);
+	case RWMODE_ZB:
+		return z;
+	case RWMODE_WID:
+		return (fb >> 28) & (enhanced ? 0xfU : 0x3U);
+	case RWMODE_FB_P:
+		return enhanced ? (fb & 0x0fffffffU) : (fb & 0xffU);
+	case RWMODE_ZB_P:
+		return enhanced ?
+			((fb & 0xf0000000U) >> 4) | z :
+			((fb & 0x03000000U) << 2) | ((fb & 0x30000000U) >> 4) | z;
+	}
+
+	return 0;
+}
+
+void sgi_re2_device::write_pixel(offs_t const offset, u32 const data)
+{
+	bool const enhanced = m_reg[REG_FBOPTION] & 1;
+	u32 const auxmask = m_reg[REG_AUXMASK];
+	u32 const pixmask = m_reg[REG_PIXMASK] & (enhanced ? 0x00ffffffU : 0xffU);
+	u32 const widmask = enhanced ? ((auxmask >> 4) & 0xfU) << 28 : ((auxmask >> 4) & 0x3U) << 28;
+
+	switch (m_reg[REG_RWMODE])
+	{
+	case RWMODE_FB:
+		{
+			u32 pixel = 0;
+
+			switch (m_reg[REG_PIXTYPE] & 3)
+			{
+			case 0:
+				if (enhanced)
+					pixel = data & 0x00ffffffU;
+				else if (m_enabrgb)
+					// 8 bit rgb: b[7:6], g[7:5], r[7:5]
+					pixel = ((data >> 16) & 0xc0U) | ((data >> 10) & 0x38U) | ((data >> 5) & 0x07U);
+				else
+					pixel = data & 0xffU;
+				break;
+			case 1: // 12 bit rgb: upper nibble of each component into both nibbles
+				pixel = (data & 0x00f0f0f0U) | ((data >> 4) & 0x000f0f0fU);
+				break;
+			case 2: // color index
+				pixel = enhanced ? ((data & 0xfffU) | ((data & 0xfffU) << 12)) : (data & 0xffU);
+				break;
+			case 3: // 4 bit color index
+				pixel = (data & 0xfU) | ((data & 0xfU) << 4);
+				break;
+			}
+			vram_w(offset, pixel, pixmask);
+		}
+		break;
+	case RWMODE_PUP:
+		vram_w(offset, (data & 0x3U) << 24, (auxmask & 0x3U) << 24);
+		break;
+	case RWMODE_UAUX:
+		if (m_nopup)
+			vram_w(offset, (data & 0xfU) << 24, (auxmask & 0xfU) << 24);
+		else
+			vram_w(offset, (data & 0x3U) << 26, (auxmask & 0xcU) << 24);
+		break;
+	case RWMODE_ZB:
+		if (BIT(auxmask, 8))
+			dram_w(offset, data);
+		break;
+	case RWMODE_WID:
+		vram_w(offset, (data & 0xfU) << 28, widmask);
+		break;
+	case RWMODE_FB_P:
+		if (enhanced)
+			vram_w(offset, data & 0x0fffffffU, pixmask | ((auxmask & 0xfU) << 24));
+		else
+			vram_w(offset, data & 0xffU, pixmask);
+		break;
+	case RWMODE_ZB_P:
+		if (enhanced)
+			vram_w(offset, (data & 0x0f000000U) << 4, widmask);
+		else
+			vram_w(offset, ((data & 0x0c000000U) >> 2) | ((data & 0x03000000U) << 4), ((auxmask & 0x3U) << 24) | widmask);
+		if (BIT(auxmask, 8))
+			dram_w(offset, data);
+		break;
+	}
 }
 
 u32 sgi_re2_device::unpack(u32 data, unsigned const n, u32 const mode) const
