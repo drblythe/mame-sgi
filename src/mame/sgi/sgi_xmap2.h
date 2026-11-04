@@ -24,6 +24,7 @@ public:
 	void reg_w(offs_t offset, u8 data);
 
 	void map_select_w(int state);
+	void options_w(u8 data) { m_options = data; }
 
 	u16 mode_r(unsigned const index) const { return m_mode[index]; }
 	rgb_t overlay_r(u8 data) const { return m_wid_aux ? m_overlay[data & 0x3] : m_overlay[data & 0xf]; }
@@ -44,8 +45,6 @@ public:
 		BIT_BS = 3, // buffer select
 	};
 private:
-	required_ioport m_options_port;
-
 	u16 m_addr;
 	rgb_t m_color[8192];
 	rgb_t m_overlay[16];

@@ -74,6 +74,7 @@ sgi_gr1_device::sgi_gr1_device(machine_config const &mconfig, char const *tag, d
 	, m_ge(*this, "ge5")
 	, m_re(*this, "re2")
 	, m_xmap(*this, "xmap%u", 0U)
+	, m_options(*this, "options")
 	, m_cursor(*this, "cursor%u", 0U)
 	, m_ramdac(*this, "ramdac%u", 0U)
 	, m_int_fifo_cb(*this)
@@ -89,6 +90,9 @@ static INPUT_PORTS_START(sgi_gr1)
 	PORT_CONFNAME(0x10, 0x00, "Z Buffer")
 	PORT_CONFSETTING(0x00, DEF_STR(Yes))
 	PORT_CONFSETTING(0x10, DEF_STR(No))
+	PORT_CONFNAME(0x20, 0x20, "Bitplanes")
+	PORT_CONFSETTING(0x20, "8 (base)")
+	PORT_CONFSETTING(0x00, "24 (enhanced)")
 INPUT_PORTS_END
 
 void sgi_gr1_device::map(address_map &map)
@@ -221,6 +225,18 @@ void sgi_gr1_device::device_reset()
 	m_fifo.clear();
 	m_int_fifo_cb(CLEAR_LINE);
 	m_dma_wait = false;
+
+	/*
+	 * Each XMAP2 reports its own option bits at address 0x21: bit 3 of the
+	 * first is the small monitor, of the second no turbo, of the third the
+	 * 8 bitplane (base) adapter, and bit 4 of the third no z buffer.
+	 */
+	u8 const options = m_options->read();
+	m_xmap[0]->options_w(0x08);
+	m_xmap[1]->options_w(options & 0x08);
+	m_xmap[2]->options_w(((options & 0x20) ? 0x08 : 0) | (options & 0x10));
+	m_xmap[3]->options_w(0);
+	m_xmap[4]->options_w(0);
 }
 
 u8 sgi_gr1_device::dr0_r()

@@ -72,6 +72,7 @@ private:
 	required_device<sgi_ge5_device> m_ge;
 	required_device<sgi_re2_device> m_re;
 	required_device_array<sgi_xmap2_device, 5> m_xmap;
+	required_ioport m_options;
 	required_device_array<bt431_device, 2> m_cursor;
 	required_device_array<bt457_device, 3> m_ramdac;
 

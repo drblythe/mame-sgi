@@ -16,8 +16,8 @@ DEFINE_DEVICE_TYPE(SGI_XMAP2, sgi_xmap2_device, "sgi_xmap2", "SGI XMAP2")
 sgi_xmap2_device::sgi_xmap2_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, SGI_XMAP2, tag, owner, clock)
 	, device_palette_interface(mconfig, *this)
-	, m_options_port(*this, "^options")
 	, m_map_select(false)
+	, m_options(0)
 {
 }
 
@@ -34,7 +34,6 @@ void sgi_xmap2_device::device_start()
 
 void sgi_xmap2_device::device_reset()
 {
-	m_options = m_options_port->read();
 }
 
 u8 sgi_xmap2_device::reg_r(offs_t offset)
