@@ -97,6 +97,9 @@ void sgi_re2_device::device_reset()
 	m_reg[REG_DZI] = 0;
 	m_reg[REG_DZF] = ~u32(0);
 
+	// raster operation copy
+	m_reg[REG_FUNC] = 3;
+
 	// FIXME: how is clipping disabled on reset?
 	m_clip.set(0, 1279, 0, 1023);
 }
