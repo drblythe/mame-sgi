@@ -258,7 +258,40 @@ void sgi_re2_device::execute()
 
 	case IR_FLAT4:
 		LOG("ri draw 1x20 flat span\n");
-		draw_flat_span(20);
+		if (m_reg[REG_MEGOPTION])
+			draw_flat_span(20);
+		else
+		{
+			/*
+			 * With 256K video rams each pixel pipeline is four chips,
+			 * each holding every fourth scan line, and the block write
+			 * fills the span on the four scan lines of the aligned group
+			 * containing Y (the microcode fills areas with a span every
+			 * fourth scan line).
+			 */
+			unsigned const y = m_y >> 14;
+			auto const x = m_x;
+			auto const z = m_z;
+			auto const r = m_r;
+			auto const g = m_g;
+			auto const b = m_b;
+			auto const numpix = m_numpix;
+
+			for (unsigned row = y & ~3U; row <= (y | 3U); row++)
+			{
+				m_x = x;
+				m_y = row << 14;
+				m_z = z;
+				m_r = r;
+				m_g = g;
+				m_b = b;
+				m_numpix = numpix;
+
+				draw_flat_span(20);
+			}
+
+			m_y = y << 14;
+		}
 		break;
 
 	case IR_TOPLINE:
