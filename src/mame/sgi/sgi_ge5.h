@@ -140,6 +140,7 @@ private:
 	u64 m_bus;
 	u32 m_fpu_data;
 	bool m_fpu_data_valid = false;
+	u32 m_bus_prev = 0;
 	bool m_fpu_c_latch;
 };
 

@@ -186,6 +186,7 @@ void sgi_ge5_device::device_reset()
 	m_reptr = 0;
 	m_memptr = 0;
 	m_memptr_temp = 0;
+	m_bus_prev = 0;
 
 	set_int(false);
 
@@ -370,15 +371,14 @@ void sgi_ge5_device::execute_run()
 				m_fpu->neut_w(0);
 				break;
 			case 0x9: // branch indirect
-				// TODO: verify value
-				m_pc = m_bus;
+				m_pc = m_bus_prev & 0x3fff;
 				break;
 			case 0xa: // branch less than
-				if (BIT(m_bus, 31))
+				if (BIT(m_bus_prev, 31))
 					m_pc = m_decode.immediate;
 				break;
 			case 0xb: // branch greater or equal
-				if (!BIT(m_bus, 31))
+				if (!BIT(m_bus_prev, 31))
 					m_pc = m_decode.immediate;
 				break;
 			case 0xc: // stall
@@ -387,7 +387,7 @@ void sgi_ge5_device::execute_run()
 				m_icount = 0;
 				break;
 			case 0xd: // call less than
-				if (BIT(m_bus, 31))
+				if (BIT(m_bus_prev, 31))
 				{
 					m_stack[m_sp] = m_pc;
 					m_sp = (m_sp + 1) & 7;
@@ -395,7 +395,7 @@ void sgi_ge5_device::execute_run()
 				}
 				break;
 			case 0xe: // call greater or equal
-				if (!BIT(m_bus, 31))
+				if (!BIT(m_bus_prev, 31))
 				{
 					m_stack[m_sp] = m_pc;
 					m_sp = (m_sp + 1) & 7;
@@ -454,6 +454,15 @@ void sgi_ge5_device::execute_run()
 				m_memptr = m_memptr_temp & 0x7fff;
 				m_memptr_temp = 0;
 			}
+
+			/*
+			 * Branches on the sign of the bus and indirect branches use
+			 * the value the bus had at the end of the previous instruction
+			 * (the microcode places a branch after the instruction which
+			 * produces the value it tests, e.g. a fifo read of the context
+			 * switch flags).
+			 */
+			m_bus_prev = u32(m_bus);
 
 			// FIXME: fpu condition has additional 1 cycle latency
 			m_fpu_c_latch = m_fpu_c;
