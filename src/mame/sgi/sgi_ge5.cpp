@@ -148,7 +148,7 @@ void sgi_ge5_device::device_add_mconfig(machine_config &config)
 {
 	WTL3132(config, m_fpu, clock());
 	m_fpu->out_fpcn().set([this](int state) { m_fpu_c = bool(state); });
-	m_fpu->out_port_x().set([this](u32 data) { m_fpu_data = data; });
+	m_fpu->out_port_x().set([this](u32 data) { m_fpu_data = data; m_fpu_data_valid = true; });
 }
 
 
@@ -270,7 +270,15 @@ void sgi_ge5_device::execute_run()
 				break;
 			case 3: // fpu
 				m_decode.fpu |= (2ULL << wtl3132_device::S_IOCT);
-				m_bus = m_fpu_data;
+
+				/*
+				 * The fpu drives the bus with the result of an fstore issued
+				 * two instructions earlier; with none, the bus keeps its
+				 * previous value (the microcode tests the sign of a value
+				 * just read from the raster engine this way).
+				 */
+				if (m_fpu_data_valid)
+					m_bus = m_fpu_data;
 				break;
 			}
 			break;
@@ -450,6 +458,9 @@ void sgi_ge5_device::execute_run()
 			// FIXME: fpu condition has additional 1 cycle latency
 			m_fpu_c_latch = m_fpu_c;
 
+			// set again below if this clock completes an fstore
+			m_fpu_data_valid = false;
+
 			// fpu operation
 			m_fpu->c_port_w(m_decode.fpu);
 			m_fpu->clk_w(1);
@@ -584,6 +595,7 @@ void sgi_ge5_device::command_w(offs_t offset, u16 data, u16 mem_mask)
 	case 0x00: // clear stall
 		LOG("clear stall\n");
 		m_state = DECODE;
+
 		debugger_exception_hook(0);
 		break;
 
