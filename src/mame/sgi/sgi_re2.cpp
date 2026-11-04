@@ -346,8 +346,6 @@ void sgi_re2_device::draw_shaded_span()
 
 	for (unsigned n = 0; m_numpix--; n++)
 	{
-		// TODO: z buffer check
-
 		if (m_clip.contains(m_x >> 14, m_y >> 14))
 		{
 			if (pattern(m_x >> 14, n))
@@ -357,7 +355,11 @@ void sgi_re2_device::draw_shaded_span()
 				{
 					u32 const color = (m_r >> 11) << 0 | (m_g >> 11) << 8 | (m_b >> 11) << 16;
 
-					vram_rop_w(offset, aux | color, mask);
+					if (zcheck(offset, color))
+					{
+						vram_rop_w(offset, aux | color, mask);
+						zwrite(offset);
+					}
 				}
 			}
 		}
@@ -383,6 +385,7 @@ void sgi_re2_device::draw_flat_span(unsigned const n)
 			u32 const color = (m_r >> 11) << 0 | (m_g >> 11) << 8 | (m_b >> 11) << 16;
 
 			vram_w(offset + i, aux | color, mask);
+			zwrite(offset + i);
 		}
 
 		if ((i % n) == 0)
@@ -424,7 +427,7 @@ void sgi_re2_device::draw_line()
 			}
 		}
 
-		// TODO: z buffer check, antialiasing
+		// TODO: antialiasing
 		if (write && m_clip.contains(m_x >> 14, m_y >> 14))
 		{
 			offs_t const offset = (m_y >> 14) * 0x500 + (m_x >> 14);
@@ -432,7 +435,11 @@ void sgi_re2_device::draw_line()
 			{
 				u32 const color = (m_r >> 11) << 0 | (m_g >> 11) << 8 | (m_b >> 11) << 16;
 
-				vram_rop_w(offset, aux | color, mask);
+				if (zcheck(offset, color))
+				{
+					vram_rop_w(offset, aux | color, mask);
+					zwrite(offset);
+				}
 			}
 		}
 
@@ -501,7 +508,7 @@ void sgi_re2_device::write_buffer()
 				{
 					u32 const data = unpack(m_reg[REG_RWDATA], i, m_reg[REG_UPACMODE]);
 
-					// TODO: xzoom, pattern, z compare
+					// TODO: xzoom, pattern
 					write_pixel(offset, data);
 				}
 			}
@@ -677,6 +684,41 @@ bool sgi_re2_device::wid(unsigned const ir, offs_t const offset)
 	}
 	else
 		return (wid & 0x3) == (m_reg[REG_CURWID] & 0x3);
+}
+
+/*
+ * Z buffer or color comparison check: DEPTHFN bits 2-0 select which of
+ * greater, equal and less pass (7, the default for no z buffering, always
+ * passes). The new value is the Z register (24 bit two's complement)
+ * compared with the z buffer, or with COLORCMP set (antialiased lines) the
+ * new frame buffer pixel compared with the frame buffer. On the enhanced
+ * adapter DEPTHFN bit 3 makes a pixel whose window id LSB is set pass
+ * (fast z clear: the z value there is invalid).
+ */
+bool sgi_re2_device::zcheck(offs_t const offset, u32 const color) const
+{
+	unsigned const fn = m_reg[REG_DEPTHFN];
+	if ((fn & 7) == 7)
+		return true;
+
+	bool const enhanced = m_reg[REG_FBOPTION] & 1;
+	s32 a, b;
+	if (m_reg[REG_COLORCMP] & 1)
+	{
+		u32 const fbmask = enhanced ? 0x00ffffffU : 0xffU;
+		a = color & fbmask;
+		b = m_vram[offset] & fbmask;
+	}
+	else
+	{
+		if (enhanced && BIT(fn, 3) && BIT(m_vram[offset], 28))
+			return true;
+
+		a = util::sext(u32(m_z >> 14), 24);
+		b = util::sext(m_dram[offset], 24);
+	}
+
+	return (BIT(fn, 0) && a < b) || (BIT(fn, 1) && a == b) || (BIT(fn, 2) && a > b);
 }
 
 bool sgi_re2_device::pattern(unsigned const x, unsigned const n) const
