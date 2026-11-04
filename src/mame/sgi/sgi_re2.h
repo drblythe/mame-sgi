@@ -232,6 +232,7 @@ private:
 	s32 m_dx;
 	s32 m_dy;
 	unsigned m_numpix;
+	unsigned m_haddr; // starting pixel in the next packed word
 	u32 m_x;
 	u32 m_y;
 	unsigned m_ir;

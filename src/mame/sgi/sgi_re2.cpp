@@ -86,6 +86,7 @@ void sgi_re2_device::device_reset()
 
 	m_state = IDLE;
 	m_ir_pending = false;
+	m_haddr = 0;
 
 	set_rdy(true);
 	set_drq(false);
@@ -236,7 +237,13 @@ void sgi_re2_device::execute()
 	m_func[1] = BIT(m_reg[REG_FUNC], 1) ? ~u32(0) : 0;
 	m_func[2] = BIT(m_reg[REG_FUNC], 2) ? ~u32(0) : 0;
 	m_func[3] = BIT(m_reg[REG_FUNC], 3) ? ~u32(0) : 0;
-	// TODO: haddr
+	// starting pixel in the first packed word of a write buffer
+	switch (m_reg[REG_UPACMODE])
+	{
+	case 1: m_haddr = m_reg[REG_HADDR] >> 1; break;
+	case 3: m_haddr = m_reg[REG_HADDR]; break;
+	default: m_haddr = 0; break;
+	}
 	m_nopup = bool(m_reg[REG_NOPUP]);
 	// TODO: xyfrac
 	m_pupdata = m_reg[REG_PUPDATA];
@@ -470,8 +477,11 @@ void sgi_re2_device::write_buffer()
 {
 	if (m_state == DMA_W)
 	{
-		// a packed word may hold more pixels than remain
-		for (unsigned i = 0; i <= m_reg[REG_UPACMODE] && m_numpix > 0; i++)
+		// a packed word may hold more pixels than remain, and the first
+		// word's pixels start at HADDR
+		unsigned const first = m_haddr;
+		m_haddr = 0;
+		for (unsigned i = first; i <= m_reg[REG_UPACMODE] && m_numpix > 0; i++)
 		{
 			if (m_clip.contains(m_x >> 14, m_y >> 14))
 			{
@@ -486,10 +496,9 @@ void sgi_re2_device::write_buffer()
 
 				if (!checked || wid(IR_WRITEBUF, offset))
 				{
-					// unpack pixel (TODO: HADDR != 0)
 					u32 const data = unpack(m_reg[REG_RWDATA], i, m_reg[REG_UPACMODE]);
 
-					// TODO: xzoom, pattern, raster op, z compare
+					// TODO: xzoom, pattern, z compare
 					write_pixel(offset, data);
 				}
 			}
