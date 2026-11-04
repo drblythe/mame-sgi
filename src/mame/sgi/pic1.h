@@ -19,6 +19,16 @@ public:
 	// graphics subsystem reset (active low)
 	auto grreset() { return m_grreset_cb.bind(); }
 
+	// graphics dma: words to the graphics, graphics busy, completion interrupt
+	auto gdma_out() { return m_gdma_out_cb.bind(); }
+	auto gdma_full() { return m_gdma_full_cb.bind(); }
+	auto gdma_int() { return m_gdma_int_cb.bind(); }
+
+	// graphics dma: words from the graphics, graphics ready for more words
+	int gdma_ready_r() { return m_gdma_active && m_gdma_tomem && m_gdma_count; }
+	void gdma_w(u32 data);
+	void gdma_drq_w(int state) { if (state) gdma_push(); }
+
 protected:
 	// device_t implementation
 	virtual void device_start() override ATTR_COLD;
@@ -36,16 +46,22 @@ protected:
 	void memcfg_w(offs_t offset, u32 data);
 	void parcl_ws(u32 data);
 	void dabr_w(u32 data) { m_dabr = data; }
+	void gdma_start_w(u32 data);
 
 	// helpers
 	unsigned ram_size(unsigned bank) const;
 	void unmap_banks(unsigned offset);
 	void map_banks(unsigned offset);
+	void gdma_next();
+	void gdma_push();
 
 private:
 	required_address_space m_bus;
 	required_ioport m_simms;
 	devcb_write_line m_grreset_cb;
+	devcb_write32 m_gdma_out_cb;
+	devcb_read_line m_gdma_full_cb;
+	devcb_write_line m_gdma_int_cb;
 
 	// Each bank is allocated once at its largest size (4x8M SIMMs), so it
 	// can be registered for save states; calloc() leaves the part a smaller
@@ -60,7 +76,14 @@ private:
 	u32 m_cpucfg;    // cpu board control and status
 	u32 m_sid;       // system id/coprocessor present
 	u32 m_memcfg[2]; // memory configuration
-	u32 m_dabr;      // descriptor array base
+	u32 m_dabr;      // descriptor array base (next descriptor)
+
+	// current graphics dma descriptor
+	bool m_gdma_active;
+	bool m_gdma_tomem; // graphics to memory
+	bool m_gdma_last;  // last descriptor of the transfer
+	u32 m_gdma_addr;   // buffer address
+	u32 m_gdma_count;  // bytes remaining
 };
 
 DECLARE_DEVICE_TYPE(SGI_PIC1, sgi_pic1_device)

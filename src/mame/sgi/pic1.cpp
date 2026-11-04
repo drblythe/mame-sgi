@@ -6,14 +6,16 @@
  *
  * TODO:
  *  - parity
- *  - graphics dma
+ *  - graphics dma stride/line count and graphics operand address
  *  - vme bus
  *
  */
 #include "emu.h"
 #include "pic1.h"
 
-//#define VERBOSE (LOG_GENERAL)
+//#define VERBOSE (LOG_GENERAL|LOG_GDMA)
+
+#define LOG_GDMA (1U << 1)
 
 #include "logmacro.h"
 
@@ -58,6 +60,9 @@ sgi_pic1_device::sgi_pic1_device(machine_config const &mconfig, char const *tag,
 	, m_bus(*this, finder_base::DUMMY_TAG, -1, 32)
 	, m_simms(*this, "SIMMS")
 	, m_grreset_cb(*this)
+	, m_gdma_out_cb(*this)
+	, m_gdma_full_cb(*this, 1)
+	, m_gdma_int_cb(*this)
 	, m_memcfg{ 0x003f003f, 0x003f003f }
 {
 }
@@ -70,6 +75,9 @@ void sgi_pic1_device::cpucfg_w(u32 data)
 
 	if (changed & CONFIG_GRRESET)
 		m_grreset_cb(BIT(data, 15));
+
+	if ((changed & CONFIG_GDE) && !(data & CONFIG_GDE))
+		m_gdma_int_cb(CLEAR_LINE);
 }
 
 static constexpr u32 BANK_MAX = 1U << (3 + 22);
@@ -92,6 +100,11 @@ void sgi_pic1_device::device_start()
 	save_item(NAME(m_sid));
 	save_item(NAME(m_memcfg));
 	save_item(NAME(m_dabr));
+	save_item(NAME(m_gdma_active));
+	save_item(NAME(m_gdma_tomem));
+	save_item(NAME(m_gdma_last));
+	save_item(NAME(m_gdma_addr));
+	save_item(NAME(m_gdma_count));
 
 	// the bus mapping follows the restored memory configuration
 	machine().save().register_postload(save_prepost_delegate(
@@ -136,6 +149,13 @@ void sgi_pic1_device::device_reset()
 	m_sid = SID_DMAIDLE;
 
 	m_dabr = 0;
+
+	m_gdma_active = false;
+	m_gdma_tomem = false;
+	m_gdma_last = false;
+	m_gdma_addr = 0;
+	m_gdma_count = 0;
+	m_gdma_int_cb(CLEAR_LINE);
 }
 
 void sgi_pic1_device::map(address_map &map)
@@ -175,7 +195,118 @@ void sgi_pic1_device::map(address_map &map)
 	//map(0xa'000c, 0xa'000f); // graphics operand address (ro)
 	//map(0xa'0010, 0xa'0013); // stride/line count (ro)
 	//map(0xa'0014, 0xa'0017); // next descriptor pointer (ro)
-	//map(0xa'0100, 0xa'0103); // start graphics dma
+	map(0xa'0100, 0xa'0103).w(FUNC(sgi_pic1_device::gdma_start_w));
+}
+
+/*
+ * Graphics dma moves words between memory and the graphics board through a
+ * chain of descriptors. Each descriptor is five words:
+ *
+ *   0x00  buffer physical address
+ *   0x04  byte count (bits 11-0; bit 30 is a full 4096 byte page), graphics
+ *         to memory (bit 13), last descriptor of the transfer (bit 15)
+ *   0x08  graphics operand address
+ *   0x0c  stride/line count
+ *   0x10  next descriptor physical address
+ *
+ * The descriptor array base register holds the address of the next
+ * descriptor. A transfer stops after a descriptor marked last, leaving the
+ * register at the following descriptor, so the next start continues the
+ * chain (the IRIX GR1 driver transfers pixels a line at a time this way).
+ *
+ * Words to the graphics are written as fast as the graphics accepts them;
+ * words from the graphics are written to memory as the graphics provides
+ * them.
+ */
+void sgi_pic1_device::gdma_start_w(u32 data)
+{
+	if (m_gdma_active)
+	{
+		logerror("graphics dma start while active (%s)\n", machine().describe_context());
+		return;
+	}
+
+	LOGMASKED(LOG_GDMA, "graphics dma start descriptor 0x%08x (%s)\n", m_dabr, machine().describe_context());
+
+	m_sid &= ~SID_DMAIDLE;
+	m_gdma_int_cb(CLEAR_LINE);
+	m_gdma_active = true;
+
+	gdma_next();
+	gdma_push();
+}
+
+// complete the current descriptor and load the next one
+void sgi_pic1_device::gdma_next()
+{
+	while (m_gdma_active && !m_gdma_count)
+	{
+		if (m_gdma_last)
+		{
+			LOGMASKED(LOG_GDMA, "graphics dma complete\n");
+
+			m_gdma_active = false;
+			m_gdma_last = false;
+			m_sid |= SID_DMAIDLE;
+
+			if (m_cpucfg & CONFIG_GDE)
+				m_gdma_int_cb(ASSERT_LINE);
+			return;
+		}
+
+		u32 const desc = m_dabr;
+		u32 const count = m_bus->read_dword(desc + 0x04);
+
+		m_gdma_addr = m_bus->read_dword(desc + 0x00);
+		m_gdma_count = BIT(count, 30) ? 0x1000 : (count & 0xfff);
+		m_gdma_tomem = BIT(count, 13);
+		m_gdma_last = BIT(count, 15);
+		m_dabr = m_bus->read_dword(desc + 0x10);
+
+		LOGMASKED(LOG_GDMA, "graphics dma descriptor 0x%08x address 0x%08x count 0x%x %s%s\n",
+			desc, m_gdma_addr, m_gdma_count, m_gdma_tomem ? "to memory" : "from memory", m_gdma_last ? " last" : "");
+
+		if ((count & ~0x4000'afffU) || m_bus->read_dword(desc + 0x08) || m_bus->read_dword(desc + 0x0c))
+			logerror("graphics dma descriptor 0x%08x unsupported count 0x%08x operand 0x%08x stride/lines 0x%08x\n",
+				desc, count, m_bus->read_dword(desc + 0x08), m_bus->read_dword(desc + 0x0c));
+	}
+}
+
+// write words from memory to the graphics until it is full
+void sgi_pic1_device::gdma_push()
+{
+	while (m_gdma_active && !m_gdma_tomem)
+	{
+		if (m_gdma_full_cb())
+			return;
+
+		m_gdma_out_cb(m_bus->read_dword(m_gdma_addr));
+		m_gdma_addr += 4;
+		m_gdma_count = (m_gdma_count > 4) ? m_gdma_count - 4 : 0;
+
+		if (!m_gdma_count)
+			gdma_next();
+	}
+}
+
+// write a word from the graphics to memory
+void sgi_pic1_device::gdma_w(u32 data)
+{
+	if (!gdma_ready_r())
+	{
+		logerror("graphics dma word 0x%08x while not ready (%s)\n", data, machine().describe_context());
+		return;
+	}
+
+	m_bus->write_dword(m_gdma_addr, data);
+	m_gdma_addr += 4;
+	m_gdma_count = (m_gdma_count > 4) ? m_gdma_count - 4 : 0;
+
+	if (!m_gdma_count)
+	{
+		gdma_next();
+		gdma_push();
+	}
 }
 
 void sgi_pic1_device::memcfg_w(offs_t offset, u32 data)
