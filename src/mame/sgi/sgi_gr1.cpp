@@ -165,6 +165,8 @@ void sgi_gr1_device::device_add_mconfig(machine_config &config)
 	 */
 	SCREEN(config, m_screen, SCREEN_TYPE_RASTER);
 	m_screen->set_raw(pixel_clock, 1680, 246, 246 + 1280, 1065, 39, 39 + 1024);
+	// the 1280x1024 monitors have square pixels (5:4), not a 4:3 crt
+	m_screen->set_native_aspect();
 	m_screen->set_screen_update(m_re.finder_tag(), FUNC(sgi_re2_device::screen_update));
 
 	SGI_GE5(config, m_ge, 10_MHz_XTAL);
