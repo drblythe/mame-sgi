@@ -331,6 +331,11 @@ void sgi_gr1_device::reset_w(int state)
 		LOG("reset_w %d (%s)\n", state, machine().describe_context());
 		m_ge->pulse_input_line(INPUT_LINE_RESET, attotime::from_ticks(1, 10_MHz_XTAL));
 		m_re->reset();
+
+		// the reset also empties the host fifo
+		m_fifo.clear();
+		m_dr3 = (m_dr3 & ~DR3_FIFOEMPTY) | DR3_FIFOFULL;
+		m_int_fifo_cb(CLEAR_LINE);
 	}
 
 	m_reset = !state;

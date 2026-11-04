@@ -16,6 +16,9 @@ public:
 
 	void map(address_map &map) ATTR_COLD;
 
+	// graphics subsystem reset (active low)
+	auto grreset() { return m_grreset_cb.bind(); }
+
 protected:
 	// device_t implementation
 	virtual void device_start() override ATTR_COLD;
@@ -29,7 +32,7 @@ protected:
 	u32 dabr_r() { return m_dabr; }
 
 	// write handlers
-	void cpucfg_w(u32 data) { m_cpucfg = data; }
+	void cpucfg_w(u32 data);
 	void memcfg_w(offs_t offset, u32 data);
 	void parcl_ws(u32 data);
 	void dabr_w(u32 data) { m_dabr = data; }
@@ -42,6 +45,7 @@ protected:
 private:
 	required_address_space m_bus;
 	required_ioport m_simms;
+	devcb_write_line m_grreset_cb;
 
 	// Each bank is allocated once at its largest size (4x8M SIMMs), so it
 	// can be registered for save states; calloc() leaves the part a smaller

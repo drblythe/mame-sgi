@@ -715,6 +715,7 @@ void ip12_state::pi4d3x(machine_config &config)
 	m_gr1->out_vblank().append(m_int, FUNC(sgi_int2_device::vrstat_w));
 	m_gr1->out_int().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO1>));
 	m_gr1->out_int_fifo().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO0>));
+	m_pic->grreset().set(m_gr1, FUNC(sgi_gr1_device::reset_w));
 
 	// serial port 3
 	// FIXME: HSKO/HSKI/GPI

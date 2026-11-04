@@ -57,8 +57,19 @@ sgi_pic1_device::sgi_pic1_device(machine_config const &mconfig, char const *tag,
 	: device_t(mconfig, SGI_PIC1, tag, owner, clock)
 	, m_bus(*this, finder_base::DUMMY_TAG, -1, 32)
 	, m_simms(*this, "SIMMS")
+	, m_grreset_cb(*this)
 	, m_memcfg{ 0x003f003f, 0x003f003f }
 {
+}
+
+void sgi_pic1_device::cpucfg_w(u32 data)
+{
+	u32 const changed = m_cpucfg ^ data;
+
+	m_cpucfg = data;
+
+	if (changed & CONFIG_GRRESET)
+		m_grreset_cb(BIT(data, 15));
 }
 
 static constexpr u32 BANK_MAX = 1U << (3 + 22);
