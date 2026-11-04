@@ -117,6 +117,9 @@ public:
 	u32 reg_r(offs_t offset);
 	void reg_w(offs_t offset, u32 data);
 
+	// execute a started instruction now; returns false if none is pending
+	int flush_r();
+
 protected:
 	// state machine
 	void step(s32 param = 0);

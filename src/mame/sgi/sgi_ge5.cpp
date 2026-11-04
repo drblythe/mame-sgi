@@ -140,6 +140,7 @@ sgi_ge5_device::sgi_ge5_device(machine_config const &mconfig, char const *tag, d
 	, m_host_dma_w(*this)
 	, m_re_r(*this, 0)
 	, m_re_w(*this)
+	, m_re_flush(*this, 0)
 	, m_icount(0)
 	, m_re_rdy(false)
 	, m_re_drq(false)
@@ -189,6 +190,7 @@ void sgi_ge5_device::device_reset()
 	m_memptr = 0;
 	m_memptr_temp = 0;
 	m_pcsave = 0;
+	m_completed = 0;
 	m_bus_prev = 0;
 
 	set_int(false);
@@ -502,6 +504,7 @@ void sgi_ge5_device::execute_run()
 			m_fpu->clk_w(1);
 			m_fpu->neut_w(1);
 
+			m_completed++;
 			m_icount--;
 			break;
 		}
@@ -663,6 +666,8 @@ template void sgi_ge5_device::code_w<true>(offs_t offset, u32 data, u32 mem_mask
 
 template <bool High> u32 sgi_ge5_device::code_r(offs_t offset)
 {
+	catch_up();
+
 	m_pc = offset | offs_t(m_mar & 0x7f) << 8;
 	u64 const data = space(0).read_qword(m_pc);
 
@@ -671,6 +676,8 @@ template <bool High> u32 sgi_ge5_device::code_r(offs_t offset)
 
 template <bool High> void sgi_ge5_device::code_w(offs_t offset, u32 data, u32 mem_mask)
 {
+	catch_up();
+
 	m_pc = offset | offs_t(m_mar & 0x7f) << 8;
 
 	LOGMASKED(LOG_MEMORY, "code_w msb %d offset 0x%08x data 0x%08x mask 0x%08x (%s)\n", High, m_pc, data, mem_mask, machine().describe_context());
@@ -692,8 +699,47 @@ template <bool High> void sgi_ge5_device::code_w(offs_t offset, u32 data, u32 me
 		space(0).write_qword(m_pc, data, mem_mask);
 }
 
+/*
+ * The host may only access the GE memories while the microcode is stalled
+ * (at a stall instruction, or reading an empty fifo), and the hardware holds
+ * an access until then: the IRIX GR1 driver reads results the microcode
+ * stores during start-up 10us after starting it, which takes longer than
+ * that. Run the GE until it stalls before a host access, letting the raster
+ * engine execute what the GE gives it; give up if the GE waits for the host
+ * (e.g. host dma), or after a long time.
+ */
+void sgi_ge5_device::catch_up()
+{
+	if (m_state == STALL || machine().side_effects_disabled())
+		return;
+
+	int const icount = m_icount;
+
+	for (u32 budget = 100'000; budget && m_state != STALL; )
+	{
+		// waiting for the host to write the fifo
+		if (m_state == READ && m_decode.source == 1 && m_fifo_empty())
+			break;
+
+		u32 const completed = m_completed;
+
+		m_icount = std::min<u32>(budget, 1'000);
+		execute_run();
+
+		u32 const progress = m_completed - completed;
+		if (!progress && !m_re_flush())
+			break;
+
+		budget -= std::min(budget, progress);
+	}
+
+	m_icount = icount;
+}
+
 u32 sgi_ge5_device::data_r(offs_t offset)
 {
+	catch_up();
+
 	m_memptr = offset | offs_t(m_mar & 0x3f) << 8;
 
 	return space(1).read_dword(m_memptr);
@@ -701,6 +747,8 @@ u32 sgi_ge5_device::data_r(offs_t offset)
 
 void sgi_ge5_device::data_w(offs_t offset, u32 data, u32 mem_mask)
 {
+	catch_up();
+
 	m_memptr = offset | offs_t(m_mar & 0x3f) << 8;
 
 	space(1).write_dword(m_memptr, data, mem_mask);

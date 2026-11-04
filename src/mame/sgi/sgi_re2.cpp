@@ -188,6 +188,17 @@ void sgi_re2_device::reg_w(offs_t offset, u32 data)
 		logerror("reg_w unhandled register 0x%02x data 0x%x\n", offset, data);
 }
 
+int sgi_re2_device::flush_r()
+{
+	if (m_state != EXECUTE)
+		return 0;
+
+	m_step->adjust(attotime::never);
+	step();
+
+	return 1;
+}
+
 void sgi_re2_device::step(s32 param)
 {
 	switch (m_state)

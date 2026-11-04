@@ -27,6 +27,7 @@ public:
 	void re_drq_w(int state) { m_re_drq = bool(state); }
 	auto re_r() { return m_re_r.bind(); }
 	auto re_w() { return m_re_w.bind(); }
+	auto re_flush() { return m_re_flush.bind(); }
 
 	// device_t overrides
 	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
@@ -66,6 +67,7 @@ protected:
 
 	void decode();
 	void secondary();
+	void catch_up();
 
 	void set_int(bool state)
 	{
@@ -90,6 +92,7 @@ private:
 	devcb_write32 m_host_dma_w;
 	devcb_read32 m_re_r;
 	devcb_write32 m_re_w;
+	devcb_read_line m_re_flush;
 
 	// runtime state
 	int m_icount;
@@ -121,6 +124,7 @@ private:
 	u16 m_memptr_temp;
 	u16 m_pcsave;
 	u16 m_dma_count;
+	u32 m_completed; // instructions completed
 	u32 m_finish[2];
 
 	// decoded instruction
