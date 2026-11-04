@@ -139,6 +139,8 @@ sgi_ge5_device::sgi_ge5_device(machine_config const &mconfig, char const *tag, d
 	, m_re_r(*this, 0)
 	, m_re_w(*this)
 	, m_icount(0)
+	, m_re_rdy(false)
+	, m_re_drq(false)
 {
 }
 
