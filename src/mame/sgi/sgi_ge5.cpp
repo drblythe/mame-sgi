@@ -736,22 +736,23 @@ void sgi_ge5_device::catch_up()
 	m_icount = icount;
 }
 
+/*
+ * Host data memory accesses are addressed by the memory address register;
+ * they leave the microcode's memptr alone, so a dma the microcode is in the
+ * middle of (stalled reading the fifo) continues where it was.
+ */
 u32 sgi_ge5_device::data_r(offs_t offset)
 {
 	catch_up();
 
-	m_memptr = offset | offs_t(m_mar & 0x3f) << 8;
-
-	return space(1).read_dword(m_memptr);
+	return space(1).read_dword(offset | offs_t(m_mar & 0x3f) << 8);
 }
 
 void sgi_ge5_device::data_w(offs_t offset, u32 data, u32 mem_mask)
 {
 	catch_up();
 
-	m_memptr = offset | offs_t(m_mar & 0x3f) << 8;
-
-	space(1).write_dword(m_memptr, data, mem_mask);
+	space(1).write_dword(offset | offs_t(m_mar & 0x3f) << 8, data, mem_mask);
 }
 
 offs_t sgi_ge5_disassembler::disassemble(std::ostream &stream, offs_t pc, data_buffer const &opcodes, data_buffer const &params)
