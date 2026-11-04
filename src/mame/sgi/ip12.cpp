@@ -596,6 +596,7 @@ void ip12_state::ip12(machine_config &config)
 	m_int->write_intr<3>().set_inputline(m_cpu, INPUT_LINE_IRQ3);
 	m_int->write_intr<4>().set_inputline(m_cpu, INPUT_LINE_IRQ4);
 	m_int->write_intr<5>().set_inputline(m_cpu, INPUT_LINE_IRQ5);
+	m_pic->gdma_int().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GDMA>));
 	// TODO: write_led and write_poweroff outputs
 	//
 	//  0  scc.clk.sel      external clock on for hp1 port 0
@@ -716,6 +717,13 @@ void ip12_state::pi4d3x(machine_config &config)
 	m_gr1->out_int().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO1>));
 	m_gr1->out_int_fifo().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO0>));
 	m_pic->grreset().set(m_gr1, FUNC(sgi_gr1_device::reset_w));
+
+	// graphics dma between memory and the GE
+	m_pic->gdma_out().set(m_gr1, FUNC(sgi_gr1_device::dma_w));
+	m_pic->gdma_full().set(m_gr1, FUNC(sgi_gr1_device::dma_full_r));
+	m_gr1->out_dma().set(m_pic, FUNC(sgi_pic1_device::gdma_w));
+	m_gr1->dma_ready().set(m_pic, FUNC(sgi_pic1_device::gdma_ready_r));
+	m_gr1->out_dma_drq().set(m_pic, FUNC(sgi_pic1_device::gdma_drq_w));
 
 	// serial port 3
 	// FIXME: HSKO/HSKI/GPI
