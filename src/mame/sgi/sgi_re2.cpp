@@ -6,7 +6,7 @@
  *
  * TODO:
  *   - z buffer r/w and function
- *   - dither, raster operations
+ *   - dither
  *   - other pixel modes
  *   - antialiased lines
  */
@@ -332,16 +332,6 @@ void sgi_re2_device::execute()
 
 void sgi_re2_device::draw_shaded_span()
 {
-/*
- * raster operation logic:
- *
-    u32 const result =
-        (m_func[0] & src & dst) +
-        (m_func[1] & src & ~dst) +
-        (m_func[2] & ~src & dst) +
-        (m_func[3] & ~src & ~dst);
-*/
-
 	u32 const mask = (m_reg[REG_AUXMASK] << 24) | m_reg[REG_PIXMASK];
 	u32 const aux = m_nopup ?
 		(m_reg[REG_WIDDATA] << 28) | (m_reg[REG_UAUXDATA] << 24) :
@@ -360,7 +350,7 @@ void sgi_re2_device::draw_shaded_span()
 				{
 					u32 const color = (m_r >> 11) << 0 | (m_g >> 11) << 8 | (m_b >> 11) << 16;
 
-					vram_w(offset, aux | color, mask);
+					vram_rop_w(offset, aux | color, mask);
 				}
 			}
 		}
@@ -435,7 +425,7 @@ void sgi_re2_device::draw_line()
 			{
 				u32 const color = (m_r >> 11) << 0 | (m_g >> 11) << 8 | (m_b >> 11) << 16;
 
-				vram_w(offset, aux | color, mask);
+				vram_rop_w(offset, aux | color, mask);
 			}
 		}
 
@@ -608,36 +598,36 @@ void sgi_re2_device::write_pixel(offs_t const offset, u32 const data)
 				pixel = (data & 0xfU) | ((data & 0xfU) << 4);
 				break;
 			}
-			vram_w(offset, pixel, pixmask);
+			vram_rop_w(offset, pixel, pixmask);
 		}
 		break;
 	case RWMODE_PUP:
-		vram_w(offset, (data & 0x3U) << 24, (auxmask & 0x3U) << 24);
+		vram_rop_w(offset, (data & 0x3U) << 24, (auxmask & 0x3U) << 24);
 		break;
 	case RWMODE_UAUX:
 		if (m_nopup)
-			vram_w(offset, (data & 0xfU) << 24, (auxmask & 0xfU) << 24);
+			vram_rop_w(offset, (data & 0xfU) << 24, (auxmask & 0xfU) << 24);
 		else
-			vram_w(offset, (data & 0x3U) << 26, (auxmask & 0xcU) << 24);
+			vram_rop_w(offset, (data & 0x3U) << 26, (auxmask & 0xcU) << 24);
 		break;
 	case RWMODE_ZB:
 		if (BIT(auxmask, 8))
 			dram_w(offset, data);
 		break;
 	case RWMODE_WID:
-		vram_w(offset, (data & 0xfU) << 28, widmask);
+		vram_rop_w(offset, (data & 0xfU) << 28, widmask);
 		break;
 	case RWMODE_FB_P:
 		if (enhanced)
-			vram_w(offset, data & 0x0fffffffU, pixmask | ((auxmask & 0xfU) << 24));
+			vram_rop_w(offset, data & 0x0fffffffU, pixmask | ((auxmask & 0xfU) << 24));
 		else
-			vram_w(offset, data & 0xffU, pixmask);
+			vram_rop_w(offset, data & 0xffU, pixmask);
 		break;
 	case RWMODE_ZB_P:
 		if (enhanced)
-			vram_w(offset, (data & 0x0f000000U) << 4, widmask);
+			vram_rop_w(offset, (data & 0x0f000000U) << 4, widmask);
 		else
-			vram_w(offset, ((data & 0x0c000000U) >> 2) | ((data & 0x03000000U) << 4), ((auxmask & 0x3U) << 24) | widmask);
+			vram_rop_w(offset, ((data & 0x0c000000U) >> 2) | ((data & 0x03000000U) << 4), ((auxmask & 0x3U) << 24) | widmask);
 		if (BIT(auxmask, 8))
 			dram_w(offset, data);
 		break;
