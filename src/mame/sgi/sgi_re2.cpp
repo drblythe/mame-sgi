@@ -93,7 +93,7 @@ void sgi_re2_device::device_reset()
 		reg = 0;
 
 	// reset register values indicate presence of RE2
-	m_reg[REG_DZF] = 0;
+	m_reg[REG_DZI] = 0;
 	m_reg[REG_DZF] = ~u32(0);
 
 	// FIXME: how is clipping disabled on reset?
