@@ -917,6 +917,26 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 		for (unsigned w = 0; w < 16; w++)
 			mode[i][w] = m_xmap[i]->mode_r(w);
 
+	// the frame buffer bits each mode displays: the underlay condition
+	// tests the displayed pixel, so in the double buffered modes only the
+	// selected buffer
+	u32 shown[5][16];
+	for (unsigned i = 0; i < 5; i++)
+		for (unsigned w = 0; w < 16; w++)
+		{
+			u16 const m = mode[i][w];
+			bool const bs = BIT(m, sgi_xmap2_device::BIT_BS);
+
+			switch (m & sgi_xmap2_device::MODE_DM)
+			{
+			case 0: shown[i][w] = 0x0000ffU; break;
+			case 1: shown[i][w] = bs ? 0x0000f0U : 0x00000fU; break;
+			case 2: shown[i][w] = bs ? 0xfff000U : 0x000fffU; break;
+			case 5: shown[i][w] = bs ? 0xf0f0f0U : 0x0f0f0fU; break;
+			default: shown[i][w] = 0xffffffU; break;
+			}
+		}
+
 	// TODO: variable topscan row and column
 	for (int screen_y = visible.min_y, mem_y = 1023; screen_y <= visible.max_y && mem_y >= 0; screen_y++, mem_y--)
 	{
@@ -937,7 +957,7 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 			rgb_t color = rgb_t(data >> 0, data >> 8, data >> 16);
 
 			// check overlay or underlay
-			if (((data >> 20) & m & sgi_xmap2_device::MODE_OE) || ((m & sgi_xmap2_device::MODE_UE) && !(data & 0x00ffffffU)))
+			if (((data >> 20) & m & sgi_xmap2_device::MODE_OE) || ((m & sgi_xmap2_device::MODE_UE) && !(data & shown[channel][data >> 28])))
 				color = m_xmap[channel]->overlay_r(data >> 24);
 			else
 				switch (m & sgi_xmap2_device::MODE_DM)
