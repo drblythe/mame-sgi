@@ -18,6 +18,8 @@
 
 #include "corefloat.h"
 
+#include <cmath>
+
 #define LOG_REGS    (1U << 1)
 #define LOG_IO      (1U << 2)
 #define LOG_BYPASS  (1U << 3)
@@ -41,6 +43,77 @@ static float32_t ftz(float32_t v)
 		v.v &= 0x80000000U;
 
 	return v;
+}
+
+/*
+ * The arithmetic treats an exponent of 255 as an ordinary exponent, not as
+ * an infinity or NaN: a fix result reused as a floating point operand (an
+ * integer with its top bits set) is just a large number, so subtracting a
+ * register from itself clears it. Additions, subtractions and
+ * multiplications with such an operand are done in double precision and
+ * the result packed back, saturating at the largest magnitude. The
+ * condition outputs still compare as IEEE does (such values are not less
+ * than zero), which the GR1 microcode relies on.
+ */
+static bool wide(float32_t v)
+{
+	return (v.v & 0x7f800000U) == 0x7f800000U;
+}
+
+static double to_double(float32_t v)
+{
+	int const e = BIT(v.v, 23, 8);
+	double const r = e ? std::ldexp(1.0 + double(BIT(v.v, 0, 23)) / 8388608.0, e - 127) : 0.0;
+
+	return BIT(v.v, 31) ? -r : r;
+}
+
+static float32_t from_double(double d)
+{
+	u32 const sign = std::signbit(d) ? 0x80000000U : 0U;
+	float32_t r;
+
+	d = std::fabs(d);
+	if (d == 0.0)
+	{
+		r.v = sign;
+		return r;
+	}
+
+	// d = m * 2^e with m in [0.5, 1): exponent field e + 126
+	int e;
+	double const m = std::frexp(d, &e);
+	int exp = e + 126;
+	u32 mant = u32(std::nearbyint(std::ldexp(m * 2.0 - 1.0, 23)));
+	if (mant == 0x800000U)
+	{
+		mant = 0;
+		exp++;
+	}
+
+	if (exp <= 0)
+		r.v = sign;
+	else if (exp > 255)
+		r.v = sign | 0x7fffffffU;
+	else
+		r.v = sign | u32(exp) << 23 | mant;
+
+	return r;
+}
+
+static float32_t add(float32_t a, float32_t b)
+{
+	return (wide(a) || wide(b)) ? from_double(to_double(a) + to_double(b)) : f32_add(a, b);
+}
+
+static float32_t sub(float32_t a, float32_t b)
+{
+	return (wide(a) || wide(b)) ? from_double(to_double(a) - to_double(b)) : f32_sub(a, b);
+}
+
+static float32_t mul(float32_t a, float32_t b)
+{
+	return (wide(a) || wide(b)) ? from_double(to_double(a) * to_double(b)) : f32_mul(a, b);
 }
 
 DEFINE_DEVICE_TYPE(WTL3132, wtl3132_device, "wtl3132", "Weitek 3132")
@@ -289,12 +362,12 @@ void wtl3132_device::stage2(unsigned const index)
 	case F_FMNA:
 	case F_FMNS:
 		// multiply and negate
-		m_m_out = ftz(f32_mul(f32_mul(ftz(m_ma_in), ftz(m_mb_in)), i32_to_f32(-1)));
+		m_m_out = ftz(mul(mul(ftz(m_ma_in), ftz(m_mb_in)), i32_to_f32(-1)));
 		LOG("slot %d stage 2 -(%f * %f) == %f\n", index, u2f(m_ma_in.v), u2f(m_mb_in.v), u2f(m_m_out.v));
 		break;
 	case F_FMAC:
 		// multiply
-		m_m_out = ftz(f32_mul(ftz(m_ma_in), ftz(m_mb_in)));
+		m_m_out = ftz(mul(ftz(m_ma_in), ftz(m_mb_in)));
 		LOG("slot %d stage 2 %f * %f == %f\n", index, u2f(m_ma_in.v), u2f(m_mb_in.v), u2f(m_m_out.v));
 		break;
 	}
@@ -368,28 +441,28 @@ void wtl3132_device::stage3(unsigned const index)
 		}
 		break;
 	case F_FSUBR:
-		m_a_out = ftz(f32_sub(ftz(m_ab_in[1]), ftz(m_aa_in[1])));
+		m_a_out = ftz(sub(ftz(m_ab_in[1]), ftz(m_aa_in[1])));
 		LOG("slot %d stage 3 fsubr %f - %f == %f\n", index, u2f(m_ab_in[1].v), u2f(m_aa_in[1].v), u2f(m_a_out.v));
 		break;
 	case F_FSUB:
-		m_a_out = ftz(f32_sub(ftz(m_aa_in[1]), ftz(m_ab_in[1])));
+		m_a_out = ftz(sub(ftz(m_aa_in[1]), ftz(m_ab_in[1])));
 		LOG("slot %d stage 3 fsub %f - %f == %f\n", index, u2f(m_aa_in[1].v), u2f(m_ab_in[1].v), u2f(m_a_out.v));
 		break;
 	case F_FADD:
-		m_a_out = ftz(f32_add(ftz(m_aa_in[1]), ftz(m_ab_in[1])));
+		m_a_out = ftz(add(ftz(m_aa_in[1]), ftz(m_ab_in[1])));
 		LOG("slot %d stage 3 fadd %f + %f == %f\n", index, u2f(m_aa_in[1].v), u2f(m_ab_in[1].v), u2f(m_a_out.v));
 		break;
 
 	case F_FMNA:
-		m_a_out = ftz(f32_add(m_m_out, ftz(m_ab_in[1])));
+		m_a_out = ftz(add(m_m_out, ftz(m_ab_in[1])));
 		LOG("slot %d stage 3 fmna %f + %f == %f\n", index, u2f(m_m_out.v), u2f(m_ab_in[1].v), u2f(m_a_out.v));
 		break;
 	case F_FMNS:
-		m_a_out = ftz(f32_sub(m_m_out, ftz(m_ab_in[1])));
+		m_a_out = ftz(sub(m_m_out, ftz(m_ab_in[1])));
 		LOG("slot %d stage 3 fmns %f - %f == %f\n", index, u2f(m_m_out.v), u2f(m_ab_in[1].v), u2f(m_a_out.v));
 		break;
 	case F_FMAC:
-		m_a_out = ftz(f32_add(m_m_out, ftz(m_ab_in[1])));
+		m_a_out = ftz(add(m_m_out, ftz(m_ab_in[1])));
 		LOG("slot %d stage 3 fmac %f + %f == %f\n", index, u2f(m_m_out.v), u2f(m_ab_in[1].v), u2f(m_a_out.v));
 		break;
 	}
