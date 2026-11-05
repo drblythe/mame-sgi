@@ -186,6 +186,10 @@ void wtl3132_device::stage1(unsigned const index)
 		LOGMASKED(LOG_BYPASS, "slot %d stage 1 C-to-B internal bypass %f\n", index, u2f(m_c_bus_data.v));
 	}
 
+	// the C bus carries the result written back by stage 4 in this clock,
+	// or the X port data of a floadrc
+	float32_t c_bus = m_c_bus_data;
+
 	// perform i/o
 	switch (OPF(code, IOCT))
 	{
@@ -193,6 +197,7 @@ void wtl3132_device::stage1(unsigned const index)
 		m_f[OPF(code, DADD)] = m_x_port;
 		// FIXME: floadrc uses c bus, preventing result writeback except for flut
 		m_x_in = m_x_port;
+		c_bus = m_x_port;
 		LOGMASKED(LOG_IO, "slot %d stage 1 floadrc f%d = %f\n", index, OPF(code, DADD), u2f(m_x_port.v));
 		break;
 	case 2: // fstore
@@ -251,7 +256,7 @@ void wtl3132_device::stage1(unsigned const index)
 
 	// select and load multiplier inputs
 	m_ma_in = a_bus;
-	m_mb_in = OPF(code, MBIN) ? m_x_in : b_bus;
+	m_mb_in = OPF(code, MBIN) ? c_bus : b_bus;
 
 	// buffer accumulator inputs
 	m_aa_in[0] = a_bus;
