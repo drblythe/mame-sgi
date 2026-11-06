@@ -34,6 +34,7 @@ CPUS["MCS48"] = true
 CPUS["MCS51"] = true
 CPUS["MIPS1"] = true  -- ip12.cpp
 CPUS["MIPS3"] = true
+CPUS["TMS320C3X"] = true  -- sgi_gt1.cpp (GR1 turbo option)
 
 --------------------------------------------------
 -- Specify all the sound cores necessary for the
@@ -305,6 +306,8 @@ files{
 	MAME_DIR .. "src/mame/sgi/light.h",
 	MAME_DIR .. "src/mame/sgi/sgi_gr1.cpp",
 	MAME_DIR .. "src/mame/sgi/sgi_gr1.h",
+	MAME_DIR .. "src/mame/sgi/sgi_gt1.cpp",
+	MAME_DIR .. "src/mame/sgi/sgi_gt1.h",
 	MAME_DIR .. "src/mame/sgi/sgi_ge5.cpp",
 	MAME_DIR .. "src/mame/sgi/sgi_ge5.h",
 	MAME_DIR .. "src/mame/sgi/sgi_re2.cpp",

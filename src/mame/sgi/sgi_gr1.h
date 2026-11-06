@@ -7,6 +7,7 @@
 #pragma once
 
 #include "sgi_ge5.h"
+#include "sgi_gt1.h"
 #include "sgi_re2.h"
 #include "sgi_xmap2.h"
 
@@ -64,6 +65,10 @@ protected:
 	void dr4_w(u8 data);
 
 	u64 fifo_r();
+
+	// GE5 access to the RE registers, through the turbo board when present
+	u32 re_r(offs_t offset);
+	void re_w(offs_t offset, u32 data);
 	void fifo_w(offs_t offset, u32 data, u32 mem_mask);
 
 private:
@@ -71,6 +76,7 @@ private:
 	required_device<screen_device> m_screen;
 	required_device<sgi_ge5_device> m_ge;
 	required_device<sgi_re2_device> m_re;
+	required_device<sgi_gt1_device> m_gt;
 	required_device_array<sgi_xmap2_device, 5> m_xmap;
 	required_ioport m_options;
 	required_device_array<bt431_device, 2> m_cursor;

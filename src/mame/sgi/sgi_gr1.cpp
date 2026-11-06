@@ -73,6 +73,7 @@ sgi_gr1_device::sgi_gr1_device(machine_config const &mconfig, char const *tag, d
 	, m_screen(*this, "screen")
 	, m_ge(*this, "ge5")
 	, m_re(*this, "re2")
+	, m_gt(*this, "gt1")
 	, m_xmap(*this, "xmap%u", 0U)
 	, m_options(*this, "options")
 	, m_cursor(*this, "cursor%u", 0U)
@@ -176,13 +177,42 @@ void sgi_gr1_device::device_add_mconfig(machine_config &config)
 	SGI_GE5(config, m_ge, 10_MHz_XTAL);
 	m_ge->fifo_empty().set([this]() { return int(m_fifo.empty()); });
 	m_ge->fifo_read().set(FUNC(sgi_gr1_device::fifo_r));
-	m_ge->re_r().set(m_re, FUNC(sgi_re2_device::reg_r));
-	m_ge->re_w().set(m_re, FUNC(sgi_re2_device::reg_w));
+	m_ge->re_r().set(FUNC(sgi_gr1_device::re_r));
+	m_ge->re_wait().set(
+			[this](offs_t offset) -> u8
+			{
+				if (!m_gt->enabled())
+					return 0;
+
+				// with the turbo board, reads of the DSPs' memory wait for
+				// their commands to finish, a new command for a DSP for room
+				// in its input, and RE2 accesses for the DSPs' RE2 writes to
+				// be done
+				offs_t const reg = offset & 0xff;
+				bool wait;
+				if (reg < 5)
+					wait = (!(offset & 0x100) && (reg == 1 || reg == 4) && m_gt->busy())
+							|| ((offset & 0x100) && (reg == 2 || reg == 3) && m_gt->input_full());
+				else
+					wait = m_gt->re_busy();
+				if (wait)
+					m_gt->interleave();
+				return wait;
+			});
+	m_ge->re_w().set(FUNC(sgi_gr1_device::re_w));
 	m_ge->re_flush().set(m_re, FUNC(sgi_re2_device::flush_r));
 
 	SGI_RE2(config, m_re);
 	m_re->out_rdy().set(m_ge, FUNC(sgi_ge5_device::re_rdy_w));
+	m_re->out_rdy().append(m_gt, FUNC(sgi_gt1_device::re_rdy_w));
 	m_re->out_drq().set(m_ge, FUNC(sgi_ge5_device::re_drq_w));
+	m_re->out_drq().append(m_gt, FUNC(sgi_gt1_device::re_drq_w));
+
+	// turbo option: the RE2 moves onto the GT1 board
+	SGI_GT1(config, m_gt);
+	m_gt->re_r().set(m_re, FUNC(sgi_re2_device::reg_r));
+	m_gt->re_w().set(m_re, FUNC(sgi_re2_device::reg_w));
+	m_gt->re_flush().set(m_re, FUNC(sgi_re2_device::flush_r));
 
 	SGI_XMAP2(config, m_xmap[0], pixel_clock / 5);
 	SGI_XMAP2(config, m_xmap[1], pixel_clock / 5);
@@ -232,11 +262,41 @@ void sgi_gr1_device::device_reset()
 	 * 8 bitplane (base) adapter, and bit 4 of the third no z buffer.
 	 */
 	u8 const options = m_options->read();
+
+	// the turbo board, when installed, answers RE registers 0-4
+	m_gt->enable(!(options & 0x08));
+	if (m_gt->enabled())
+		m_dr1 &= ~DR1_TURBO;
 	m_xmap[0]->options_w(0x08);
 	m_xmap[1]->options_w(options & 0x08);
 	m_xmap[2]->options_w(((options & 0x20) ? 0x08 : 0) | (options & 0x10));
 	m_xmap[3]->options_w(0);
 	m_xmap[4]->options_w(0);
+}
+
+u32 sgi_gr1_device::re_r(offs_t offset)
+{
+	if (m_gt->enabled() && offset < 5)
+	{
+		// the board's answers depend on its DSPs running
+		m_ge->catch_up_yield();
+		return m_gt->reg_r(offset);
+	}
+
+	return m_re->reg_r(offset);
+}
+
+void sgi_gr1_device::re_w(offs_t offset, u32 data)
+{
+	if (!m_gt->enabled())
+		m_re->reg_w(offset, data);
+	else if (offset < 5)
+	{
+		m_ge->catch_up_yield();
+		m_gt->reg_w(offset, data);
+	}
+	else
+		m_gt->ge_re_w(offset, data);
 }
 
 u8 sgi_gr1_device::dr0_r()
@@ -380,6 +440,7 @@ void sgi_gr1_device::reset_w(int state)
 		LOG("reset_w %d (%s)\n", state, machine().describe_context());
 		m_ge->pulse_input_line(INPUT_LINE_RESET, attotime::from_ticks(1, 10_MHz_XTAL));
 		m_re->reset();
+		m_gt->reset();
 
 		// the reset also empties the host fifo
 		m_fifo.clear();
