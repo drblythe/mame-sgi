@@ -321,7 +321,15 @@ u64 sgi_gr1_device::fifo_r()
 	if (m_fifo.empty())
 		m_dr3 &= ~DR3_FIFOEMPTY;
 
-	if (!(m_dr3 & DR3_FIFOFULL) && (m_fifo.queue_length() <= 256))
+	/*
+	 * The half full interrupt stays asserted until the fifo drains to a
+	 * low water mark. No register sets one, so the value is modelled: a
+	 * quarter full lets the host refill the fifo before the geometry engine
+	 * runs out, and the host takes one interrupt per burst instead of one
+	 * every few words (IRIX's handler polls the interrupt status every 3us
+	 * until it clears).
+	 */
+	if (!(m_dr3 & DR3_FIFOFULL) && (m_fifo.queue_length() <= 128))
 	{
 		m_dr3 |= DR3_FIFOFULL;
 		m_int_fifo_cb(CLEAR_LINE);
