@@ -556,6 +556,9 @@ ATTR_FORCE_INLINE void mips1core_device_base::execute_op(u32 const op)
 		case 0x01: // BGEZ
 			if (s32(m_r[RSREG]) >= 0)
 			{
+				if (SIMMVAL == -1 && m_branch_state == NONE) [[unlikely]]
+					delay_loop(op);
+
 				m_branch_state = BRANCH;
 				m_branch_target = m_pc + 4 + (s32(SIMMVAL) << 2);
 			}
@@ -726,6 +729,48 @@ ATTR_FORCE_INLINE void mips1core_device_base::execute_op(u32 const op)
 
 	// clear register 0
 	m_r[0] = 0;
+}
+
+/*
+ * A delay loop counting a register down with a branch to itself,
+ *
+ *   loop: bgez  rs, loop
+ *         subu  rs, rs, rt
+ *
+ * runs until rs goes negative and does nothing else, and nothing outside
+ * the CPU can change its state within a timeslice. All but its last
+ * iteration are skipped at once, as many as the remaining cycles allow,
+ * with the same effect on the register and the cycle count as executing
+ * them (two instructions of one cycle each per iteration).
+ */
+void mips1core_device_base::delay_loop(u32 const op)
+{
+	u32 const next_pc = m_pc + 4;
+	if ((next_pc & 0xfff) == 0 || (machine().debug_flags & DEBUG_FLAG_ENABLED))
+		return;
+
+	u32 next;
+	if (!fetch(next_pc, next))
+		return;
+
+	// subu rs, rs, rt with rt not rs
+	unsigned const rs = RSREG;
+	if ((next >> 26) || (next & 0x7ff) != 0x023 || ((next >> 21) & 31) != rs || ((next >> 11) & 31) != rs)
+		return;
+
+	unsigned const rt = (next >> 16) & 31;
+	s32 const step = s32(m_r[rt]);
+	if (rt == rs || step <= 0)
+		return;
+
+	// iterations still branching back after this one, at most what the
+	// remaining cycles cover
+	s32 const count = std::min<s32>(s32(m_r[rs]) / step, std::max(m_icount, 0) / 2);
+	if (count > 0)
+	{
+		m_r[rs] -= u32(count) * u32(step);
+		m_icount -= count * 2;
+	}
 }
 
 void mips1core_device_base::execute_run()

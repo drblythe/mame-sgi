@@ -70,6 +70,7 @@ protected:
 	template <typename T, bool Aligned = true> void store(offs_t address, T data, T mem_mask = ~T(0));
 	bool fetch(offs_t address, u32 &op);
 	void execute_op(u32 const op);
+	void delay_loop(u32 const op);
 
 	// cache
 	template <typename T> unsigned shift_factor(u32 address) const;
