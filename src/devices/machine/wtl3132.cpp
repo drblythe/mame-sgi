@@ -101,20 +101,62 @@ static float32_t from_double(double d)
 	return r;
 }
 
+/*
+ * The arithmetic always rounds to nearest even (the mode register's
+ * rounding bit only affects fix). Operations on ordinary operands are done
+ * in host single precision, in the host's default round to nearest mode,
+ * which gives the same results as softfloat; a result that overflows to
+ * infinity raises the overflow flag as softfloat would.
+ */
+static float32_t host(float const r)
+{
+	float32_t v;
+
+	v.v = f2u(r);
+	if ((v.v & 0x7fffffffU) == 0x7f800000U)
+		softfloat_exceptionFlags |= softfloat_flag_overflow;
+
+	return v;
+}
+
 static float32_t add(float32_t a, float32_t b)
 {
-	return (wide(a) || wide(b)) ? from_double(to_double(a) + to_double(b)) : f32_add(a, b);
+	if (wide(a) || wide(b))
+		return from_double(to_double(a) + to_double(b));
+
+	return host(u2f(a.v) + u2f(b.v));
 }
 
 static float32_t sub(float32_t a, float32_t b)
 {
-	return (wide(a) || wide(b)) ? from_double(to_double(a) - to_double(b)) : f32_sub(a, b);
+	if (wide(a) || wide(b))
+		return from_double(to_double(a) - to_double(b));
+
+	return host(u2f(a.v) - u2f(b.v));
 }
 
 static float32_t mul(float32_t a, float32_t b)
 {
-	return (wide(a) || wide(b)) ? from_double(to_double(a) * to_double(b)) : f32_mul(a, b);
+	if (wide(a) || wide(b))
+		return from_double(to_double(a) * to_double(b));
+
+	return host(u2f(a.v) * u2f(b.v));
 }
+
+// comparisons with zero as IEEE makes them: a NaN is neither
+static bool eq_zero(float32_t v)
+{
+	return !(v.v & 0x7fffffffU);
+}
+
+static bool lt_zero(float32_t v)
+{
+	return BIT(v.v, 31) && (v.v & 0x7fffffffU) && (v.v & 0x7fffffffU) <= 0x7f800000U;
+}
+
+static constexpr float32_t F32_ZERO = { 0x00000000U };
+static constexpr float32_t F32_TWO = { 0x40000000U };
+static constexpr float32_t F32_MINUS_ONE = { 0xbf800000U };
 
 DEFINE_DEVICE_TYPE(WTL3132, wtl3132_device, "wtl3132", "Weitek 3132")
 
@@ -352,8 +394,8 @@ void wtl3132_device::stage2(unsigned const index)
 	case 3: m_ab_in[1] = m_t1; break;
 	case 4: m_ab_in[1] = m_t3; break;
 
-	case 6: m_ab_in[1] = i32_to_f32(2); break;
-	case 7: m_ab_in[1] = i32_to_f32(0); break;
+	case 6: m_ab_in[1] = F32_TWO; break;
+	case 7: m_ab_in[1] = F32_ZERO; break;
 	}
 
 	// execute multiply and optional negate
@@ -362,7 +404,7 @@ void wtl3132_device::stage2(unsigned const index)
 	case F_FMNA:
 	case F_FMNS:
 		// multiply and negate
-		m_m_out = ftz(mul(mul(ftz(m_ma_in), ftz(m_mb_in)), i32_to_f32(-1)));
+		m_m_out = ftz(mul(mul(ftz(m_ma_in), ftz(m_mb_in)), F32_MINUS_ONE));
 		LOG("slot %d stage 2 -(%f * %f) == %f\n", index, u2f(m_ma_in.v), u2f(m_mb_in.v), u2f(m_m_out.v));
 		break;
 	case F_FMAC:
@@ -421,7 +463,7 @@ void wtl3132_device::stage3(unsigned const index)
 			 * other assumptions made there).
 			 */
 			if (OPF(code, ENCN) == 2)
-				m_cr = f32_lt(m_a_out, i32_to_f32(0));
+				m_cr = lt_zero(m_a_out);
 
 			LOG("slot %d stage 3 float 0x%08x == %f\n", index, m_aa_in[1].v, u2f(m_a_out.v));
 			break;
@@ -473,16 +515,16 @@ void wtl3132_device::stage3(unsigned const index)
 		switch (OPF(code, ENCN))
 		{
 		case 1:
-			m_cr = f32_le(m_a_out, i32_to_f32(0));
-			m_zr = f32_eq(m_a_out, i32_to_f32(0));
+			m_zr = eq_zero(m_a_out);
+			m_cr = m_zr || lt_zero(m_a_out);
 			break;
 		case 2:
-			m_cr = f32_lt(m_a_out, i32_to_f32(0));
-			m_zr = f32_eq(m_a_out, i32_to_f32(0));
+			m_cr = lt_zero(m_a_out);
+			m_zr = eq_zero(m_a_out);
 			break;
 		case 3:
-			m_cr = f32_eq(m_a_out, i32_to_f32(0));
-			m_zr = f32_eq(m_a_out, i32_to_f32(0));
+			m_cr = eq_zero(m_a_out);
+			m_zr = m_cr;
 			break;
 		}
 
