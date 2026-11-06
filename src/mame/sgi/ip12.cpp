@@ -731,13 +731,14 @@ void ip12_state::pi4d3x(machine_config &config)
 	m_scc[2]->set_overflow_queue(0, true);
 	m_scc[2]->set_overflow_queue(1, true);
 
-	// serial port 3
+	// serial port 4 (IRIX's ttyd4: channel A; as on the second chip,
+	// channel B is the lower-numbered port)
 	// FIXME: HSKO/HSKI/GPI
 	rs232_port_device &rs232c(RS232_PORT(config, "rs232c", default_rs232_devices, nullptr));
 	m_scc[2]->out_txda_callback().set(rs232c, FUNC(rs232_port_device::write_txd));
 	rs232c.rxd_handler().set(m_scc[2], FUNC(z80scc_device::rxa_w));
 
-	// serial port 4
+	// serial port 3 (ttyd3: channel B)
 	// FIXME: HSKO/HSKI/GPI
 	rs232_port_device &rs232d(RS232_PORT(config, "rs232d", default_rs232_devices, nullptr));
 	m_scc[2]->out_txdb_callback().set(rs232d, FUNC(rs232_port_device::write_txd));
