@@ -555,7 +555,7 @@ DEVICE_INPUT_DEFAULTS_END
 
 static void scsi_devices(device_slot_interface &device)
 {
-	device.option_add("cdrom", NSCSI_CDROM_SGI).machine_config(
+	device.option_add("cdrom", NSCSI_CDROM_SGI_XM3301).machine_config(
 		[](device_t *device)
 		{
 			downcast<nscsi_cdrom_device &>(*device).set_block_size(512);
