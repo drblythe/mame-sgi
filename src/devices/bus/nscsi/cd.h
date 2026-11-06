@@ -94,6 +94,8 @@ public:
 	nscsi_cdrom_sgi_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock = 0);
 
 protected:
+	nscsi_cdrom_sgi_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, const char *mfr, const char *product, const char *rev, uint8_t inq_data, uint8_t compliance);
+
 	virtual void scsi_command() override;
 	virtual bool scsi_command_done(uint8_t command, uint8_t length) override;
 };
@@ -108,6 +110,14 @@ class nscsi_dec_rrd45_device : public nscsi_cdrom_device
 {
 public:
 	nscsi_dec_rrd45_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock = 0);
+};
+
+// the SGI commands with a Toshiba XM-3301's identity, a drive SGI sold
+// and IRIX 5.3's media daemon knows (it warns about the Sony's)
+class nscsi_cdrom_sgi_xm3301_device : public nscsi_cdrom_sgi_device
+{
+public:
+	nscsi_cdrom_sgi_xm3301_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock = 0);
 };
 
 class nscsi_toshiba_xm3301_device : public nscsi_cdrom_device
@@ -177,6 +187,7 @@ protected:
 DECLARE_DEVICE_TYPE(NSCSI_CDROM, nscsi_cdrom_device)
 DECLARE_DEVICE_TYPE(NSCSI_CDROM_2X, nscsi_cdrom_2x_device)
 DECLARE_DEVICE_TYPE(NSCSI_CDROM_SGI, nscsi_cdrom_sgi_device)
+DECLARE_DEVICE_TYPE(NSCSI_CDROM_SGI_XM3301, nscsi_cdrom_sgi_xm3301_device)
 DECLARE_DEVICE_TYPE(NSCSI_CDROM_NEWS, nscsi_cdrom_news_device)
 DECLARE_DEVICE_TYPE(NSCSI_RRD45, nscsi_dec_rrd45_device)
 DECLARE_DEVICE_TYPE(NSCSI_XM3301, nscsi_toshiba_xm3301_device)

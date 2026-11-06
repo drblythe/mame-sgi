@@ -15,6 +15,7 @@
 DEFINE_DEVICE_TYPE(NSCSI_CDROM, nscsi_cdrom_device, "scsi_cdrom", "SCSI CD-ROM")
 DEFINE_DEVICE_TYPE(NSCSI_CDROM_2X, nscsi_cdrom_2x_device, "scsi_cdrom2x", "SCSI CD-ROM (2X speed)")
 DEFINE_DEVICE_TYPE(NSCSI_CDROM_SGI, nscsi_cdrom_sgi_device, "scsi_cdrom_sgi", "SCSI CD-ROM SGI")
+DEFINE_DEVICE_TYPE(NSCSI_CDROM_SGI_XM3301, nscsi_cdrom_sgi_xm3301_device, "scsi_cdrom_sgi_xm3301", "XM-3301TA CD-ROM (SGI)")
 DEFINE_DEVICE_TYPE(NSCSI_CDROM_NEWS, nscsi_cdrom_news_device, "scsi_cdrom_news", "SCSI CD-ROM NEWS")
 DEFINE_DEVICE_TYPE(NSCSI_RRD45, nscsi_dec_rrd45_device, "nrrd45", "RRD45 CD-ROM (New)")
 DEFINE_DEVICE_TYPE(NSCSI_XM3301, nscsi_toshiba_xm3301_device, "nxm3301", "XM-3301TA CD-ROM (New)")
@@ -53,6 +54,16 @@ nscsi_cdrom_2x_device::nscsi_cdrom_2x_device(const machine_config &mconfig, cons
 
 nscsi_cdrom_sgi_device::nscsi_cdrom_sgi_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
 	nscsi_cdrom_device(mconfig, NSCSI_CDROM_SGI, tag, owner, "Sony", "CDU-76S", "1.0", 0x00, 0x05)
+{
+}
+
+nscsi_cdrom_sgi_device::nscsi_cdrom_sgi_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, const char *mfr, const char *product, const char *rev, uint8_t inq_data, uint8_t compliance) :
+	nscsi_cdrom_device(mconfig, type, tag, owner, mfr, product, rev, inq_data, compliance)
+{
+}
+
+nscsi_cdrom_sgi_xm3301_device::nscsi_cdrom_sgi_xm3301_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
+	nscsi_cdrom_sgi_device(mconfig, NSCSI_CDROM_SGI_XM3301, tag, owner, "TOSHIBA ", "CD-ROM XM-3301TA", "0272", 0x88, 0x02)
 {
 }
 
