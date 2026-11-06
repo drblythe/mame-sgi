@@ -69,6 +69,13 @@ protected:
 	void secondary();
 	void catch_up();
 
+	// microcode words beyond the 16K word code memory read as zero
+	u64 code_word(offs_t address) const
+	{
+		address &= 0x7fff;
+		return (address < 0x4000) ? m_code[address] : 0;
+	}
+
 	void set_int(bool state)
 	{
 		if (state != m_int_state)
@@ -84,6 +91,8 @@ private:
 	address_space_config m_data_config;
 
 	required_device<wtl3132_device> m_fpu;
+	required_shared_ptr<u64> m_code;
+	required_shared_ptr<u32> m_data;
 
 	devcb_write_line m_int_cb;
 	devcb_read_line m_fifo_empty;

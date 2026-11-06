@@ -133,6 +133,8 @@ sgi_ge5_device::sgi_ge5_device(machine_config const &mconfig, char const *tag, d
 	, m_code_config("code", ENDIANNESS_BIG, 64, 15, -3, address_map_constructor(FUNC(sgi_ge5_device::code_map), this))
 	, m_data_config("data", ENDIANNESS_BIG, 32, 13, -2, address_map_constructor(FUNC(sgi_ge5_device::data_map), this))
 	, m_fpu(*this, "fpu")
+	, m_code(*this, "code")
+	, m_data(*this, "data")
 	, m_int_cb(*this)
 	, m_fifo_empty(*this, 0)
 	, m_fifo_read(*this, 0)
@@ -243,91 +245,97 @@ void sgi_ge5_device::execute_run()
 			// update pc to next sequential instruction
 			m_pc += m_decode.secondary ? 2 : 1;
 			m_state = READ;
-			break;
+			[[fallthrough]];
 
+		/*
+		 * Each stage continues directly with the next unless it stalls or
+		 * redirects execution.
+		 */
 		case READ:
 			m_state = CONTROL;
 
-			// a store operation drives the bus instead of the source
-			if (m_decode.secondary && m_decode.operation == 0x3c)
-				break;
-
-			// fetch source
-			switch (m_decode.source)
+			// fetch source (a store operation drives the bus instead)
+			if (!m_decode.secondary || m_decode.operation != 0x3c)
 			{
-			case 0: // reptr
-				if (m_reptr == 0x20 && !m_re_drq)
+				switch (m_decode.source)
 				{
-					// re read stall
-					m_state = READ;
-					m_icount = 0;
-				}
-				else
-					m_bus = m_re_r(m_reptr);
-				break;
-			case 1: // fifo
-				if (m_fifo_empty())
-				{
-					// fifo read stall
-					m_state = READ;
-					m_icount = 0;
-				}
-				else
-				{
-					m_bus = m_fifo_read();
+				case 0: // reptr
+					if (m_reptr == 0x20 && !m_re_drq)
+					{
+						// re read stall
+						m_state = READ;
+						m_icount = 0;
+					}
+					else
+						m_bus = m_re_r(m_reptr);
+					break;
+				case 1: // fifo
+					if (m_fifo_empty())
+					{
+						// fifo read stall
+						m_state = READ;
+						m_icount = 0;
+					}
+					else
+					{
+						m_bus = m_fifo_read();
+
+						/*
+						 * Tokens 0xf0-0xff are context switch tokens, recognized
+						 * by the hardware even when the microcode reads the fifo
+						 * for data: a context switch can arrive before a token
+						 * has all of its parameters. The address of the reading
+						 * instruction is saved as the restart point and the token
+						 * is dispatched as by a fetch. The following instruction
+						 * has already been decoded, so its pointer increments
+						 * have been applied as well; the host undoes both when
+						 * it restores the context.
+						 */
+						if ((m_bus >> 32) >= 0xf0 && m_decode.control != 0x8)
+						{
+							m_pcsave = m_pc - (m_decode.secondary ? 2 : 1);
+
+							u64 const next = code_word(m_pc);
+							if (BIT(next, 35))
+								m_memptr = (m_memptr + 1) & 0x7fff;
+							if (BIT(next, 37))
+								m_reptr = (m_reptr + 1) & 0x3f;
+
+							if (m_memptr_temp & 0x8000)
+							{
+								m_memptr = m_memptr_temp & 0x7fff;
+								m_memptr_temp = 0;
+							}
+
+							m_pc = (m_bus >> 31) & 0x1fe;
+							m_bus_prev = u32(m_bus);
+							m_state = DECODE;
+							m_completed++;
+							m_icount--;
+						}
+					}
+					break;
+				case 2: // memptr
+					m_bus = m_data[m_memptr & 0x1fff];
+					break;
+				case 3: // fpu
+					m_decode.fpu |= (2ULL << wtl3132_device::S_IOCT);
 
 					/*
-					 * Tokens 0xf0-0xff are context switch tokens, recognized
-					 * by the hardware even when the microcode reads the fifo
-					 * for data: a context switch can arrive before a token
-					 * has all of its parameters. The address of the reading
-					 * instruction is saved as the restart point and the token
-					 * is dispatched as by a fetch. The following instruction
-					 * has already been decoded, so its pointer increments
-					 * have been applied as well; the host undoes both when
-					 * it restores the context.
+					 * The fpu drives the bus with the result of an fstore issued
+					 * two instructions earlier; with none, the bus keeps its
+					 * previous value (the microcode tests the sign of a value
+					 * just read from the raster engine this way).
 					 */
-					if ((m_bus >> 32) >= 0xf0 && m_decode.control != 0x8)
-					{
-						m_pcsave = m_pc - (m_decode.secondary ? 2 : 1);
-
-						u64 const next = space(0).read_qword(m_pc);
-						if (BIT(next, 35))
-							m_memptr = (m_memptr + 1) & 0x7fff;
-						if (BIT(next, 37))
-							m_reptr = (m_reptr + 1) & 0x3f;
-
-						if (m_memptr_temp & 0x8000)
-						{
-							m_memptr = m_memptr_temp & 0x7fff;
-							m_memptr_temp = 0;
-						}
-
-						m_pc = (m_bus >> 31) & 0x1fe;
-						m_bus_prev = u32(m_bus);
-						m_state = DECODE;
-						m_completed++;
-						m_icount--;
-					}
+					if (m_fpu_data_valid)
+						m_bus = m_fpu_data;
+					break;
 				}
-				break;
-			case 2: // memptr
-				m_bus = space(1).read_dword(m_memptr);
-				break;
-			case 3: // fpu
-				m_decode.fpu |= (2ULL << wtl3132_device::S_IOCT);
-
-				/*
-				 * The fpu drives the bus with the result of an fstore issued
-				 * two instructions earlier; with none, the bus keeps its
-				 * previous value (the microcode tests the sign of a value
-				 * just read from the raster engine this way).
-				 */
-				if (m_fpu_data_valid)
-					m_bus = m_fpu_data;
-				break;
 			}
-			break;
+
+			if (m_state != CONTROL)
+				break;
+			[[fallthrough]];
 
 		case CONTROL:
 			m_state = WRITE;
@@ -460,7 +468,9 @@ void sgi_ge5_device::execute_run()
 					LOGMASKED(LOG_DMA, "dma complete\n");
 				break;
 			}
-			break;
+			if (m_state != WRITE)
+				break;
+			[[fallthrough]];
 
 		case WRITE:
 			m_state = COMPLETE;
@@ -501,14 +511,16 @@ void sgi_ge5_device::execute_run()
 				}
 				break;
 			case 2: // memptr
-				space(1).write_dword(m_memptr, m_bus);
+				m_data[m_memptr & 0x1fff] = u32(m_bus);
 				break;
 			case 3: // fpu
 				m_fpu->x_port_w(m_bus);
 				m_decode.fpu |= (3ULL << wtl3132_device::S_IOCT);
 				break;
 			}
-			break;
+			if (m_state != COMPLETE)
+				break;
+			[[fallthrough]];
 
 		case COMPLETE:
 			m_state = DECODE;
@@ -550,7 +562,7 @@ void sgi_ge5_device::execute_run()
 void sgi_ge5_device::decode()
 {
 	// fetch primary word
-	u64 const primary = space(0).read_qword(m_pc + 0);
+	u64 const primary = code_word(m_pc);
 
 	// decode primary word
 	m_decode.source = (primary >> 38) & 3;
@@ -568,7 +580,7 @@ void sgi_ge5_device::decode()
 	// decode secondary word
 	if (m_decode.secondary)
 	{
-		u64 const secondary = space(0).read_qword(m_pc + 1);
+		u64 const secondary = code_word(m_pc + 1);
 
 		m_decode.operation = (secondary >> 32) & 0xfe;
 		m_decode.immediate = (secondary >> 19) & 0x3fff;
