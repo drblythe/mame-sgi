@@ -28,6 +28,13 @@ public:
 	auto re_r() { return m_re_r.bind(); }
 	auto re_w() { return m_re_w.bind(); }
 	auto re_flush() { return m_re_flush.bind(); }
+	// nonzero while an access to the given RE register (0x100 set for a
+	// write) must wait
+	auto re_wait() { return m_re_wait.bind(); }
+
+	// the microcode is waiting on something that needs time to pass (the
+	// turbo board's DSPs): a host access stops running it ahead
+	void catch_up_yield() { if (m_catching_up) { m_catch_up_yield = true; m_icount = 0; } }
 
 	// device_t overrides
 	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
@@ -100,6 +107,7 @@ private:
 	devcb_read_line m_host_dma_ready;
 	devcb_write32 m_host_dma_w;
 	devcb_read32 m_re_r;
+	devcb_read8 m_re_wait;
 	devcb_write32 m_re_w;
 	devcb_read_line m_re_flush;
 
@@ -134,6 +142,8 @@ private:
 	u16 m_pcsave;
 	u16 m_dma_count;
 	u32 m_completed; // instructions completed
+	bool m_catching_up;
+	bool m_catch_up_yield;
 	u32 m_finish[2];
 
 	// decoded instruction

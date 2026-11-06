@@ -141,6 +141,7 @@ sgi_ge5_device::sgi_ge5_device(machine_config const &mconfig, char const *tag, d
 	, m_host_dma_ready(*this, 0)
 	, m_host_dma_w(*this)
 	, m_re_r(*this, 0)
+	, m_re_wait(*this, 0)
 	, m_re_w(*this)
 	, m_re_flush(*this, 0)
 	, m_icount(0)
@@ -182,6 +183,9 @@ void sgi_ge5_device::device_start()
 	m_fpu->state_add(*this, 5);
 
 	set_icountptr(m_icount);
+
+	m_catching_up = false;
+	m_catch_up_yield = false;
 }
 
 void sgi_ge5_device::device_reset()
@@ -260,7 +264,7 @@ void sgi_ge5_device::execute_run()
 				switch (m_decode.source)
 				{
 				case 0: // reptr
-					if (m_reptr == 0x20 && !m_re_drq)
+					if ((m_reptr == 0x20 && !m_re_drq) || m_re_wait(m_reptr))
 					{
 						// re read stall
 						m_state = READ;
@@ -488,6 +492,11 @@ void sgi_ge5_device::execute_run()
 				else if (m_reptr > 0x20 && !m_re_rdy)
 				{
 					// re unbuffered register write stall
+					m_state = WRITE;
+					m_icount = 0;
+				}
+				else if (m_re_wait(m_reptr | 0x100))
+				{
 					m_state = WRITE;
 					m_icount = 0;
 				}
@@ -763,7 +772,9 @@ void sgi_ge5_device::catch_up()
 
 	int const icount = m_icount;
 
-	for (u32 budget = 100'000; budget && m_state != STALL; )
+	m_catching_up = true;
+	m_catch_up_yield = false;
+	for (u32 budget = 100'000; budget && m_state != STALL && !m_catch_up_yield; )
 	{
 		// waiting for the host to write the fifo
 		if (m_state == READ && m_decode.source == 1 && m_fifo_empty())
@@ -780,6 +791,7 @@ void sgi_ge5_device::catch_up()
 
 		budget -= std::min(budget, progress);
 	}
+	m_catching_up = false;
 
 	m_icount = icount;
 }
