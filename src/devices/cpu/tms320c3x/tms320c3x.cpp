@@ -258,11 +258,6 @@ void tms320vc33_device::internal_320vc33(address_map &map)
 
 // ROM definitions for the internal boot loader programs
 // (Using assembled versions until the code ROMs are extracted from both DSPs)
-ROM_START( tms320c30 )
-	ROM_REGION(0x4000, "internal_rom", 0)
-	ROM_LOAD( "c30boot.bin", 0x0000, 0x4000, BAD_DUMP CRC(bddc2763) SHA1(96b2170ecee5bec5abaa1741bb2d3b6096ecc262)) // TODO: programmable?
-ROM_END
-
 ROM_START( tms320c31 )
 	ROM_REGION(0x4000, "internal_rom", 0)
 	ROM_LOAD( "c31boot.bin", 0x0000, 0x4000, BAD_DUMP CRC(bddc2763) SHA1(96b2170ecee5bec5abaa1741bb2d3b6096ecc262) ) // Assembled from c31boot.asm (02-07-92)
@@ -484,7 +479,9 @@ tms320c3x_device::~tms320c3x_device()
 
 const tiny_rom_entry *tms320c30_device::device_rom_region() const
 {
-	return ROM_NAME( tms320c30 );
+	// the TMS320C30 has no boot loader: it starts from the reset vector in
+	// external memory
+	return nullptr;
 }
 
 const tiny_rom_entry *tms320c31_device::device_rom_region() const
@@ -546,7 +543,7 @@ void tms320c3x_device::device_start()
 	// set up the internal boot loader ROM
 	if (m_mcbl_mode)
 	{
-		if (m_internal_rom->base() != nullptr)
+		if (m_internal_rom && m_internal_rom->base())
 			m_program.space().install_rom(0x000000, 0x000fff, m_internal_rom->base());
 		else
 			m_program.space().unmap_read(0x000000, 0x000fff);
@@ -905,7 +902,7 @@ void tms320c3x_device::execute_set_input(int inputnum, int state)
 		m_mcbl_mode = (state == ASSERT_LINE);
 		if (m_mcbl_mode != old_mode)
 		{
-			if (m_mcbl_mode && (m_internal_rom->base() != nullptr))
+			if (m_mcbl_mode && m_internal_rom && m_internal_rom->base())
 				m_program.space().install_rom(0x000000, 0x000fff, m_internal_rom->base());
 			else
 				m_program.space().unmap_read(0x000000, 0x000fff);
