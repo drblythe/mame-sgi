@@ -653,9 +653,10 @@ void ip12_state::ip12(machine_config &config)
 
 	// duart 1: serial ports
 	SCC85C30(config, m_scc[1], 10_MHz_XTAL);
-	// channel B is the serial console (null_modem to a host socket): IRIX
-	// writes bursts faster than 9600 baud drains, so keep the bytes the
-	// real FIFOs would drop on overrun
+	// IRIX writes bursts faster than 9600 baud drains (channel B is the
+	// serial console), so keep the bytes the real FIFOs would drop on
+	// overrun, on both ports
+	m_scc[1]->set_overflow_queue(0, true);
 	m_scc[1]->set_overflow_queue(1, true);
 	m_scc[1]->configure_channels(3'686'400, 0, 3'686'400, 0);
 	m_scc[1]->out_int_callback().set(scc_irq, FUNC(input_merger_any_high_device::in_w<1>));
@@ -724,6 +725,11 @@ void ip12_state::pi4d3x(machine_config &config)
 	m_gr1->out_dma().set(m_pic, FUNC(sgi_pic1_device::gdma_w));
 	m_gr1->dma_ready().set(m_pic, FUNC(sgi_pic1_device::gdma_ready_r));
 	m_gr1->out_dma_drq().set(m_pic, FUNC(sgi_pic1_device::gdma_drq_w));
+
+	// serial ports 3 and 4: as ports 1 and 2, keep the bytes IRIX's bursts
+	// would overrun
+	m_scc[2]->set_overflow_queue(0, true);
+	m_scc[2]->set_overflow_queue(1, true);
 
 	// serial port 3
 	// FIXME: HSKO/HSKI/GPI
