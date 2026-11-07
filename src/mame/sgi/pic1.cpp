@@ -146,7 +146,7 @@ void sgi_pic1_device::device_reset()
 	memcfg_w(0, 0x003f003f);
 	memcfg_w(1, 0x003f003f);
 
-	m_sid = SID_DMAIDLE;
+	m_sid = SID_DMAIDLE | ((m_rev << 6) & SID_REV);
 
 	m_dabr = 0;
 

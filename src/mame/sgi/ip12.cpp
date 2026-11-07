@@ -709,6 +709,8 @@ void ip12_state::pi4d3x(machine_config &config)
 	ip12(config);
 
 	m_pic->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(pi4d3x_pic1));
+	// a 4D/35's hinv and gfxinfo report PIC revision 1.5
+	m_pic->set_revision(2);
 
 	// GR1 graphics: FIFO full, geometry engine and vertical retrace on the
 	// INT2 inputs named for them

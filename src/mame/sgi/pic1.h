@@ -14,6 +14,9 @@ public:
 
 	template <typename T> void set_bus(T &&tag, int spacenum) { m_bus.set_tag(std::forward<T>(tag), spacenum); }
 
+	// chip revision: 0 A, 1 B, 2 C (IRIX calls revision C "PIC 1.5")
+	void set_revision(u8 rev) { m_rev = rev; }
+
 	void map(address_map &map) ATTR_COLD;
 
 	// graphics subsystem reset (active low)
@@ -75,6 +78,7 @@ private:
 
 	u32 m_cpucfg;    // cpu board control and status
 	u32 m_sid;       // system id/coprocessor present
+	u8 m_rev = 0;
 	u32 m_memcfg[2]; // memory configuration
 	u32 m_dabr;      // descriptor array base (next descriptor)
 
