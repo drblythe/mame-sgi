@@ -811,7 +811,8 @@ void ip12_state::pi4d35(machine_config &config)
 	R3000A(config, m_cpu, 36_MHz_XTAL, 65536, 65536);
 	m_cpu->set_addrmap(AS_PROGRAM, &ip12_state::pi4d3x_map);
 	// FIXME: route fpu interrupt via int2
-	m_cpu->set_fpu(r3000a_device::MIPS_R3010A, INPUT_LINE_IRQ0);
+	// 4D/35s report an R3010A revision 4.0
+	m_cpu->set_fpu(r3000a_device::MIPS_R3010Av4, INPUT_LINE_IRQ0);
 
 	pi4d3x(config);
 
