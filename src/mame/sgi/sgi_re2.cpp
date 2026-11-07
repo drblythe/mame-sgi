@@ -417,6 +417,13 @@ void sgi_re2_device::draw_flat_span(unsigned const n)
 void sgi_re2_device::draw_line()
 {
 	u32 const mask = (m_reg[REG_AUXMASK] << 24) | m_reg[REG_PIXMASK];
+
+	// XYFRAC holds the initial fraction of the minor (slower changing) axis
+	if (std::abs(m_dx) < std::abs(m_dy))
+		m_x |= m_reg[REG_XYFRAC] << 10;
+	else
+		m_y |= m_reg[REG_XYFRAC] << 10;
+
 	u32 const aux = m_nopup ?
 		(m_reg[REG_WIDDATA] << 28) | (m_reg[REG_UAUXDATA] << 24) :
 		(m_reg[REG_WIDDATA] << 28) | ((m_reg[REG_UAUXDATA] & 0x3) << 26) | (m_pupdata << 24);
