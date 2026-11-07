@@ -94,6 +94,11 @@ static INPUT_PORTS_START(sgi_gr1)
 	PORT_CONFNAME(0x20, 0x20, "Bitplanes")
 	PORT_CONFSETTING(0x20, "8 (base)")
 	PORT_CONFSETTING(0x00, "24 (enhanced)")
+	// two color needs a second Bt431 in the board's empty I8G6 location (an
+	// owner modification); IRIX before 4.0 doesn't boot with it
+	PORT_CONFNAME(0x40, 0x00, "Cursor")
+	PORT_CONFSETTING(0x00, "Single color (one Bt431)")
+	PORT_CONFSETTING(0x40, "Two color (two Bt431)")
 INPUT_PORTS_END
 
 void sgi_gr1_device::map(address_map &map)
@@ -127,7 +132,32 @@ void sgi_gr1_device::map_bank(address_map &map)
 	map(0x8540, 0x854f).m(m_ramdac[2], FUNC(bt457_device::map)).umask32(0x000000ff);
 
 	map(0x8560, 0x856f).m(m_cursor[0], FUNC(bt431_device::map)).umask32(0x000000ff);
-	map(0x8580, 0x858f).m(m_cursor[1], FUNC(bt431_device::map)).umask32(0x000000ff);
+	// the second cursor chip, when fitted (IRIX probes for it: two color cursor)
+	map(0x8580, 0x858f).lrw8(
+			NAME([this](offs_t offset) -> u8
+			{
+				if (!m_two_cursors)
+					return 0;
+				switch (offset & 3)
+				{
+				case 0: return m_cursor[1]->addr_r<0>();
+				case 1: return m_cursor[1]->addr_r<8>();
+				case 2: return m_cursor[1]->ram_r();
+				default: return m_cursor[1]->reg_r();
+				}
+			}),
+			NAME([this](offs_t offset, u8 data)
+			{
+				if (!m_two_cursors)
+					return;
+				switch (offset & 3)
+				{
+				case 0: m_cursor[1]->addr_w<0>(data); break;
+				case 1: m_cursor[1]->addr_w<8>(data); break;
+				case 2: m_cursor[1]->ram_w(data); break;
+				default: m_cursor[1]->reg_w(data); break;
+				}
+			})).umask32(0x000000ff);
 
 	map(0x85a0, 0x85a3).rw(FUNC(sgi_gr1_device::dr4_r), FUNC(sgi_gr1_device::dr4_w)).umask32(0xff000000);
 	map(0x85c0, 0x85c3).rw(FUNC(sgi_gr1_device::dr3_r), FUNC(sgi_gr1_device::dr3_w)).umask32(0xff000000);
@@ -262,6 +292,7 @@ void sgi_gr1_device::device_reset()
 	 * 8 bitplane (base) adapter, and bit 4 of the third no z buffer.
 	 */
 	u8 const options = m_options->read();
+	m_two_cursors = options & 0x40;
 
 	// the turbo board, when installed, answers RE registers 0-4
 	m_gt->enable(!(options & 0x08));

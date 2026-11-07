@@ -151,6 +151,7 @@ private:
 	bool m_dma_wait; // host dma waiting for fifo space
 
 	bool m_reset;
+	bool m_two_cursors; // a second Bt431 is fitted
 };
 
 DECLARE_DEVICE_TYPE(SGI_GR1, sgi_gr1_device)
