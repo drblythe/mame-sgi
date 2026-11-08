@@ -497,6 +497,9 @@ void ip6_state::common(machine_config &config)
 
 	// duart 1 (serial ports)
 	SCN2681(config, m_duart[1], 3.6864_MHz_XTAL); // SCN2681AC1N40
+	// OP3 (the counter/timer output) is wired to IP5 and IP6, the channel B
+	// external clock inputs
+	m_duart[1]->set_ct_clock_inputs(0x60);
 	RS232_PORT(config, m_serial[0], default_rs232_devices, nullptr);
 	RS232_PORT(config, m_serial[1], default_rs232_devices, nullptr);
 
@@ -509,8 +512,6 @@ void ip6_state::common(machine_config &config)
 		{
 			m_serial[0]->write_rts(BIT(data, 0));
 			m_serial[1]->write_rts(BIT(data, 1));
-			m_duart[1]->ip5_w(BIT(data, 3));
-			m_duart[1]->ip6_w(BIT(data, 3));
 			m_serial[0]->write_dtr(BIT(data, 4));
 			m_serial[1]->write_dtr(BIT(data, 5));
 		});
