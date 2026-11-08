@@ -432,7 +432,8 @@ void ip6_state::common(machine_config &config)
 
 	EEPROM_93C56_16BIT(config, m_eeprom);
 
-	DP8572A(config, m_rtc, 32.768_kHz_XTAL);
+	DP8572A(config, m_rtc, 32.768_kHz_XTAL).set_use_utc(true);
+	m_rtc->set_year_base(1970); // IRIX stores years since 1970
 
 	PIT8254(config, m_pit);
 	m_pit->set_clk<2>(3.6864_MHz_XTAL);
