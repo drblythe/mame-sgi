@@ -77,7 +77,7 @@ VIDEOS["PS2GS"] = true
 --------------------------------------------------
 
 --MACHINES["6821PIA"] = true
---MACHINES["68681"] = true
+MACHINES["68681"] = true  -- ip6.cpp
 --MACHINES["ADC0808"] = true
 --MACHINES["BANKDEV"] = true
 --MACHINES["GEN_LATCH"] = true
@@ -100,6 +100,7 @@ VIDEOS["PS2GS"] = true
 --MACHINES["Z80PIO"] = true
 MACHINES["6821PIA"] = true
 MACHINES["ACIA6850"] = true
+MACHINES["AM79C90"] = true  -- ip6.cpp
 MACHINES["AT_KEYBC"] = true
 MACHINES["BANKDEV"] = true
 MACHINES["CHESSMACHINE"] = true
@@ -293,6 +294,9 @@ files{
 	MAME_DIR .. "src/mame/sgi/vino.cpp",
 	MAME_DIR .. "src/mame/sgi/vino.h",
 	MAME_DIR .. "src/mame/sgi/ip20.cpp",
+	MAME_DIR .. "src/mame/sgi/ip6.cpp",
+	MAME_DIR .. "src/mame/sgi/ctl1.cpp",
+	MAME_DIR .. "src/mame/sgi/ctl1.h",
 	MAME_DIR .. "src/mame/sgi/ip12.cpp",
 	MAME_DIR .. "src/mame/sgi/pic1.cpp",
 	MAME_DIR .. "src/mame/sgi/pic1.h",
