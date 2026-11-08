@@ -5,6 +5,10 @@ copyright-holders:Patrick Mackinlay
 
 Silicon Graphics Personal IRIS.
 
+The first view is the screen alone (1:1 in a 1280x1024 window); the
+second adds the CPU board LEDs in a strip below it (1280x1034). Right to
+left: heartbeat, CPU, graphics, FPU, console.
+
 TODO: confirm sequence/layout of LEDs
 
 -->
@@ -17,7 +21,12 @@ TODO: confirm sequence/layout of LEDs
 			<color red="0.0" green="1.0" blue="0.0" />
 		</disk>
 	</element>
-	<view name="Graphics">
+	<view name="Screen">
+		<screen index="0">
+			<bounds x="0" y="0" width="1280" height="1024" />
+		</screen>
+	</view>
+	<view name="Screen with status LEDs">
 		<screen index="0">
 			<bounds x="0" y="0" width="1280" height="1024" />
 		</screen>
