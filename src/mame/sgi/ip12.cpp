@@ -63,6 +63,9 @@
 #include "sgi_gr1.h"
 #include "pic1.h"
 
+#include "sgi_status4x3.lh"
+#include "sgi_status5x4.lh"
+
 //#define VERBOSE (LOG_GENERAL)
 #include "logmacro.h"
 
@@ -92,6 +95,7 @@ public:
 		, m_adc(*this, "adc")
 		, m_gfx(*this, "gfx")
 		, m_gr1(*this, "gr1")
+		, m_status_led(*this, "status_led")
 	{
 	}
 
@@ -144,6 +148,9 @@ protected:
 	optional_device<sgi_lg1_device> m_gfx; // the Indigo's LG1
 	optional_device<sgi_gr1_device> m_gr1; // the 4D/30 and 4D/35's GR1
 
+	// front panel LED: 1 green, 2 amber (IRIX's console LED bit)
+	output_finder<> m_status_led;
+
 	u8 m_dsp_miscsr = 0;
 	bool m_dsp_hpc_irq = false;
 	bool m_dsp_probe = false;
@@ -173,6 +180,8 @@ protected:
 
 void ip12_state::machine_start()
 {
+	m_status_led = 1;
+
 	// An uncached read of a PIC1 register stalls the R3000 while it goes
 	// out over the memory controller (about 1us here, an estimate). The
 	// PROM and IRIX time a 1024-instruction loop against the 8254 with
@@ -584,7 +593,8 @@ void ip12_state::ip12(machine_config &config)
 	m_hpc->eeprom_out().set(
 		[this](u8 data)
 		{
-			// TODO: bit 0 console led
+			// bit 0: the console LED, which turns the front LED amber
+			m_status_led = BIT(data, 0) ? 2 : 1;
 			m_nvram->di_write(BIT(data, 3));
 			m_nvram->cs_write(BIT(data, 1));
 			m_nvram->clk_write(BIT(data, 2));
@@ -710,6 +720,7 @@ void ip12_state::pi4d3x(machine_config &config)
 	m_cpu->set_idle_branch(0x80015ac8, 0x1560fff2);
 
 	ip12(config);
+	config.set_default_layout(layout_sgi_status5x4);
 
 	m_pic->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(pi4d3x_pic1));
 	// a 4D/35's hinv and gfxinfo report PIC revision 1.5
@@ -787,6 +798,7 @@ void ip12_state::indigo(machine_config &config)
 	m_cpu->set_idle_branch(0x80015ac8, 0x1560fff2);
 
 	ip12(config);
+	config.set_default_layout(layout_sgi_status4x3);
 
 	SGI_LG1(config, m_gfx);
 	m_gfx->write_vblank().set(m_int, FUNC(sgi_int2_device::lio1_w<sgi_int2_device::LIO1_GIO2>));

@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<!--
+license:CC0-1.0
+copyright-holders:blythe
+
+Silicon Graphics workstation with a 1280x1024 screen and the front panel
+status LED (output status_led: 0 off, 1 green, 2 amber, 3 red).
+
+The first view is the screen alone, pixel for pixel at a 1280x1024 window;
+the second adds the LED in a strip below it (1280x1034).
+-->
+<mamelayout version="2">
+	<element name="statusled" defstate="0">
+		<disk state="0">
+			<color red="0.15" green="0.15" blue="0.15" />
+		</disk>
+		<disk state="1">
+			<color red="0.0" green="1.0" blue="0.0" />
+		</disk>
+		<disk state="2">
+			<color red="1.0" green="0.65" blue="0.0" />
+		</disk>
+		<disk state="3">
+			<color red="1.0" green="0.0" blue="0.0" />
+		</disk>
+	</element>
+	<view name="Screen">
+		<screen index="0">
+			<bounds x="0" y="0" width="1280" height="1024" />
+		</screen>
+	</view>
+	<view name="Screen with status LED">
+		<screen index="0">
+			<bounds x="0" y="0" width="1280" height="1024" />
+		</screen>
+		<element name="status_led" ref="statusled">
+			<bounds x="1250" y="1024" width="10" height="10" />
+		</element>
+	</view>
+</mamelayout>
