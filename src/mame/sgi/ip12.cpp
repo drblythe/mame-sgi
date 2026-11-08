@@ -706,6 +706,9 @@ void ip12_state::ip12(machine_config &config)
 
 void ip12_state::pi4d3x(machine_config &config)
 {
+	// IRIX 5.3 idle(), at the same address as in the Indigo kernel
+	m_cpu->set_idle_branch(0x80015ac8, 0x1560fff2);
+
 	ip12(config);
 
 	m_pic->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(pi4d3x_pic1));
