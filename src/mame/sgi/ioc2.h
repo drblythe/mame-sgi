@@ -161,6 +161,11 @@ protected:
 	virtual void handle_reset_reg_write(uint8_t data);
 	virtual uint8_t get_system_id() = 0;
 
+	// front panel LED from reset register bits 4 and 5: 0 off, 1 green,
+	// 2 amber, 3 red
+	virtual uint8_t status_led(uint8_t data) const = 0;
+	output_finder<> m_status_led;
+
 	uint8_t m_gen_ctrl_select_reg;
 	uint8_t m_gen_ctrl_reg;
 	uint8_t m_front_panel_reg;
@@ -216,6 +221,15 @@ public:
 
 protected:
 	uint8_t get_system_id() override { return 0x26; }
+
+	// red and green elements, each lit while its bit (4 red, 5 green) is
+	// clear; both lit show amber
+	uint8_t status_led(uint8_t data) const override
+	{
+		bool const red = !BIT(data, 4);
+		bool const green = !BIT(data, 5);
+		return (red && green) ? 2 : red ? 3 : green ? 1 : 0;
+	}
 };
 
 class ioc2_full_house_device : public ioc2_device
@@ -235,6 +249,12 @@ public:
 
 protected:
 	uint8_t get_system_id() override { return 0x11; }
+
+	// green (bit 4) and amber (bit 5) elements, lit while set
+	uint8_t status_led(uint8_t data) const override
+	{
+		return BIT(data, 5) ? 2 : BIT(data, 4) ? 1 : 0;
+	}
 };
 
 DECLARE_DEVICE_TYPE(SGI_IOC2_GUINNESS,   ioc2_guinness_device)

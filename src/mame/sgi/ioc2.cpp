@@ -153,6 +153,7 @@ ioc2_device::ioc2_device(const machine_config &mconfig, device_type type, const 
 	, m_pi1(*this, PI1_TAG)
 	, m_kbdc(*this, KBDC_TAG)
 	, m_pit(*this, PIT_TAG)
+	, m_status_led(*this, "status_led")
 	, m_gen_ctrl_select_reg(0)
 	, m_gen_ctrl_reg(0)
 	, m_front_panel_reg(0)
@@ -170,6 +171,8 @@ ioc2_device::ioc2_device(const machine_config &mconfig, device_type type, const 
 
 void ioc2_device::device_start()
 {
+	m_status_led = status_led(0);
+
 	save_item(NAME(m_par_read_cnt));
 	save_item(NAME(m_par_cntl));
 
@@ -677,6 +680,8 @@ void ioc2_device::set_timer_int_clear(uint8_t data)
 
 void ioc2_device::handle_reset_reg_write(uint8_t data)
 {
+	m_status_led = status_led(data);
+
 	// guinness/fullhouse-specific implementations can handle bit 3 being used for ISDN reset on Indy only and bit 2 for EISA reset on Indigo 2 only, but for now we do nothing with it
 	if (!BIT(data, 1))
 	{

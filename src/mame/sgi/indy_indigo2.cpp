@@ -77,6 +77,7 @@
 #include "sound/cdda.h"
 
 #include "emupal.h"
+#include "sgi_status5x4.lh"
 #include "screen.h"
 #include "softlist.h"
 
@@ -783,6 +784,7 @@ void ip24_state::indy_5015(machine_config &config)
 	m_maincpu->set_dcache_size(0x8000);
 	m_maincpu->set_addrmap(AS_PROGRAM, &ip24_state::ip24_map);
 	ip24(config, system_clock);
+	config.set_default_layout(layout_sgi_status5x4);
 }
 
 // Factory NVRAM default for the Challenge S, used only when no nvram file
@@ -890,6 +892,7 @@ void ip24_state::indy_4613(machine_config &config)
 	m_maincpu->set_dcache_size(0x4000);
 	m_maincpu->set_addrmap(AS_PROGRAM, &ip24_state::ip24_map);
 	ip24(config, system_clock);
+	config.set_default_layout(layout_sgi_status5x4);
 }
 
 void ip24_state::indy_4610(machine_config &config)
@@ -904,6 +907,7 @@ void ip24_state::indy_4610(machine_config &config)
 	m_maincpu->set_dcache_size(0x4000);
 	m_maincpu->set_addrmap(AS_PROGRAM, &ip24_state::ip24_map);
 	ip24(config, system_clock);
+	config.set_default_layout(layout_sgi_status5x4);
 }
 
 void ip22_state::indigo2_4415(machine_config &config)
@@ -919,6 +923,7 @@ void ip22_state::indigo2_4415(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, &ip22_state::ip22_map);
 
 	ip24_base(config, system_clock);
+	config.set_default_layout(layout_sgi_status5x4);
 	m_mem_ctrl->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(ip22_mc));
 	m_gio64->interrupt_cb<1>().set(FUNC(ip22_state::gio_int1_w));
 	m_gio64->interrupt_cb<2>().set(FUNC(ip22_state::gio_vv_int_w));
