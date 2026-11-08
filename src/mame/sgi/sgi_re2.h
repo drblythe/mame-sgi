@@ -177,18 +177,16 @@ protected:
 	bool rop_copy() const { return m_func[0] && m_func[1] && !m_func[2] && !m_func[3]; }
 
 	// write applying the raster operation (FUNC) between the data and the bitplanes
-	void vram_rop_w(offs_t const offset, u32 const data, u32 const mem_mask)
+	u32 rop(u32 const data, u32 const dst) const
 	{
 		if (rop_copy())
-			vram_w(offset, data, mem_mask);
-		else
-		{
-			u32 const dst = m_vram[offset];
+			return data;
 
-			vram_w(offset,
-				(m_func[0] & data & dst) | (m_func[1] & data & ~dst) | (m_func[2] & ~data & dst) | (m_func[3] & ~data & ~dst),
-				mem_mask);
-		}
+		return (m_func[0] & data & dst) | (m_func[1] & data & ~dst) | (m_func[2] & ~data & dst) | (m_func[3] & ~data & ~dst);
+	}
+	void vram_rop_w(offs_t const offset, u32 const data, u32 const mem_mask)
+	{
+		vram_w(offset, rop_copy() ? data : rop(data, m_vram[offset]), mem_mask);
 	}
 	void dram_w(offs_t const offset, u32 const data) { m_dram[offset] = data & 0x00ffffffU & m_dram_mask; }
 

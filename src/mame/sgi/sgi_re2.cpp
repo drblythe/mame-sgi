@@ -8,7 +8,6 @@
  *   - z buffer r/w and function
  *   - dither
  *   - other pixel modes
- *   - antialiased lines
  */
 
 #include "emu.h"
@@ -428,6 +427,21 @@ void sgi_re2_device::draw_line()
 		(m_reg[REG_WIDDATA] << 28) | (m_reg[REG_UAUXDATA] << 24) :
 		(m_reg[REG_WIDDATA] << 28) | ((m_reg[REG_UAUXDATA] & 0x3) << 26) | (m_pupdata << 24);
 
+	/*
+	 * Antialiasing: the three most significant fraction bits of the minor
+	 * axis select a 4 bit weight, from the top or bottom half of the table
+	 * for the top or bottom line instruction, which replaces each nibble of
+	 * the 24 bit pixel that ASELECT selects, after the raster operation.
+	 */
+	static u8 const weights[2][8] =
+	{
+		{ 0x2, 0x4, 0x6, 0x7, 0x8, 0x9, 0xb, 0xd }, // top of line
+		{ 0xd, 0xb, 0x9, 0x8, 0x7, 0x6, 0x4, 0x2 }, // bottom of line
+	};
+	u8 const aselect = m_reg[REG_ASELECT] & 0x3f;
+	u8 const *const weight = weights[m_ir == IR_TOPLINE ? 0 : 1];
+	bool const xminor = std::abs(m_dx) < std::abs(m_dy);
+
 	while (m_numpix)
 	{
 		m_numpix--;
@@ -444,17 +458,25 @@ void sgi_re2_device::draw_line()
 			}
 		}
 
-		// TODO: antialiasing
 		if (write && m_clip.contains(m_x >> 14, m_y >> 14))
 		{
 			offs_t const offset = (m_y >> 14) * 0x500 + (m_x >> 14);
 			if (wid(m_ir, offset))
 			{
-				u32 const color = pixel();
+				u32 value = rop(aux | pixel(), m_vram[offset]);
 
-				if (zcheck(offset, color))
+				if (aselect)
 				{
-					vram_rop_w(offset, aux | color, mask);
+					u32 const w = weight[((xminor ? m_x : m_y) >> 11) & 7];
+					for (unsigned n = 0; n < 6; n++)
+						if (BIT(aselect, n))
+							value = (value & ~(0xfU << (n * 4))) | (w << (n * 4));
+				}
+
+				// with COLORCMP the new pixel value (weight included) is compared
+				if (zcheck(offset, value))
+				{
+					vram_w(offset, value, mask);
 					zwrite(offset);
 				}
 			}
