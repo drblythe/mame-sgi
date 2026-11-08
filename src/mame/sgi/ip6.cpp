@@ -422,6 +422,9 @@ DEVICE_INPUT_DEFAULTS_END
 void ip6_state::common(machine_config &config)
 {
 	m_cpu->set_addrmap(AS_PROGRAM, &ip6_state::map);
+	// IRIX 5.3 idle(): bnez t3 back to the top of its spin on the per-CPU
+	// idle flag, cleared by the interrupt that makes work runnable
+	m_cpu->set_idle_branch(0x80013668, 0x1560fff2);
 	m_cpu->in_brcond<0>().set([]() { return 1; }); // writeback complete
 
 	SGI_CTL1(config, m_ctl);
