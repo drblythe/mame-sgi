@@ -868,7 +868,11 @@ bool sgi_re2_device::pattern(unsigned const x, unsigned const n) const
  * moved, once more). The screen alternates between two bitmaps, so a row
  * is marked for each of them; a bitmap not seen before is composed whole.
  */
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect, render_dirty_rects &dirty)
+#else
 u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect)
+#endif
 {
 	rectangle const &visible = screen.visible_area();
 
@@ -966,13 +970,33 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 			}
 		}
 
+	// runs of recomposed rows, reported as the regions that changed
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+	int run_start = -1;
+	auto const end_run = [&](int last)
+	{
+		if (run_start >= 0)
+			dirty.add(rectangle(visible.min_x, visible.max_x, run_start, last));
+		run_start = -1;
+	};
+#endif
+
 	// TODO: variable topscan row and column
 	for (int screen_y = visible.min_y, mem_y = 1023; screen_y <= visible.max_y && mem_y >= 0; screen_y++, mem_y--)
 	{
 		bool const cursor_row = !cursor.empty() && screen_y >= cursor.min_y && screen_y <= cursor.max_y;
 		if (!(m_row_dirty[mem_y] & bit) && !cursor_row)
+		{
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+			end_run(screen_y - 1);
+#endif
 			continue;
+		}
 		m_row_dirty[mem_y] &= ~bit;
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+		if (run_start < 0)
+			run_start = screen_y;
+#endif
 
 		u32 const *const row = &m_vram[mem_y * 0x500];
 		u32 *const dest = &bitmap.pix(screen_y);
@@ -1043,6 +1067,9 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 				rgb_t(m_ramdac_lut[0][color.r()], m_ramdac_lut[1][color.g()], m_ramdac_lut[2][color.b()]);
 		}
 	}
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+	end_run(std::min(visible.max_y, visible.min_y + 1023));
+#endif
 
 	return 0;
 }

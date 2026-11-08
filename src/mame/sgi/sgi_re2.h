@@ -23,7 +23,11 @@ public:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect, render_dirty_rects &dirty);
+#else
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect);
+#endif
 
 	enum re_register : unsigned
 	{
