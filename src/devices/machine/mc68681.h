@@ -170,6 +170,7 @@ private:
 
 	uint32_t get_ct_rate();
 	uint16_t get_ct_count();
+	int ct_preset() const;
 	void start_ct(int count);
 	virtual int calc_baud(int ch, bool rx, uint8_t data);
 	void clear_ISR_bits(int mask);

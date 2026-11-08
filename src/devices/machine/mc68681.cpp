@@ -491,6 +491,14 @@ uint16_t duart_base_device::get_ct_count()
 	return duart_timer->remaining().as_ticks(clock);
 }
 
+// The counter/timer counts down from its preset: a preset of 0 wraps to
+// 0xffff first, so it runs 65536 counts (the longest period, not the
+// shortest).
+int duart_base_device::ct_preset() const
+{
+	return CTR.w.l ? CTR.w.l : 0x10000;
+}
+
 void duart_base_device::start_ct(int count)
 {
 	uint32_t clock = get_ct_rate();
@@ -536,8 +544,7 @@ TIMER_CALLBACK_MEMBER(duart_base_device::duart_timer_callback)
 		if (!half_period)
 			set_ISR_bits(INT_COUNTER_READY);
 
-		int count = std::max(CTR.w.l, uint16_t(1));
-		start_ct(count);
+		start_ct(ct_preset());
 	}
 	else
 	{
@@ -740,8 +747,7 @@ uint8_t duart_base_device::read(offs_t offset)
 			half_period = 0;
 		}
 
-		int count = std::max(CTR.w.l, uint16_t(1));
-		start_ct(count);
+		start_ct(ct_preset());
 		break;
 	}
 
@@ -969,10 +975,9 @@ void duart_base_device::write(offs_t offset, uint8_t data)
 			if (data & 0x40)
 			{
 				// Entering timer mode
-				uint16_t count = std::max(CTR.w.l, uint16_t(1));
 				half_period = 0;
 
-				start_ct(count);
+				start_ct(ct_preset());
 			}
 			else
 			{
