@@ -775,9 +775,13 @@ void mips1core_device_base::delay_loop(u32 const op)
 
 void mips1core_device_base::execute_run()
 {
-	// core execution loop
-	while (m_icount-- > 0)
+	// core execution loop (one cycle per instruction; the count must not go
+	// below zero for an instruction not executed, or every timeslice would
+	// be charged one cycle more than it ran)
+	while (m_icount > 0)
 	{
+		m_icount--;
+
 		// debugging
 		debugger_instruction_hook(m_pc);
 
