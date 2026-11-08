@@ -515,7 +515,8 @@ protected:
 
 	enum {
 		SBUF_MAIN,
-		SBUF_SENSE
+		SBUF_SENSE,
+		SBUF_RWBUFFER = 0x100 // READ BUFFER/WRITE BUFFER data
 	};
 
 	nscsi_full_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock);
@@ -530,6 +531,7 @@ protected:
 	TIMER_CALLBACK_MEMBER(update_tick);
 
 	void handle_request_sense(const u8 lun);
+	void handle_read_write_buffer(bool write);
 	void scsi_unknown_command();
 	void scsi_status_complete(uint8_t st);
 	void scsi_data_in(int buf, int size);
@@ -656,6 +658,12 @@ protected:
 
 	uint8_t m_scsi_cmdbuf[4096];
 	uint8_t m_scsi_sense_buffer[18];
+
+	// the drive's data buffer, for READ BUFFER/WRITE BUFFER
+	static constexpr unsigned RWBUFFER_SIZE = 0x10000;
+	std::unique_ptr<uint8_t []> m_scsi_rwbuffer;
+	uint32_t m_scsi_rwbuffer_offset;
+	uint8_t m_scsi_rwbuffer_header; // header bytes before the data (mode 0)
 	int m_scsi_cmdsize;
 	uint8_t m_scsi_identify;
 

@@ -60,6 +60,12 @@ void nscsi_full_device::device_start()
 	m_scsi_timer = timer_alloc(FUNC(nscsi_full_device::update_tick), this);
 	save_item(NAME(m_scsi_cmdbuf));
 	save_item(NAME(m_scsi_sense_buffer));
+	m_scsi_rwbuffer = make_unique_clear<uint8_t []>(RWBUFFER_SIZE);
+	m_scsi_rwbuffer_offset = 0;
+	m_scsi_rwbuffer_header = 0;
+	save_pointer(NAME(m_scsi_rwbuffer), RWBUFFER_SIZE);
+	save_item(NAME(m_scsi_rwbuffer_offset));
+	save_item(NAME(m_scsi_rwbuffer_header));
 	save_item(NAME(m_scsi_cmdsize));
 	save_item(NAME(m_scsi_identify));
 	save_item(NAME(m_scsi_state));
@@ -342,6 +348,13 @@ uint8_t nscsi_full_device::scsi_get_data(int id, int pos)
 		return m_scsi_cmdbuf[pos];
 	case SBUF_SENSE:
 		return m_scsi_sense_buffer[pos];
+	case SBUF_RWBUFFER:
+		if(pos < m_scsi_rwbuffer_header) {
+			// mode 0 header: reserved, then the buffer capacity
+			static_assert(RWBUFFER_SIZE <= 0xffffff);
+			return pos ? u8(RWBUFFER_SIZE >> (8 * (3 - pos))) : 0;
+		}
+		return m_scsi_rwbuffer[(m_scsi_rwbuffer_offset + pos - m_scsi_rwbuffer_header) % RWBUFFER_SIZE];
 	default:
 		fatalerror("nscsi_full_device::scsi_get_data - unknown id\n");
 	}
@@ -356,6 +369,11 @@ void nscsi_full_device::scsi_put_data(int id, int pos, uint8_t data)
 		break;
 	case SBUF_SENSE:
 		m_scsi_sense_buffer[pos] = data;
+		break;
+	case SBUF_RWBUFFER:
+		// a mode 0 header is reserved: ignored
+		if(pos >= m_scsi_rwbuffer_header)
+			m_scsi_rwbuffer[(m_scsi_rwbuffer_offset + pos - m_scsi_rwbuffer_header) % RWBUFFER_SIZE] = data;
 		break;
 	default:
 		fatalerror("nscsi_full_device::scsi_put_data - unknown id %d\n", id);
@@ -651,6 +669,12 @@ void nscsi_full_device::scsi_command()
 	case SC_REQUEST_SENSE:
 		handle_request_sense(lun);
 		break;
+	case SC_WRITE_BUFFER:
+		handle_read_write_buffer(true);
+		break;
+	case SC_READ_BUFFER:
+		handle_read_write_buffer(false);
+		break;
 	default:
 		scsi_unknown_command();
 		break;
@@ -666,6 +690,61 @@ void nscsi_full_device::handle_request_sense(const u8 lun) // mandatory; SCSI-2 
 
 	assert(sizeof(m_scsi_sense_buffer) >= 18);
 	scsi_data_in(SBUF_SENSE, std::min(18, (const int)alloc_len));
+	scsi_status_complete(SS_GOOD);
+}
+
+/*
+ * READ BUFFER and WRITE BUFFER (SCSI-2 sections 8.2.12 and 8.2.17), which
+ * diagnostics use to check the data path to a drive and back: one data
+ * buffer, buffer ID 0. Modes: 0 (combined header and data, the header
+ * reporting the buffer capacity on a read and ignored on a write), 2 (data,
+ * from a buffer offset) and, for READ BUFFER, 3 (descriptor: offset
+ * boundary and capacity).
+ */
+void nscsi_full_device::handle_read_write_buffer(bool write)
+{
+	u8 const mode = m_scsi_cmdbuf[1] & 7;
+	u8 const id = m_scsi_cmdbuf[2];
+	u32 const offset = get_u24be(&m_scsi_cmdbuf[3]);
+	u32 length = get_u24be(&m_scsi_cmdbuf[6]);
+	LOG("command %s BUFFER mode %d id %d offset %d length %d\n", write ? "WRITE" : "READ", mode, id, offset, length);
+
+	if(id != 0)
+		return report_bad_cdb_field();
+
+	switch(mode) {
+	case 0: // combined header and data
+		if(offset)
+			return report_bad_cdb_field();
+		m_scsi_rwbuffer_offset = 0;
+		m_scsi_rwbuffer_header = 4;
+		length = std::min(length, RWBUFFER_SIZE + 4);
+		break;
+	case 2: // data
+		if(offset >= RWBUFFER_SIZE)
+			return report_bad_cdb_field();
+		m_scsi_rwbuffer_offset = offset;
+		m_scsi_rwbuffer_header = 0;
+		length = std::min(length, RWBUFFER_SIZE - offset);
+		break;
+	case 3: // descriptor
+		if(write)
+			return report_bad_cdb_field();
+		m_scsi_cmdbuf[0] = 0; // offset boundary: byte
+		put_u24be(&m_scsi_cmdbuf[1], RWBUFFER_SIZE);
+		scsi_data_in(SBUF_MAIN, std::min<u32>(length, 4));
+		scsi_status_complete(SS_GOOD);
+		return;
+	default:
+		return report_bad_cdb_field();
+	}
+
+	if(length) {
+		if(write)
+			scsi_data_out(SBUF_RWBUFFER, length);
+		else
+			scsi_data_in(SBUF_RWBUFFER, length);
+	}
 	scsi_status_complete(SS_GOOD);
 }
 
