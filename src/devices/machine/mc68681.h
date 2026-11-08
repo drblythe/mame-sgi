@@ -103,6 +103,10 @@ public:
 	void set_clocks(const XTAL &clk3, const XTAL &clk4, const XTAL &clk5, const XTAL &clk6) {
 		set_clocks(clk3.value(), clk4.value(), clk5.value(), clk6.value());
 	}
+	// the input port bits (IP3-IP6, as a mask of bits 3-6) that are wired to
+	// OP3: with OP3 as the counter/timer output they see its square wave,
+	// and an external clock on them runs at the timer's rate
+	void set_ct_clock_inputs(uint8_t mask) { m_ct_ipmask = mask & 0x78; }
 
 	// API
 	virtual uint8_t read(offs_t offset);
@@ -166,12 +170,23 @@ private:
 	uint8_t half_period;
 	emu_timer *duart_timer;
 
+	// counter/timer edges computed when needed instead of timed, while
+	// nothing needs them as they happen (see ct_lazy())
+	uint8_t m_ct_ipmask = 0;
+	attotime m_ct_edge;     // time of the last timer mode edge
+	attotime m_ct_half;     // timer mode half period
+
 	bool m_irq_state;
 
 	uint32_t get_ct_rate();
 	uint16_t get_ct_count();
 	int ct_preset() const;
 	void start_ct(int count);
+	bool ct_lazy();
+	void ct_sync();
+	void ct_reschedule();
+	void ct_edges(u64 edges);
+	int ip_clock(int ip);
 	virtual int calc_baud(int ch, bool rx, uint8_t data);
 	void clear_ISR_bits(int mask);
 	void set_ISR_bits(int mask);

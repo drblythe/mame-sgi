@@ -238,6 +238,8 @@ void duart_base_device::device_start()
 	save_item(NAME(IPCR));
 	save_item(NAME(IP_last_state));
 	save_item(NAME(half_period));
+	save_item(NAME(m_ct_edge));
+	save_item(NAME(m_ct_half));
 	save_item(NAME(m_irq_state));
 }
 
@@ -488,6 +490,11 @@ uint32_t duart_base_device::get_ct_rate()
 uint16_t duart_base_device::get_ct_count()
 {
 	uint32_t clock = get_ct_rate();
+	if ((ACR & 0x40) && ct_lazy())
+	{
+		ct_sync();
+		return (m_ct_edge + m_ct_half - machine().time()).as_ticks(clock);
+	}
 	return duart_timer->remaining().as_ticks(clock);
 }
 
@@ -502,7 +509,110 @@ int duart_base_device::ct_preset() const
 void duart_base_device::start_ct(int count)
 {
 	uint32_t clock = get_ct_rate();
-	duart_timer->adjust(attotime::from_ticks(count, clock), 0);
+	m_ct_edge = machine().time();
+	m_ct_half = attotime::from_ticks(count, clock);
+	if ((ACR & 0x40) && ct_lazy())
+		duart_timer->adjust(attotime::never);
+	else
+		duart_timer->adjust(m_ct_half, 0);
+}
+
+/*
+ * Timer mode edges only need timing when something follows them as they
+ * happen: a channel clocked by the timer, the counter ready interrupt, or
+ * OP3 as the timer output when it reaches anything but the input port bits
+ * configured as wired to it. Otherwise the edges are counted from the time
+ * of the last one whenever the state they change is needed (ct_sync()).
+ */
+bool duart_base_device::ct_lazy()
+{
+	if (!m_ct_ipmask || (OPCR & 0xc) != 0x4 || (IMR & INT_COUNTER_READY))
+		return false;
+	for (duart_channel *ch : { m_chanA.target(), m_chanB.target() })
+	{
+		uint8_t const csr = ch->get_chan_CSR();
+		if ((csr & 0x0f) == 0x0d || (csr & 0xf0) == 0xd0)
+			return false;
+	}
+	return true;
+}
+
+// apply timer mode edges counted rather than timed
+void duart_base_device::ct_edges(u64 edges)
+{
+	if (!edges)
+		return;
+
+	// a full period ends at each edge back to the first half
+	if (edges >= 2 || half_period)
+		set_ISR_bits(INT_COUNTER_READY);
+	if (edges & 1)
+	{
+		half_period ^= 1;
+		OPR ^= 0x8;
+
+		// the output pin drives the input port bits wired to it
+		IP_last_state = (OPR & 0x8) ? (IP_last_state & ~m_ct_ipmask) : (IP_last_state | m_ct_ipmask);
+	}
+}
+
+// bring counted timer mode edges up to now
+void duart_base_device::ct_sync()
+{
+	if (!(ACR & 0x40) || !ct_lazy() || m_ct_half.is_zero())
+		return;
+	attotime const now = machine().time();
+	if (now < m_ct_edge + m_ct_half)
+		return;
+	u64 edges = u64((now - m_ct_edge).as_double() / m_ct_half.as_double());
+	for (u64 e = edges; e; )
+	{
+		u32 const n = u32(std::min<u64>(e, 0xffffffffU));
+		m_ct_edge += m_ct_half * n;
+		e -= n;
+	}
+
+	// exact edge times after the estimate's rounding
+	while (edges && m_ct_edge > now)
+	{
+		m_ct_edge -= m_ct_half;
+		edges--;
+	}
+	while (m_ct_edge + m_ct_half <= now)
+	{
+		m_ct_edge += m_ct_half;
+		edges++;
+	}
+	ct_edges(edges);
+}
+
+// after a change that may start or stop the need for timed edges
+void duart_base_device::ct_reschedule()
+{
+	if (!(ACR & 0x40) || m_ct_half.is_zero())
+		return;
+	if (ct_lazy())
+		duart_timer->adjust(attotime::never);
+	else if (!duart_timer->enabled() || duart_timer->expire().is_never())
+	{
+		attotime const now = machine().time();
+		attotime const next = m_ct_edge + m_ct_half;
+		duart_timer->adjust((next > now) ? (next - now) : attotime::zero, 0);
+	}
+}
+
+// an external clock input's rate: the timer output when wired to OP3
+int duart_base_device::ip_clock(int ip)
+{
+	if (BIT(m_ct_ipmask, ip) && (ACR & 0x40) && (OPCR & 0xc) == 0x4 && !m_ct_half.is_zero())
+		return int(m_ct_half.as_hz() / 2);
+	switch (ip)
+	{
+	case 3: return ip3clk;
+	case 4: return ip4clk;
+	case 5: return ip5clk;
+	default: return ip6clk;
+	}
 }
 
 TIMER_CALLBACK_MEMBER(duart_base_device::duart_timer_callback)
@@ -511,6 +621,11 @@ TIMER_CALLBACK_MEMBER(duart_base_device::duart_timer_callback)
 	{
 		// Timer mode
 		half_period ^= 1;
+
+		// the input port bits wired to OP3 follow its pin, the inverse of
+		// the OPR bit after the toggle below
+		if (m_ct_ipmask && (OPCR & 0xc) == 0x4)
+			IP_last_state = (OPR & 0x8) ? (IP_last_state | m_ct_ipmask) : (IP_last_state & ~m_ct_ipmask);
 
 		// timer output to bit 3?
 		if ((OPCR & 0xc) == 0x4)
@@ -705,6 +820,7 @@ uint8_t duart_base_device::read(offs_t offset)
 		break;
 
 	case 0x05: /* ISR */
+		ct_sync();
 		r = ISR;
 		break;
 
@@ -733,6 +849,7 @@ uint8_t duart_base_device::read(offs_t offset)
 		}
 		else
 		{
+			ct_sync();
 			r = IP_last_state;
 		}
 
@@ -741,6 +858,7 @@ uint8_t duart_base_device::read(offs_t offset)
 
 	case 0x0e: /* Start counter command */
 	{
+		ct_sync();
 		if (ACR & 0x40)
 		{
 			// Reset the timer
@@ -752,6 +870,7 @@ uint8_t duart_base_device::read(offs_t offset)
 	}
 
 	case 0x0f: /* Stop counter command */
+		ct_sync();
 
 		// Stop the counter only
 		if (!(ACR & 0x40))
@@ -954,6 +1073,11 @@ void duart_base_device::write(offs_t offset, uint8_t data)
 {
 	offset &= 0x0f;
 	LOG("%s: Writing 68681 (%s) reg %x (%s) with %02x\n", this->machine().describe_context(), tag(), offset, duart68681_reg_write_names[offset], data);
+
+	// counted timer edges up to date before the write changes what they
+	// affect or whether they need timing
+	ct_sync();
+
 	switch (offset)
 	{
 	case 0x00: /* MRA */
@@ -1002,11 +1126,20 @@ void duart_base_device::write(offs_t offset, uint8_t data)
 		break;
 
 	case 0x06: /* CTUR */
-		CTR.b.h = data;
-		break;
-
 	case 0x07: /* CTLR */
-		CTR.b.l = data;
+		if (offset == 0x06)
+			CTR.b.h = data;
+		else
+			CTR.b.l = data;
+
+		// counted edges take the new preset from the last edge
+		if ((ACR & 0x40) && ct_lazy())
+			m_ct_half = attotime::from_ticks(ct_preset(), get_ct_rate());
+		if (m_ct_ipmask)
+		{
+			m_chanA->baud_updated();
+			m_chanB->baud_updated();
+		}
 		break;
 
 	case 0x08: /* MRB */
@@ -1020,6 +1153,11 @@ void duart_base_device::write(offs_t offset, uint8_t data)
 		if (((data & 0xf) != 0x00) && ((data & 0xc) != 0x4))
 			logerror("68681 (%s): Unhandled OPCR value: %02x\n", tag(), data);
 		OPCR = data;
+		if (m_ct_ipmask)
+		{
+			m_chanA->baud_updated();
+			m_chanB->baud_updated();
+		}
 		break;
 
 	case 0x0e: /* Set Output Port Bits */
@@ -1032,6 +1170,8 @@ void duart_base_device::write(offs_t offset, uint8_t data)
 		write_outport(OPR ^ 0xff);
 		break;
 	}
+
+	ct_reschedule();
 }
 
 void duart_base_device::ip0_w(int state)
@@ -1135,38 +1275,14 @@ duart_channel *duart_base_device::get_channel(int chan)
 
 int duart_base_device::calc_baud(int ch, bool rx, uint8_t data)
 {
-	int baud_rate;
+	int baud_rate = (BIT(ACR, 7) == 0) ? baud_rate_ACR_0[data & 0x0f] : baud_rate_ACR_1[data & 0x0f];
 
-	if (BIT(ACR, 7) == 0)
+	// clock selects 0xe/0xf: the external clock (x16/x1) on IP3 (channel A)
+	// or IP5 (channel B), with either baud rate set
+	if (ch < 2 && (data & 0x0e) == 0x0e)
 	{
-		baud_rate = baud_rate_ACR_0[data & 0x0f];
-
-		if (ch == 0)
-		{
-			if ((data & 0xf) == 0xe)
-			{
-				baud_rate = ip3clk/16;
-			}
-			else if ((data & 0xf) == 0xf)
-			{
-				baud_rate = ip3clk;
-			}
-		}
-		else if (ch == 1)
-		{
-			if ((data & 0xf) == 0xe)
-			{
-				baud_rate = ip5clk/16;
-			}
-			else if ((data & 0xf) == 0xf)
-			{
-				baud_rate = ip5clk;
-			}
-		}
-	}
-	else
-	{
-		baud_rate = baud_rate_ACR_1[data & 0x0f];
+		int const clk = ip_clock(ch ? 5 : 3);
+		baud_rate = ((data & 0xf) == 0xe) ? clk / 16 : clk;
 	}
 
 	if ((baud_rate == 0) && ((data & 0xf) != 0xd))
