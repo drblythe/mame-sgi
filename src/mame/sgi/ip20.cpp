@@ -47,6 +47,8 @@
 #include "mc.h"
 #include "nwd33c9x.h"
 
+#include "sgi_status4x3.lh"
+
 // SCSI: nwd33c9x_device, a single-object WD33C93 with the disk targets
 // built in (several times faster per byte than an initiator and targets
 // talking over an NSCSI bus), or, without this, the stock WD33C93A and
@@ -91,6 +93,7 @@ public:
 		, m_dac(*this, "dac%u", 0U)
 		, m_adc(*this, "adc")
 		, m_gfx(*this, "gfx")
+		, m_status_led(*this, "status_led")
 	{
 	}
 
@@ -151,6 +154,9 @@ protected:
 	required_device<sgi_audio_input_device> m_adc;
 	required_device<sgi_lg1_device> m_gfx;
 
+	// front panel LED: 1 green, 2 amber (IRIX's console LED bit)
+	output_finder<> m_status_led;
+
 	u8 m_dsp_miscsr = 0;
 	bool m_dsp_hpc_irq = false;
 	bool m_dsp_probe = false;
@@ -173,6 +179,8 @@ protected:
 
 void ip20_state::machine_start()
 {
+	m_status_led = 1;
+
 	save_item(NAME(m_dsp_miscsr));
 	save_item(NAME(m_dsp_hpc_irq));
 	save_item(NAME(m_dsp_probe));
@@ -658,7 +666,8 @@ void ip20_state::ip20(machine_config &config)
 	m_hpc->eeprom_out().set(
 		[this](u8 data)
 		{
-			// TODO: bit 0 console led
+			// bit 0: the console LED, which turns the front LED amber
+			m_status_led = BIT(data, 0) ? 2 : 1;
 			m_nvram->di_write(BIT(data, 3));
 			m_nvram->cs_write(BIT(data, 1));
 			m_nvram->clk_write(BIT(data, 2));
@@ -790,6 +799,8 @@ void ip20_state::ip20(machine_config &config)
 
 	SGI_LG1(config, m_gfx);
 	m_gfx->write_vblank().set(FUNC(ip20_state::vblank_w));
+
+	config.set_default_layout(layout_sgi_status4x3);
 }
 
 ROM_START(indigo_r4000)
