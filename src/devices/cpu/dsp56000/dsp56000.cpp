@@ -2202,6 +2202,18 @@ void dsp56000_device_base::execute_run()
 			continue;
 		}
 
+		// the system's idle loop, while it has time left to wait
+		if (m_pc >= m_idle_start && m_pc <= m_idle_end && !m_rep && !m_fast_irq)
+		{
+			u64 const idle = m_idle_cycles();
+			if (idle)
+			{
+				m_icount -= int(std::min<u64>({ idle, u64(m_icount), cycles_to_event() }));
+				advance();
+				continue;
+			}
+		}
+
 		m_ppc = m_pc;
 		debugger_instruction_hook(m_pc);
 

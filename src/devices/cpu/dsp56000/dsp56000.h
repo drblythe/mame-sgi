@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <functional>
+
 class dsp56000_device_base : public cpu_device
 {
 public:
@@ -40,6 +42,18 @@ public:
 	// instruction cycles until the next internally clocked event (SSI slot
 	// or SCI timer), for idle skips that must not run past it
 	u32 cycles_to_event() const;
+
+	// a wait loop the system knows: while the program counter is within
+	// [start, end] (outside repeats and fast interrupts), the callback
+	// gives the instruction cycles the loop can still run without leaving
+	// (0: execute it). That time passes without executing the loop, up to
+	// the next internal event, so interrupts are still taken on time.
+	void set_idle_loop(u16 start, u16 end, std::function<u64 ()> cycles)
+	{
+		m_idle_start = start;
+		m_idle_end = end;
+		m_idle_cycles = std::move(cycles);
+	}
 
 	enum
 	{
@@ -215,6 +229,11 @@ private:
 	devcb_read32 m_ssi_rx;
 
 	u8 m_mode_pins;
+
+	// the system's idle loop (set_idle_loop), empty by default
+	u16 m_idle_start = 1;
+	u16 m_idle_end = 0;
+	std::function<u64 ()> m_idle_cycles;
 
 	// internally clocked events: instruction cycles per event and until the
 	// next one, in 32.32 fixed point; a period of 0 is stopped
