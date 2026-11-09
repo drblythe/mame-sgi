@@ -107,6 +107,7 @@ void am7990_device_base::device_start()
 	save_item(NAME(m_tx_ring_pos));
 	save_item(NAME(m_tx_md));
 
+	save_item(NAME(m_tx_busy));
 	save_item(NAME(m_intr_out_state));
 	save_item(NAME(m_idon));
 	save_item(NAME(m_lb_buf));
@@ -122,6 +123,7 @@ void am7990_device_base::device_reset()
 	m_mode = 0;
 	m_lb_length = 0;
 	m_idon = false;
+	m_tx_busy = false;
 
 	update_interrupts();
 }
@@ -440,6 +442,14 @@ void am7990_device_base::transmit()
 			break;
 	}
 
+	/*
+	 * Until this frame completes, the last descriptor of the frame still
+	 * belongs to the device and the ring position still points at it; a
+	 * transmit demand meanwhile is only latched, and the ring is polled
+	 * again when the frame completes.
+	 */
+	m_tx_busy = true;
+
 	// check for babble
 	if (length > 1518)
 		m_csr[0] |= CSR0_ERR | CSR0_BABL;
@@ -494,6 +504,8 @@ void am7990_device_base::transmit()
 
 void am7990_device_base::send_complete_cb(int result)
 {
+	m_tx_busy = false;
+
 	u32 const ring_address = (m_tx_ring_base + (m_tx_ring_pos << 3)) & RING_ADDR_MASK;
 
 	// update tmd3 on error
@@ -635,15 +647,19 @@ void am7990_device_base::regs_w(offs_t offset, u16 data)
 				else
 					m_csr[0] |= CSR0_TXON;
 
-				// trigger an immediate transmit poll
-				m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
+				// trigger an immediate transmit poll, unless a frame is being sent
+				if (!m_tx_busy)
+					m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
 			}
 
 			// transmit demand
 			if ((data & CSR0_TDMD) && !(m_csr[0] & CSR0_TDMD))
 			{
 				m_csr[0] |= CSR0_TDMD;
-				m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
+
+				// while a frame is being sent, the demand waits for it to complete
+				if (!m_tx_busy)
+					m_transmit_poll->adjust(attotime::zero, 0, TX_POLL_PERIOD);
 			}
 
 			// interrupt enable

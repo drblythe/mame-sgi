@@ -165,6 +165,7 @@ private:
 
 	emu_timer *m_interrupt;
 	emu_timer *m_transmit_poll;
+	bool m_tx_busy; // a frame is being sent: the ring is polled again only when it completes
 	int m_intr_out_state;
 	bool m_idon;
 
