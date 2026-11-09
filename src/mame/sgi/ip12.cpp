@@ -607,7 +607,19 @@ void ip12_state::ip12(machine_config &config)
 	m_int->write_intr<4>().set_inputline(m_cpu, INPUT_LINE_IRQ4);
 	m_int->write_intr<5>().set_inputline(m_cpu, INPUT_LINE_IRQ5);
 	m_pic->gdma_int().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GDMA>));
-	// TODO: write_led and write_poweroff outputs
+	// config bit 4 keeps the power on (the boot PROM sets it): clearing it
+	// turns the machine off (IRIX itself never does; the power switch does).
+	// A reset clears the register too, without turning the power off.
+	m_int->write_poweroff().set(
+		[this](int state)
+		{
+			if (!state && machine().phase() == machine_phase::RUNNING)
+			{
+				logerror("software power off\n");
+				machine().schedule_exit();
+			}
+		});
+	// TODO: write_led outputs
 	//
 	//  0  scc.clk.sel      external clock on for hp1 port 0
 	//  1  ser0.sel         rts/tx+ for hp1 port 0 (rts=1)
