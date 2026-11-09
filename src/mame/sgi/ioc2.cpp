@@ -435,6 +435,15 @@ u8 ioc2_device::front_panel_r()
 void ioc2_device::front_panel_w(u8 data)
 {
 	LOGMASKED(LOG_PANEL, "%s: Write Front Panel Register: %02x\n", machine().describe_context(), data);
+
+	// bit 0 low turns the power supply off (IRIX: POWER_SUP_INHIBIT, written
+	// low by the PROM's soft power down; every other write keeps it high)
+	if (!BIT(data, 0) && machine().phase() == machine_phase::RUNNING)
+	{
+		logerror("software power off\n");
+		machine().schedule_exit();
+	}
+
 	m_front_panel_reg &= ~(data & (FRONT_PANEL_VOL_UP_INT | FRONT_PANEL_VOL_DOWN_INT | FRONT_PANEL_POWER_BUTTON_INT));
 	if (!(m_front_panel_reg & FRONT_PANEL_INT_MASK))
 		lower_local_irq(1, INT3_LOCAL1_PANEL);
