@@ -63,6 +63,7 @@ protected:
 	virtual ioport_constructor device_input_ports() const override ATTR_COLD;
 
 private:
+	void map_ram(u8 data);
 	void parity_r(offs_t offset, u32 &data, u32 mem_mask);
 	void parity_w(offs_t offset, u32 &data, u32 mem_mask);
 	void gdma_next();
@@ -97,7 +98,9 @@ private:
 	bool m_gdma_reset;
 
 	// other state
-	std::unique_ptr<u8[]> m_ram[16];
+	struct calloc_deleter { void operator()(u8 *p) const noexcept { std::free(p); } };
+	std::unique_ptr<u8[], calloc_deleter> m_ram[16];
+	u16 m_memcfg_state; // memory configuration for save states (bit 8 set when configured)
 	std::unique_ptr<u8[]> m_parity;
 	memory_passthrough_handler m_parity_mph;
 	u32 m_parity_bad;

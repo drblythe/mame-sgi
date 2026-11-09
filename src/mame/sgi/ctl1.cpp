@@ -74,9 +74,32 @@ sgi_ctl1_device::sgi_ctl1_device(machine_config const &mconfig, char const *tag,
 {
 }
 
+// the largest simm bank (4x4M)
+static constexpr u32 BANK_MAX = 1U << (3 + 21);
+
 void sgi_ctl1_device::device_start()
 {
 	m_parity_bad = 0;
+
+	// every bank is allocated at its largest size, so the save state does
+	// not depend on the simm configuration (untouched pages stay unbacked)
+	for (unsigned bank = 0; bank < 16; bank++)
+	{
+		u8 *const raw = static_cast<u8 *>(std::calloc(1, BANK_MAX));
+		if (!raw)
+			fatalerror("%s: can't allocate RAM bank %c\n", tag(), bank + 'A');
+		m_ram[bank].reset(raw);
+		save_pointer(NAME(m_ram[bank].get()), BANK_MAX, bank);
+	}
+
+	m_memcfg_state = 0;
+
+	save_item(NAME(m_cpucfg));
+	save_item(NAME(m_memcfg_state));
+	save_item(NAME(m_erradr));
+	save_item(NAME(m_parerr));
+	save_item(NAME(m_refadr));
+	save_item(NAME(m_refresh_timer));
 
 	save_item(NAME(m_gdma_dabr));
 	save_item(NAME(m_gdma_addr));
@@ -87,22 +110,28 @@ void sgi_ctl1_device::device_start()
 	save_item(NAME(m_gdma_last));
 	save_item(NAME(m_gdma_done));
 	save_item(NAME(m_gdma_reset));
+
+	machine().save().register_presave(save_prepost_delegate(
+			[this] ()
+			{
+				m_memcfg_state = m_memcfg.has_value() ? (0x100 | m_memcfg.value()) : 0;
+			}, "ctl1_presave"));
+
+	// the bus mapping follows the restored memory configuration
+	machine().save().register_postload(save_prepost_delegate(
+			[this] ()
+			{
+				if (m_memcfg.has_value())
+					m_bus->unmap_readwrite(0x0000'0000U, 0x0fff'ffffU);
+				m_memcfg.reset();
+
+				if (BIT(m_memcfg_state, 8))
+					map_ram(m_memcfg_state & 0xff);
+			}, "ctl1_postload"));
 }
 
 void sgi_ctl1_device::device_reset()
 {
-	u16 const simms = m_simms->read();
-
-	for (unsigned bank = 0; bank < 16; bank++)
-	{
-		unsigned const simm = BIT(simms, bank * 2, 2);
-
-		if (simm)
-			m_ram[bank] = std::make_unique<u8[]>(1U << (simm + 21));
-		else
-			m_ram[bank].reset();
-	}
-
 	m_cpucfg = 0;
 
 	// unmap ram
@@ -190,18 +219,27 @@ void sgi_ctl1_device::memcfg_w(u8 data)
 		if (m_memcfg.has_value())
 			m_bus->unmap_readwrite(0x0000'0000U, 0x0fff'ffffU);
 
-		unsigned conf_size = (data & MEMCFG_4MRAM) ? 0x100'0000 : 0x40'0000;
-		u16 const simms = m_simms->read();
+		map_ram(data);
+	}
 
-		for (unsigned bank = 0; bank <= (data & MEMCFG_MEMSIZE); bank++)
+	m_memcfg = data;
+}
+
+void sgi_ctl1_device::map_ram(u8 data)
+{
+	unsigned conf_size = (data & MEMCFG_4MRAM) ? 0x100'0000 : 0x40'0000;
+	u16 const simms = m_simms->read();
+
+	for (unsigned bank = 0; bank <= (data & MEMCFG_MEMSIZE); bank++)
+	{
+		unsigned const simm = BIT(simms, bank * 2, 2);
+
+		if (simm)
 		{
-			if (m_ram[bank])
-			{
-				unsigned inst_size = 1U << (BIT(simms, bank * 2, 2) + 21);
-				unsigned const size = std::min(inst_size, conf_size);
+			unsigned inst_size = 1U << (simm + 21);
+			unsigned const size = std::min(inst_size, conf_size);
 
-				m_bus->install_ram(bank * conf_size, bank * conf_size + size - 1, (conf_size - 1) ^ (size - 1), m_ram[bank].get());
-			}
+			m_bus->install_ram(bank * conf_size, bank * conf_size + size - 1, (conf_size - 1) ^ (size - 1), m_ram[bank].get());
 		}
 	}
 
