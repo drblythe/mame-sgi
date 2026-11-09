@@ -126,6 +126,8 @@ static char const *const token_gl[] =
 	nullptr,              nullptr,              nullptr,              "GE_CTX1",
 };
 
+ALLOW_SAVE_TYPE(sgi_ge5_device::ge5_state);
+
 DEFINE_DEVICE_TYPE(SGI_GE5, sgi_ge5_device, "ge5", "SGI Geometry Engine 5")
 
 sgi_ge5_device::sgi_ge5_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock)
@@ -170,7 +172,6 @@ void sgi_ge5_device::data_map(address_map &map)
 
 void sgi_ge5_device::device_start()
 {
-	// TODO: save state
 	state_add(STATE_GENPC,     "GENPC", m_pc).noshow();
 	state_add(STATE_GENPCBASE, "CURPC", m_pc).noshow();
 	state_add(0, "PC", m_pc).formatstr("%04X");
@@ -186,6 +187,38 @@ void sgi_ge5_device::device_start()
 
 	m_catching_up = false;
 	m_catch_up_yield = false;
+
+	save_item(NAME(m_state));
+	save_item(NAME(m_int_state));
+	save_item(NAME(m_cwen));
+	save_item(NAME(m_fpu_c));
+	save_item(NAME(m_re_rdy));
+	save_item(NAME(m_re_drq));
+	save_item(NAME(m_mar));
+	save_item(NAME(m_pc));
+	save_item(NAME(m_sp));
+	save_item(NAME(m_stack));
+	save_item(NAME(m_reptr));
+	save_item(NAME(m_memptr));
+	save_item(NAME(m_memptr_temp));
+	save_item(NAME(m_pcsave));
+	save_item(NAME(m_dma_count));
+	save_item(NAME(m_completed));
+	save_item(NAME(m_finish));
+	save_item(NAME(m_decode.source));
+	save_item(NAME(m_decode.inc_reptr));
+	save_item(NAME(m_decode.secondary));
+	save_item(NAME(m_decode.inc_memptr));
+	save_item(NAME(m_decode.destination));
+	save_item(NAME(m_decode.control));
+	save_item(NAME(m_decode.fpu));
+	save_item(NAME(m_decode.operation));
+	save_item(NAME(m_decode.immediate));
+	save_item(NAME(m_bus));
+	save_item(NAME(m_fpu_data));
+	save_item(NAME(m_fpu_data_valid));
+	save_item(NAME(m_bus_prev));
+	save_item(NAME(m_fpu_c_latch));
 }
 
 void sgi_ge5_device::device_reset()

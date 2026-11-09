@@ -13,8 +13,6 @@ class sgi_ge5_device : public cpu_device
 public:
 	sgi_ge5_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock);
 
-	static constexpr flags_type emulation_flags() { return flags::SAVE_UNSUPPORTED; }
-
 	// host interface
 	auto out_int() { return m_int_cb.bind(); }
 	auto fifo_empty() { return m_fifo_empty.bind(); }
