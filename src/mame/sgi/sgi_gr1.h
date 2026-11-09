@@ -23,7 +23,6 @@ class sgi_gr1_device : public device_t
 public:
 	sgi_gr1_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock = 0);
 
-	static constexpr flags_type emulation_flags() { return flags::SAVE_UNSUPPORTED; }
 	static constexpr feature_type imperfect_features() { return feature::GRAPHICS; }
 
 	// configuration
@@ -148,6 +147,8 @@ private:
 	u8 m_dr4;
 
 	util::fifo<u64, 512> m_fifo;
+	u64 m_fifo_save[512]; // fifo contents for save states, oldest first
+	u16 m_fifo_save_count;
 	bool m_dma_wait; // host dma waiting for fifo space
 
 	bool m_reset;

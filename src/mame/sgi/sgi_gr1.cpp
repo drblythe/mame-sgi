@@ -266,10 +266,37 @@ ioport_constructor sgi_gr1_device::device_input_ports() const
 
 void sgi_gr1_device::device_start()
 {
-	//save_item(NAME());
-
 	m_reset = true;
 	m_dma_wait = false;
+	m_fifo_save_count = 0;
+
+	save_item(NAME(m_dr0));
+	save_item(NAME(m_dr1));
+	save_item(NAME(m_dr2));
+	save_item(NAME(m_dr3));
+	save_item(NAME(m_dr4));
+	save_item(NAME(m_fifo_save));
+	save_item(NAME(m_fifo_save_count));
+	save_item(NAME(m_dma_wait));
+	save_item(NAME(m_reset));
+
+	machine().save().register_presave(save_prepost_delegate(
+			[this] ()
+			{
+				m_fifo_save_count = m_fifo.queue_length();
+				for (unsigned i = 0; i < m_fifo_save_count; i++)
+				{
+					m_fifo_save[i] = m_fifo.dequeue();
+					m_fifo.enqueue(m_fifo_save[i]);
+				}
+			}, "gr1_presave"));
+	machine().save().register_postload(save_prepost_delegate(
+			[this] ()
+			{
+				m_fifo.clear();
+				for (unsigned i = 0; i < m_fifo_save_count; i++)
+					m_fifo.enqueue(m_fifo_save[i]);
+			}, "gr1_postload"));
 }
 
 void sgi_gr1_device::device_reset()
