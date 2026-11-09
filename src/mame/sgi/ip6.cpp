@@ -525,7 +525,8 @@ void ip6_state::common(machine_config &config)
 
 	// duart 0 (keyboard/mouse)
 	SCN2681(config, m_duart[0], 3.6864_MHz_XTAL); // SCN2681AC1N24
-	sgi_kbd_port_device &keyboard_port(SGI_KBD_PORT(config, "keyboard_port", default_sgi_kbd_devices, "keyboard"));
+	// the HLE keyboard by default, the 8031 firmware as keyboard_8031
+	sgi_kbd_port_device &keyboard_port(SGI_KBD_PORT(config, "keyboard_port", indigo_sgi_kbd_devices, "keyboard"));
 	rs232_port_device &mouse_port(RS232_PORT(config, "mouse_port",
 		[](device_slot_interface &device)
 		{
