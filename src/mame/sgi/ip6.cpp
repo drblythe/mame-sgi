@@ -619,6 +619,17 @@ void ip6_state::machine_start()
 
 	m_audio_timer = timer_alloc(FUNC(ip6_state::audio_sample), this);
 
+	save_item(NAME(m_sysid));
+	save_item(NAME(m_vme_isr));
+	save_item(NAME(m_vme_imr));
+	save_item(NAME(m_cpuauxctl));
+	save_item(NAME(m_lio_isr));
+	save_item(NAME(m_lio_imr));
+	save_item(NAME(m_lio_int));
+	save_item(NAME(m_lio_fifo));
+	save_item(NAME(m_dmalo));
+	save_item(NAME(m_mapindex));
+	save_pointer(NAME(m_dmahi), 2048);
 	save_item(NAME(m_pdma_ctl));
 	save_item(NAME(m_pdma_count));
 	save_item(NAME(m_pdma_lo));
@@ -850,5 +861,5 @@ ROM_END
 } // anonymous namespace
 
 //   YEAR  NAME    PARENT  COMPAT  MACHINE  INPUT  CLASS      INIT        COMPANY             FULLNAME               FLAGS
-COMP(1988, pi4d20, 0,      0,      pi4d20,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/20", MACHINE_IMPERFECT_GRAPHICS)
-COMP(1989, pi4d25, 0,      0,      pi4d25,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/25", MACHINE_IMPERFECT_GRAPHICS)
+COMP(1988, pi4d20, 0,      0,      pi4d20,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/20", MACHINE_SUPPORTS_SAVE | MACHINE_IMPERFECT_GRAPHICS)
+COMP(1989, pi4d25, 0,      0,      pi4d25,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/25", MACHINE_SUPPORTS_SAVE | MACHINE_IMPERFECT_GRAPHICS)
