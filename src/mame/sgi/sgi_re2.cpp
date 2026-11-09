@@ -68,6 +68,8 @@ void sgi_re2_device::device_start()
 	std::fill(std::begin(m_row_dirty), std::end(m_row_dirty), 3);
 	m_compose_bitmap[0] = m_compose_bitmap[1] = nullptr;
 	m_compose_cursor.set(0, -1, 0, -1);
+	std::fill(std::begin(m_cursor_generation), std::end(m_cursor_generation), ~u32(0));
+	std::fill(&m_cursor_lut[0][0], &m_cursor_lut[0][0] + sizeof(m_cursor_lut), 0);
 	std::fill(std::begin(m_xmap_generation), std::end(m_xmap_generation), ~u32(0));
 	std::fill(&m_ramdac_lut[0][0], &m_ramdac_lut[0][0] + sizeof(m_ramdac_lut), 0);
 
@@ -930,6 +932,39 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 			cursor |= area;
 	}
 
+	// the cursors' look: their registers and RAM, and their colours (the
+	// RAMDACs' overlay entries)
+	bool cursor_changed = cursor != m_compose_cursor;
+	for (unsigned i = 0; i < 2; i++)
+	{
+		u32 const generation = m_cursor[i]->generation();
+		if (generation != m_cursor_generation[i])
+		{
+			m_cursor_generation[i] = generation;
+			cursor_changed = true;
+		}
+	}
+	for (unsigned c = 0; c < 3; c++)
+		for (unsigned b = 1; b < 4; b++)
+		{
+			u8 const level = m_ramdac[c]->lookup(0, b);
+			if (level != m_cursor_lut[c][b - 1])
+			{
+				m_cursor_lut[c][b - 1] = level;
+				cursor_changed = true;
+			}
+		}
+
+	// the rows the cursors cover now are recomposed in both bitmaps when
+	// they may look different; otherwise only when their pixels change
+	if (cursor_changed && !cursor.empty())
+		for (int y = std::max(cursor.min_y, visible.min_y); y <= std::min(cursor.max_y, visible.max_y); y++)
+		{
+			int const mem_y = 1023 - (y - visible.min_y);
+			if (mem_y >= 0)
+				m_row_dirty[mem_y] = 3;
+		}
+
 	// rows the cursors covered before they moved must lose them in both
 	// bitmaps
 	if (cursor != m_compose_cursor)
@@ -981,25 +1016,10 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 	};
 #endif
 
-	// TODO: variable topscan row and column
-	for (int screen_y = visible.min_y, mem_y = 1023; screen_y <= visible.max_y && mem_y >= 0; screen_y++, mem_y--)
+	// one row of the display, cursors included
+	auto const compose_row = [&](u32 *const dest, int const screen_y, int const mem_y, bool const cursor_row)
 	{
-		bool const cursor_row = !cursor.empty() && screen_y >= cursor.min_y && screen_y <= cursor.max_y;
-		if (!(m_row_dirty[mem_y] & bit) && !cursor_row)
-		{
-#ifdef MAME_SGI_RENDER_DIRTY_RECTS
-			end_run(screen_y - 1);
-#endif
-			continue;
-		}
-		m_row_dirty[mem_y] &= ~bit;
-#ifdef MAME_SGI_RENDER_DIRTY_RECTS
-		if (run_start < 0)
-			run_start = screen_y;
-#endif
-
 		u32 const *const row = &m_vram[mem_y * 0x500];
-		u32 *const dest = &bitmap.pix(screen_y);
 		for (int screen_x = visible.min_x, mem_x = 0; screen_x <= visible.max_x && mem_x < 1280; screen_x++, mem_x++)
 		{
 			unsigned const channel = mem_x % 5;
@@ -1066,6 +1086,26 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 					m_ramdac[2]->lookup(color.b(), cursor_bits)) :
 				rgb_t(m_ramdac_lut[0][color.r()], m_ramdac_lut[1][color.g()], m_ramdac_lut[2][color.b()]);
 		}
+	};
+
+	// TODO: variable topscan row and column
+	for (int screen_y = visible.min_y, mem_y = 1023; screen_y <= visible.max_y && mem_y >= 0; screen_y++, mem_y--)
+	{
+		bool const cursor_row = !cursor.empty() && screen_y >= cursor.min_y && screen_y <= cursor.max_y;
+		if (!(m_row_dirty[mem_y] & bit))
+		{
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+			end_run(screen_y - 1);
+#endif
+			continue;
+		}
+		m_row_dirty[mem_y] &= ~bit;
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+		if (run_start < 0)
+			run_start = screen_y;
+#endif
+
+		compose_row(&bitmap.pix(screen_y), screen_y, mem_y, cursor_row);
 	}
 #ifdef MAME_SGI_RENDER_DIRTY_RECTS
 	end_run(std::min(visible.max_y, visible.min_y + 1023));

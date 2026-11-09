@@ -266,6 +266,8 @@ private:
 	u8 m_row_dirty[1024];
 	bitmap_rgb32 *m_compose_bitmap[2];
 	rectangle m_compose_cursor;
+	u32 m_cursor_generation[2];
+	u8 m_cursor_lut[3][3];
 	u32 m_xmap_generation[5];
 	u8 m_ramdac_lut[3][256];
 };
