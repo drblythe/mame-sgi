@@ -43,6 +43,7 @@ void bt431_device::device_reset()
 {
 	m_address = 0;
 	m_command = 0;
+	m_generation++;
 
 	update();
 }
@@ -69,6 +70,7 @@ u8 bt431_device::ram_r()
 void bt431_device::ram_w(u8 data)
 {
 	m_ram[m_address & ADDRESS_MASK] = data;
+	m_generation++;
 
 	// increment address register
 	if (!machine().side_effects_disabled())
@@ -183,6 +185,7 @@ void bt431_device::reg_w(u8 data)
 
 	// increment address register
 	m_address = (m_address + 1) & ADDRESS_MASK;
+	m_generation++;
 
 	update();
 }

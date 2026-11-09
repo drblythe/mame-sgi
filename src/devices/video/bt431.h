@@ -68,6 +68,10 @@ public:
 	// the screen area cur_r() can return true in (an empty rectangle if none)
 	rectangle bounds() const;
 
+	// changes with every register or cursor RAM write (and at reset), so a
+	// screen update can tell when the cursor may look different
+	u32 generation() const { return m_generation; }
+
 protected:
 	static constexpr u16 ADDRESS_MASK = 0x01ff;
 
@@ -93,6 +97,8 @@ private:
 	rectangle m_bm_window;
 	rectangle m_ch_h;
 	rectangle m_ch_v;
+
+	u32 m_generation = 0;
 };
 
 DECLARE_DEVICE_TYPE(BT431, bt431_device)
