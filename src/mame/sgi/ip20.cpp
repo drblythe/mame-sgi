@@ -680,7 +680,19 @@ void ip20_state::ip20(machine_config &config)
 	m_int->write_intr<4>().set_inputline(m_cpu, INPUT_LINE_IRQ3); // timer 1
 	m_int->write_intr<5>().set_inputline(m_cpu, INPUT_LINE_IRQ4); // bus error
 	m_int->write_led<3>().set(FUNC(ip20_state::clearvri_w));
-	// TODO: write_led and write_poweroff outputs
+	// config bit 4 keeps the power on (the boot PROM sets it): clearing it
+	// turns the machine off (IRIX itself never does; the power switch does).
+	// A reset clears the register too, without turning the power off.
+	m_int->write_poweroff().set(
+		[this](int state)
+		{
+			if (!state && machine().phase() == machine_phase::RUNNING)
+			{
+				logerror("software power off\n");
+				machine().schedule_exit();
+			}
+		});
+	// TODO: write_led outputs
 	//
 	//  0   cache parity error?
 	//  1   1Hz heartbeat
