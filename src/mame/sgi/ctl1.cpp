@@ -13,7 +13,6 @@
  *  - VME-Eclipse CPU (VIP10) Specification, Silicon Graphics, Inc.
  *
  * TODO:
- *  - graphics dma
  *  - vme bus
  *  - irq5, fpu present
  */
@@ -70,12 +69,24 @@ sgi_ctl1_device::sgi_ctl1_device(machine_config const &mconfig, char const *tag,
 	, m_serdin(*this, 0)
 	, m_serdout(*this)
 	, m_cpuberr(*this)
+	, m_gdma_out_cb(*this)
+	, m_gdma_full_cb(*this, 1)
 {
 }
 
 void sgi_ctl1_device::device_start()
 {
 	m_parity_bad = 0;
+
+	save_item(NAME(m_gdma_dabr));
+	save_item(NAME(m_gdma_addr));
+	save_item(NAME(m_gdma_burst));
+	save_item(NAME(m_gdma_count));
+	save_item(NAME(m_gdma_active));
+	save_item(NAME(m_gdma_tomem));
+	save_item(NAME(m_gdma_last));
+	save_item(NAME(m_gdma_done));
+	save_item(NAME(m_gdma_reset));
 }
 
 void sgi_ctl1_device::device_reset()
@@ -106,6 +117,16 @@ void sgi_ctl1_device::device_reset()
 	m_refadr = 0;
 
 	m_refresh_timer = machine().time();
+
+	m_gdma_dabr = 0;
+	m_gdma_addr = 0;
+	m_gdma_burst = 0;
+	m_gdma_count = 0;
+	m_gdma_active = false;
+	m_gdma_tomem = false;
+	m_gdma_last = false;
+	m_gdma_done = false;
+	m_gdma_reset = false;
 }
 
 u8 sgi_ctl1_device::clrerr_r(offs_t offset)
@@ -206,6 +227,117 @@ void sgi_ctl1_device::refadr_w(u32 data)
 {
 	m_refadr = data;
 	m_refresh_timer = machine().time();
+}
+
+/*
+ * Graphics dma moves words between memory and the graphics board through an
+ * array of descriptors, two words each, one after another:
+ *
+ *   0x00  buffer physical address (within one page)
+ *   0x04  byte count less 4 (bits 11-0), memory to graphics (bit 13; clear
+ *         is graphics to memory), last descriptor of the transfer (bit 15)
+ *
+ * The descriptor array base register holds the address of the next
+ * descriptor. A transfer stops after a descriptor marked last, leaving the
+ * register at the following one, so the next start continues the array
+ * (the IRIX GR1 driver transfers pixels a line at a time this way). Busy
+ * and finished show in the system id register.
+ *
+ * Words to the graphics are written as fast as the graphics accepts them;
+ * words from the graphics are written to memory as the graphics provides
+ * them.
+ */
+void sgi_ctl1_device::gdma_start_w(u8 data)
+{
+	if (m_gdma_active || m_gdma_reset)
+	{
+		logerror("graphics dma start while %s\n", m_gdma_active ? "active" : "in reset");
+		return;
+	}
+
+	m_gdma_active = true;
+	m_gdma_done = false;
+	m_gdma_last = false;
+	m_gdma_count = 0;
+
+	gdma_next();
+	gdma_push();
+}
+
+// held in reset, the graphics dma stops and forgets a finished transfer
+void sgi_ctl1_device::gdma_reset_w(int state)
+{
+	m_gdma_reset = state;
+	if (state)
+	{
+		m_gdma_active = false;
+		m_gdma_done = false;
+		m_gdma_count = 0;
+	}
+}
+
+// complete the current descriptor and load the next one
+void sgi_ctl1_device::gdma_next()
+{
+	while (m_gdma_active && !m_gdma_count)
+	{
+		if (m_gdma_last)
+		{
+			m_gdma_active = false;
+			m_gdma_last = false;
+			m_gdma_done = true;
+			return;
+		}
+
+		u32 const desc = m_gdma_dabr;
+		u32 const count = m_bus->read_dword(desc + 0x04);
+
+		m_gdma_addr = m_bus->read_dword(desc + 0x00);
+		m_gdma_count = (count & 0xfff) + 4;
+		m_gdma_tomem = !BIT(count, 13);
+		m_gdma_last = BIT(count, 15);
+		m_gdma_dabr = desc + 8;
+
+		if (count & ~0x0000'afffU)
+			logerror("graphics dma descriptor 0x%08x unsupported count 0x%08x\n", desc, count);
+	}
+}
+
+// write words from memory to the graphics until it is full
+void sgi_ctl1_device::gdma_push()
+{
+	while (m_gdma_active && !m_gdma_tomem)
+	{
+		if (m_gdma_full_cb())
+			return;
+
+		m_gdma_out_cb(m_bus->read_dword(m_gdma_addr));
+		m_gdma_addr += 4;
+		m_gdma_count = (m_gdma_count > 4) ? m_gdma_count - 4 : 0;
+
+		if (!m_gdma_count)
+			gdma_next();
+	}
+}
+
+// write a word from the graphics to memory
+void sgi_ctl1_device::gdma_w(u32 data)
+{
+	if (!gdma_ready_r())
+	{
+		logerror("graphics dma word 0x%08x while not ready\n", data);
+		return;
+	}
+
+	m_bus->write_dword(m_gdma_addr, data);
+	m_gdma_addr += 4;
+	m_gdma_count = (m_gdma_count > 4) ? m_gdma_count - 4 : 0;
+
+	if (!m_gdma_count)
+	{
+		gdma_next();
+		gdma_push();
+	}
 }
 
 void sgi_ctl1_device::parity_r(offs_t offset, u32 &data, u32 mem_mask)
