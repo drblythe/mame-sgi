@@ -127,6 +127,8 @@ protected:
 	u32 audio_ssi_rx(offs_t offset);
 	void audio_input_level(unsigned reg);
 	double audio_rate() const;
+	void vblank_w(int state);
+	void clearvri_w(int state);
 
 	required_device<r3000a_device> m_cpu;
 	required_device<sgi_pic1_device> m_pic;
@@ -165,6 +167,9 @@ protected:
 	u16 m_ssi_left = 0;
 	u8 m_ssi_rx_channel = 0;
 	s16 m_adc_frame[2]{};
+	bool m_vblank = false;
+	bool m_vr_enable = false;
+	bool m_vr_latch = false;
 
 	/*
 	 * board revisions according to NetBSD source:
@@ -205,6 +210,9 @@ void ip12_state::machine_start()
 	save_item(NAME(m_ssi_left));
 	save_item(NAME(m_ssi_rx_channel));
 	save_item(NAME(m_adc_frame));
+	save_item(NAME(m_vblank));
+	save_item(NAME(m_vr_enable));
+	save_item(NAME(m_vr_latch));
 
 	m_dsp_bank_lo->set_base(&m_dsp_ram[0]);
 	m_dsp_bank_hi->set_base(&m_dsp_ram[0x4000]);
@@ -225,6 +233,31 @@ void ip12_state::machine_reset()
 	audio_input_level(0);
 	for (auto &dac : m_dac)
 		dac->write(0);
+}
+
+// The vertical retrace interrupt (local I/O 1, GIO2) is latched at the
+// start of each retrace. Bit 3 of the port configuration register
+// (clr.retrace) gates it: clearing the bit clears and disables the latch,
+// setting it enables the next retrace, which IRIX's LG1 and GR1 retrace
+// handlers do after each one.
+void ip12_state::vblank_w(int state)
+{
+	if (state && !m_vblank && m_vr_enable && !m_vr_latch)
+	{
+		m_vr_latch = true;
+		m_int->lio1_w<sgi_int2_device::LIO1_GIO2>(1);
+	}
+	m_vblank = state;
+}
+
+void ip12_state::clearvri_w(int state)
+{
+	m_vr_enable = state;
+	if (!state && m_vr_latch)
+	{
+		m_vr_latch = false;
+		m_int->lio1_w<sgi_int2_device::LIO1_GIO2>(0);
+	}
 }
 
 // HPC1 miscellaneous control and status: bit 0 holds the DSP56001 in reset,
@@ -610,6 +643,7 @@ void ip12_state::ip12(machine_config &config)
 	// config bit 4 keeps the power on (the boot PROM sets it): clearing it
 	// turns the machine off (IRIX itself never does; the power switch does).
 	// A reset clears the register too, without turning the power off.
+	m_int->write_led<3>().set(FUNC(ip12_state::clearvri_w));
 	m_int->write_poweroff().set(
 		[this](int state)
 		{
@@ -624,7 +658,6 @@ void ip12_state::ip12(machine_config &config)
 	//  0  scc.clk.sel      external clock on for hp1 port 0
 	//  1  ser0.sel         rts/tx+ for hp1 port 0 (rts=1)
 	//  2  ser1.sel         rts/tx+ for hp1 port 1 (rts=1)
-	//  3  clr.retrace-     disable/enable vert. retrace intr.
 	//  4  poweroff
 
 	EEPROM_93C56_16BIT(config, m_nvram);
@@ -741,7 +774,7 @@ void ip12_state::pi4d3x(machine_config &config)
 	// GR1 graphics: FIFO full, geometry engine and vertical retrace on the
 	// INT2 inputs named for them
 	SGI_GR1(config, m_gr1);
-	m_gr1->out_vblank().set(m_int, FUNC(sgi_int2_device::lio1_w<sgi_int2_device::LIO1_GIO2>));
+	m_gr1->out_vblank().set(FUNC(ip12_state::vblank_w));
 	m_gr1->out_vblank().append(m_int, FUNC(sgi_int2_device::vrstat_w));
 	m_gr1->out_int().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO1>));
 	m_gr1->out_int_fifo().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO0>));
@@ -813,7 +846,7 @@ void ip12_state::indigo(machine_config &config)
 	config.set_default_layout(layout_sgi_status4x3);
 
 	SGI_LG1(config, m_gfx);
-	m_gfx->write_vblank().set(m_int, FUNC(sgi_int2_device::lio1_w<sgi_int2_device::LIO1_GIO2>));
+	m_gfx->write_vblank().set(FUNC(ip12_state::vblank_w));
 
 	m_pic->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(indigo_pic1));
 	m_nvram->default_data(indigo_nvram, sizeof(indigo_nvram));
