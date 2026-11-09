@@ -204,10 +204,6 @@ private:
 	u8 m_mapindex = 0;
 	std::unique_ptr<u16 []> m_dmahi;
 
-	u32 m_gdma_dabr = 0;   // descriptor array base
-	u32 m_gdma_bufadr = 0; // buffer address
-	u16 m_gdma_burst = 0;  // burst/delay
-	u16 m_gdma_buflen = 0; // buffer length
 };
 
 void ip6_state::map(address_map &map)
@@ -349,13 +345,17 @@ void ip6_state::map(address_map &map)
 
 	map(0x1fa40004, 0x1fa40007).rw(m_ctl, FUNC(sgi_ctl1_device::refadr_r), FUNC(sgi_ctl1_device::refadr_w));
 
-	map(0x1fa40008, 0x1fa4000b).lrw32(NAME([this]() { return m_gdma_dabr; }), NAME([this](u32 data) { m_gdma_dabr = data; }));
-	map(0x1fa4000c, 0x1fa4000f).lrw32(NAME([this]() { return m_gdma_bufadr; }), NAME([this](u32 data) { m_gdma_bufadr = data; }));
-	map(0x1fa40010, 0x1fa40013).lrw16(NAME([this]() { return m_gdma_burst; }), NAME([this](u16 data) { m_gdma_burst = data; })).umask32(0xffff0000);
-	map(0x1fa40010, 0x1fa40013).lrw16(NAME([this]() { return m_gdma_buflen; }), NAME([this](u16 data) { m_gdma_buflen = data; })).umask32(0x0000ffff);
+	map(0x1fa40008, 0x1fa4000b).rw(m_ctl, FUNC(sgi_ctl1_device::gdma_dabr_r), FUNC(sgi_ctl1_device::gdma_dabr_w));
+	map(0x1fa4000c, 0x1fa4000f).rw(m_ctl, FUNC(sgi_ctl1_device::gdma_bufadr_r), FUNC(sgi_ctl1_device::gdma_bufadr_w));
+	map(0x1fa40010, 0x1fa40013).rw(m_ctl, FUNC(sgi_ctl1_device::gdma_burst_r), FUNC(sgi_ctl1_device::gdma_burst_w)).umask32(0xffff0000);
+	map(0x1fa40010, 0x1fa40013).rw(m_ctl, FUNC(sgi_ctl1_device::gdma_buflen_r), FUNC(sgi_ctl1_device::gdma_buflen_w)).umask32(0x0000ffff);
 
 	map(0x1fa60000, 0x1fa60003).lrw8([this]() { m_sysid |= SYSID_VMERMW; return 0; }, "vmermw_r", [this](u8 data) { m_sysid |= SYSID_VMERMW; }, "vmermw_w").umask32(0xff000000);
 	//map(0x1fa60004, 0x1fa60007).rw("actpup").umask32(0xff000000); // turn on active bus pullup
+	// graphics dma start, reset on and off
+	map(0x1fa60008, 0x1fa6000b).w(m_ctl, FUNC(sgi_ctl1_device::gdma_start_w)).umask32(0xff000000);
+	map(0x1fa60010, 0x1fa60013).lrw8([this]() { m_ctl->gdma_reset_w(1); return 0; }, "gdmarst_r", [this](u8 data) { m_ctl->gdma_reset_w(1); }, "gdmarst_w").umask32(0xff000000);
+	map(0x1fa60014, 0x1fa60017).lrw8([this]() { m_ctl->gdma_reset_w(0); return 0; }, "gdmardy_r", [this](u8 data) { m_ctl->gdma_reset_w(0); }, "gdmardy_w").umask32(0xff000000);
 	map(0x1fa60018, 0x1fa6001b).lrw8([this]() { m_sysid |= SYSID_VMEFBT; return 0; }, "vmefbon_r", [this](u8 data) { m_sysid |= SYSID_VMEFBT; }, "vmefbon_w").umask32(0xff000000);
 	map(0x1fa6001c, 0x1fa6001f).lrw8([this]() { m_sysid &= ~SYSID_VMEFBT; return 0; }, "vmefbof_r", [this](u8 data) { m_sysid &= ~SYSID_VMEFBT; }, "vmefbof_w").umask32(0xff000000);
 	map(0x1fa60020, 0x1fa60023).nopr(); // reload gfx dma burst/delay reg (FIXME: silenced)
@@ -544,6 +544,13 @@ void ip6_state::common(machine_config &config)
 	m_gfx->out_int().set(*this, FUNC(ip6_state::lio_interrupt<LIO_GE>)).invert();
 	m_gfx->out_int_fifo().set(*this, FUNC(ip6_state::lio_interrupt<LIO_FIFO>)).invert();
 
+	// graphics dma between memory and the GE
+	m_ctl->gdma_out().set(m_gfx, FUNC(sgi_gr1_device::dma_w));
+	m_ctl->gdma_full().set(m_gfx, FUNC(sgi_gr1_device::dma_full_r));
+	m_gfx->out_dma().set(m_ctl, FUNC(sgi_ctl1_device::gdma_w));
+	m_gfx->dma_ready().set(m_ctl, FUNC(sgi_ctl1_device::gdma_ready_r));
+	m_gfx->out_dma_drq().set(m_ctl, FUNC(sgi_ctl1_device::gdma_drq_w));
+
 	// TODO: vme slot, cpu interrupt 0
 
 	SOFTWARE_LIST(config, m_softlist).set_original("sgi_mips");
@@ -614,6 +621,14 @@ u8 ip6_state::sysid_r()
 
 	if (m_eeprom->do_read())
 		data |= SYSID_SERDATA;
+
+	// graphics dma
+	if (m_ctl->gdma_busy())
+		data |= SYSID_GDMAEN;
+	if (m_ctl->gdma_done())
+		data |= SYSID_GDMARDY;
+	if (m_ctl->gdma_in_reset())
+		data |= SYSID_GDMARST;
 
 	return data;
 }
