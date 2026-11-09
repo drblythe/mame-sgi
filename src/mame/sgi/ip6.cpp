@@ -18,7 +18,7 @@
  *   - https://github.com/NetBSD/src/tree/trunk/sys/arch/sgimips/
  *
  * TODO:
- *  - audio, printer
+ *  - printer, audio input
  *  - devicify ioc1
  *  - ide test failures
  *    - lca2 (unimplemented fpga program/readback)
@@ -67,6 +67,7 @@
 #include "machine/mc68681.h"
 #include "machine/pit8253.h"
 #include "machine/wd33c9x.h"
+#include "sound/dac.h"
 
 // buses and connectors
 #include "machine/nscsi_bus.h"
@@ -76,6 +77,7 @@
 #include "bus/rs232/hlemouse.h"
 
 #include "softlist.h"
+#include "speaker.h"
 
 #include "4dpi.lh"
 
@@ -99,6 +101,7 @@ public:
 		, m_duart(*this, "duart%u", 0U)
 		, m_serial(*this, "serial%u", 0U)
 		, m_gfx(*this, "gfx")
+		, m_dac(*this, "dac")
 		, m_softlist(*this, "softlist")
 		, m_leds(*this, "led%u", 0U)
 		, m_vme_isr(0)
@@ -123,6 +126,7 @@ private:
 	required_device_array<scn2681_device, 2> m_duart;
 	required_device_array<rs232_port_device, 2> m_serial;
 	required_device<sgi_gr1_device> m_gfx;
+	required_device<dac_8bit_r2r_device> m_dac;
 	required_device<software_list_device> m_softlist;
 
 	enum leds : unsigned
@@ -143,6 +147,15 @@ private:
 	void scsi_drq(int state);
 
 	u8 sysid_r();
+
+	// printer/audio dma
+	u16 pdma_ctl_r();
+	void pdma_ctl_w(u16 data);
+	void pdma_start_w(u8 data);
+	void pdma_stop_w(u8 data);
+	void pdma_reset(int state);
+	void pdma_clock();
+	TIMER_CALLBACK_MEMBER(audio_sample);
 
 	u32 buserror_r(offs_t offset)
 	{
@@ -203,6 +216,26 @@ private:
 	u16 m_dmalo = 0;
 	u8 m_mapindex = 0;
 	std::unique_ptr<u16 []> m_dmahi;
+
+	enum pdma_ctl_mask : u16
+	{
+		PDMA_DONE  = 0x0200, // transfer finished (write 1 to clear)
+		PDMA_ONCE  = 0x0400, // transfer once, interrupt at the end
+		PDMA_AUDIO = 0x0800, // audio, not printer
+		PDMA_LOOP  = 0x1000, // repeat the transfer until stopped
+		PDMA_RATE  = 0xc000, // sample rate: 1 32kHz, 2 16kHz, 3 8kHz, 0 none
+	};
+
+	u16 m_pdma_ctl = 0;
+	u16 m_pdma_count = 0;      // bytes left
+	u16 m_pdma_lo = 0;         // page offset (bits 11-0), to memory (bit 15)
+	u16 m_pdma_start_count = 0; // as written: each start begins from these
+	u16 m_pdma_start_lo = 0;
+	u8 m_pdma_page = 0;        // map entry of the current page
+	bool m_pdma_active = false;
+	bool m_pdma_done = false;
+	u8 m_audio_ingain = 0;
+	emu_timer *m_audio_timer = nullptr;
 
 };
 
@@ -331,9 +364,20 @@ void ip6_state::map(address_map &map)
 	//map(0x1f9f0008, 0x1f9f000b).rw().umask32(0x0000ffff); // prdmacn - dma control
 	//map(0x1f9f000c, 0x1f9f000f).rw().umask32(0xffffffff); // prdmadr - dma data reg
 
+	// printer/audio dma: byte count, low address, control, start and stop,
+	// printer reset; audio output and input gain
+	map(0x1f9c0000, 0x1f9c0003).lrw16(NAME([this]() { return m_pdma_count; }), NAME([this](u16 data) { m_pdma_count = m_pdma_start_count = data; })).umask32(0x0000ffff);
+	map(0x1f9c0004, 0x1f9c0007).lw8(NAME([this](u8 data) { m_dac->set_output_gain(ALL_OUTPUTS, data / 256.0); })).umask32(0x00ff0000);
+	map(0x1f9c0104, 0x1f9c0107).lw8(NAME([this](u8 data) { m_audio_ingain = data; })).umask32(0x00ff0000);
+	map(0x1f9c0204, 0x1f9c0207).lr8(NAME([]() { return 0; })).umask32(0x00ff0000);
+	map(0x1f9d0004, 0x1f9d0007).lrw16(NAME([this]() { return m_pdma_lo; }), NAME([this](u16 data) { m_pdma_lo = m_pdma_start_lo = data; })).umask32(0x0000ffff);
+	map(0x1f9e0004, 0x1f9e0007).w(FUNC(ip6_state::pdma_stop_w)).umask32(0xff000000);
+	map(0x1f9e000c, 0x1f9e000f).w(FUNC(ip6_state::pdma_start_w)).umask32(0xff000000);
+	map(0x1f9f0000, 0x1f9f0003).lr8(NAME([this]() { pdma_reset(0); return 0; })).umask32(0xff000000);
+	map(0x1f9f0004, 0x1f9f0007).lr8(NAME([this]() { pdma_reset(1); return 0; })).umask32(0xff000000);
+	map(0x1f9f0008, 0x1f9f000b).rw(FUNC(ip6_state::pdma_ctl_r), FUNC(ip6_state::pdma_ctl_w)).umask32(0x0000ffff);
+
 	// HACK: pass diagnostic iom3: ioc multiplexer registers test
-	map(0x1f9c0000, 0x1f9c0003).ram().umask32(0x0000ffff);
-	map(0x1f9d0004, 0x1f9d0007).ram().umask32(0x0000ffff);
 	map(0x1f9e0000, 0x1f9e0003).ram().umask32(0x000000ff);
 	map(0x1f9f000c, 0x1f9f000f).ram().umask32(0xffffffff);
 
@@ -556,6 +600,10 @@ void ip6_state::common(machine_config &config)
 	SOFTWARE_LIST(config, m_softlist).set_original("sgi_mips");
 
 	config.set_default_layout(layout_4dpi);
+
+	// audio: 8-bit dac through the output gain dac
+	SPEAKER(config, "speaker").front_center();
+	DAC_8BIT_R2R(config, m_dac, 0).add_route(ALL_OUTPUTS, "speaker", 1.0);
 }
 
 void ip6_state::machine_start()
@@ -567,6 +615,140 @@ void ip6_state::machine_start()
 	m_lio_int = false;
 
 	m_dmahi = make_unique_clear<u16 []>(2048);
+
+	m_audio_timer = timer_alloc(FUNC(ip6_state::audio_sample), this);
+
+	save_item(NAME(m_pdma_ctl));
+	save_item(NAME(m_pdma_count));
+	save_item(NAME(m_pdma_lo));
+	save_item(NAME(m_pdma_start_count));
+	save_item(NAME(m_pdma_start_lo));
+	save_item(NAME(m_pdma_page));
+	save_item(NAME(m_pdma_active));
+	save_item(NAME(m_pdma_done));
+	save_item(NAME(m_audio_ingain));
+}
+
+/*
+ * The printer and audio share one dma channel. For audio, the control
+ * register selects the sample rate and once (interrupt at the end) or loop
+ * mode, and one byte moves per sample: from memory to the 8-bit dac, whose
+ * output goes through the output gain dac, or from the a/d converter to
+ * memory (bit 15 of the low address register). Pages come from the dma
+ * address map from entry 0x100. Each start begins again from the byte count
+ * and address as written (reading the count gives the bytes left). At the end
+ * of a once transfer the control register's done bit is set and the
+ * parallel port interrupt raised until software writes the bit; a loop
+ * transfer starts over until stopped. IRIX 5.3's /dev/audio (IP6) plays
+ * at 32, 16 or 8 kHz this way. The printer is not emulated.
+ */
+u16 ip6_state::pdma_ctl_r()
+{
+	return m_pdma_ctl | (m_pdma_done ? PDMA_DONE : 0);
+}
+
+void ip6_state::pdma_ctl_w(u16 data)
+{
+	if ((data & PDMA_DONE) && m_pdma_done)
+	{
+		m_pdma_done = false;
+		lio_interrupt<LIO_CENTR>(1);
+	}
+
+	m_pdma_ctl = data & ~PDMA_DONE;
+
+	if (m_pdma_active && !(m_pdma_ctl & (PDMA_ONCE | PDMA_LOOP)))
+		m_pdma_active = false;
+
+	pdma_clock();
+}
+
+void ip6_state::pdma_start_w(u8 data)
+{
+	m_pdma_count = m_pdma_start_count;
+	m_pdma_lo = m_pdma_start_lo;
+	m_pdma_page = 0;
+	m_pdma_active = m_pdma_count != 0;
+
+	if (!(m_pdma_ctl & PDMA_AUDIO))
+		LOG("printer dma start (not emulated)\n");
+
+	pdma_clock();
+}
+
+void ip6_state::pdma_stop_w(u8 data)
+{
+	m_pdma_active = false;
+
+	pdma_clock();
+}
+
+// held in reset, the channel stops and forgets a finished transfer
+void ip6_state::pdma_reset(int state)
+{
+	if (state)
+	{
+		m_pdma_active = false;
+		if (m_pdma_done)
+		{
+			m_pdma_done = false;
+			lio_interrupt<LIO_CENTR>(1);
+		}
+
+		pdma_clock();
+	}
+}
+
+// run the sample clock while an audio transfer is active
+void ip6_state::pdma_clock()
+{
+	static constexpr unsigned rates[] = { 0, 32000, 16000, 8000 };
+	unsigned const rate = rates[BIT(m_pdma_ctl, 14, 2)];
+
+	if (m_pdma_active && (m_pdma_ctl & PDMA_AUDIO) && rate)
+	{
+		attotime const period = attotime::from_hz(rate);
+		if (m_audio_timer->period() != period)
+		{
+			m_dac->set_stream_sample_rate(rate);
+			m_audio_timer->adjust(period, 0, period);
+		}
+	}
+	else
+		m_audio_timer->adjust(attotime::never);
+}
+
+TIMER_CALLBACK_MEMBER(ip6_state::audio_sample)
+{
+	address_space &space = m_cpu->space(AS_PROGRAM);
+	u32 const address = (u32(m_dmahi[0x100 + m_pdma_page]) << 12) | (m_pdma_lo & 0xfff);
+
+	if (BIT(m_pdma_lo, 15))
+		space.write_byte(address, 0x80); // no audio input: silence
+	else
+		m_dac->write(space.read_byte(address));
+
+	m_pdma_lo = (m_pdma_lo & 0x8000) | ((m_pdma_lo + 1) & 0xfff);
+	if (!(m_pdma_lo & 0xfff))
+		m_pdma_page++;
+
+	if (--m_pdma_count)
+		return;
+
+	if (m_pdma_ctl & PDMA_LOOP)
+	{
+		m_pdma_count = m_pdma_start_count;
+		m_pdma_lo = m_pdma_start_lo;
+		m_pdma_page = 0;
+	}
+	else
+	{
+		m_pdma_active = false;
+		m_pdma_done = true;
+		lio_interrupt<LIO_CENTR>(0);
+
+		pdma_clock();
+	}
 }
 
 void ip6_state::lio_interrupt(unsigned number, int state)
@@ -667,5 +849,5 @@ ROM_END
 } // anonymous namespace
 
 //   YEAR  NAME    PARENT  COMPAT  MACHINE  INPUT  CLASS      INIT        COMPANY             FULLNAME               FLAGS
-COMP(1988, pi4d20, 0,      0,      pi4d20,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/20", MACHINE_NO_SOUND | MACHINE_IMPERFECT_GRAPHICS)
-COMP(1989, pi4d25, 0,      0,      pi4d25,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/25", MACHINE_NO_SOUND | MACHINE_IMPERFECT_GRAPHICS)
+COMP(1988, pi4d20, 0,      0,      pi4d20,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/20", MACHINE_IMPERFECT_GRAPHICS)
+COMP(1989, pi4d25, 0,      0,      pi4d25,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/25", MACHINE_IMPERFECT_GRAPHICS)
