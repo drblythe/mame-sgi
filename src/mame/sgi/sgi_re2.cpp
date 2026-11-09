@@ -45,6 +45,8 @@ static u32 const regmask[] =
 	0x00000003, 0x000007ff, 0x000007ff, 0x00000fff, 0x00000fff, 0x00000001, 0x00000001, 0x00000000,
 };
 
+ALLOW_SAVE_TYPE(sgi_re2_device::re_state);
+
 DEFINE_DEVICE_TYPE(SGI_RE2, sgi_re2_device, "sgi_re2", "SGI Raster Engine 2")
 
 sgi_re2_device::sgi_re2_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock)
@@ -77,6 +79,51 @@ void sgi_re2_device::device_start()
 	for (unsigned i = 0; i < std::size(m_reg); i++)
 		if (regmask[i])
 			save_item(m_reg[i], regname[i]);
+
+	save_item(NAME(m_state));
+	save_item(NAME(m_ir_pending));
+	save_item(NAME(m_rdy));
+	save_item(NAME(m_drq));
+	save_item(NAME(m_enabrgb));
+	save_item(NAME(m_bigendian));
+	save_item(NAME(m_func));
+	save_item(NAME(m_nopup));
+	save_item(NAME(m_pupdata));
+	save_item(NAME(m_pat));
+	save_item(NAME(m_dz));
+	save_item(NAME(m_dr));
+	save_item(NAME(m_dg));
+	save_item(NAME(m_db));
+	save_item(NAME(m_z));
+	save_item(NAME(m_r));
+	save_item(NAME(m_g));
+	save_item(NAME(m_b));
+	save_item(NAME(m_stip));
+	save_item(NAME(m_stipcount));
+	save_item(NAME(m_dx));
+	save_item(NAME(m_dy));
+	save_item(NAME(m_numpix));
+	save_item(NAME(m_haddr));
+	save_item(NAME(m_x));
+	save_item(NAME(m_y));
+	save_item(NAME(m_ir));
+	save_item(NAME(m_clip.min_x));
+	save_item(NAME(m_clip.max_x));
+	save_item(NAME(m_clip.min_y));
+	save_item(NAME(m_clip.max_y));
+	save_pointer(NAME(m_vram), 1280 * 1024);
+	save_pointer(NAME(m_dram), 1280 * 1024);
+	save_item(NAME(m_vram_mask));
+	save_item(NAME(m_dram_mask));
+
+	// recompose the whole display from the restored memory
+	machine().save().register_postload(save_prepost_delegate(
+			[this] ()
+			{
+				std::fill(std::begin(m_row_dirty), std::end(m_row_dirty), 3);
+				std::fill(std::begin(m_cursor_generation), std::end(m_cursor_generation), ~u32(0));
+				std::fill(std::begin(m_xmap_generation), std::end(m_xmap_generation), ~u32(0));
+			}, "re2_postload"));
 
 	set_rdy(true);
 	set_drq(false);
