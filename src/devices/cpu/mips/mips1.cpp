@@ -1556,7 +1556,25 @@ void mips1_device_base::set_cop0_reg(unsigned const reg, u32 const data)
 	}
 }
 
+/*
+ * The R3010 signals its exceptions on a cpu interrupt input, but precisely:
+ * an instruction that raises one is not completed and the cpu takes the
+ * interrupt at that instruction, so the exception pc is the instruction
+ * itself (or the branch before it, with the branch delay bit). IRIX's
+ * floating point emulation and the field diagnostics resume after it.
+ */
 void mips1_device_base::handle_cop1(u32 const op)
+{
+	u32 const fpu_irq = CAUSE_IPEX0 << m_fpu_irq;
+	bool const pending = CAUSE & fpu_irq;
+
+	cop1_execute(op);
+
+	if (!pending && (CAUSE & fpu_irq) && (CAUSE & SR & SR_IM) && (SR & SR_IEc) && m_branch_state != EXCEPTION)
+		generate_exception(EXCEPTION_INTERRUPT);
+}
+
+void mips1_device_base::cop1_execute(u32 const op)
 {
 	if (!(SR & SR_COP1))
 	{
@@ -1663,6 +1681,16 @@ void mips1_device_base::handle_cop1(u32 const op)
 			}
 			break;
 		case 0x10: // S
+			// denormalized operands of anything but a move are left to
+			// software
+			if ((op & 0x3f) != 0x06 && (denormal_s(FSREG) || (((op & 0x3f) < 0x04 || (op & 0x3f) >= 0x30) && denormal_s(FTREG))))
+			{
+				cop1_unimplemented();
+				break;
+			}
+			// a compare replaces the cause field too
+			if ((op & 0x3f) >= 0x30)
+				cop1_clear_cause();
 			switch (op & 0x3f)
 			{
 			case 0x00: // ADD.S
@@ -1707,15 +1735,15 @@ void mips1_device_base::handle_cop1(u32 const op)
 				set_cop1_reg(FDREG >> 1, f32_to_f64(float32_t{ u32(m_f[FSREG >> 1]) }).v);
 				break;
 			case 0x24: // CVT.W.S
-				if (BIT(m_f[FSREG >> 1], 23, 8) == 0xff)
 				{
-					// +/- infinity or NaN
-					m_fcr31 &= ~FCR31_CM;
-					m_fcr31 |= FCR31_CE;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					// infinity, NaN or out of range: invalid operation if
+					// that is enabled, unimplemented operation otherwise
+					u32 const result = f32_to_i32(float32_t{ u32(m_f[FSREG >> 1]) }, softfloat_roundingMode, true);
+					if (softfloat_exceptionFlags & softfloat_flag_invalid)
+						cop1_invalid_conversion();
+					else
+						set_cop1_reg(FDREG >> 1, result);
 				}
-				else
-					set_cop1_reg(FDREG >> 1, f32_to_i32(float32_t{ u32(m_f[FSREG >> 1]) }, softfloat_roundingMode, true));
 				break;
 
 			case 0x30: // C.F.S (false)
@@ -1766,49 +1794,46 @@ void mips1_device_base::handle_cop1(u32 const op)
 				break;
 
 			case 0x38: // C.SF.S (signalling false)
-				f32_eq(float32_t{ u32(m_f[FSREG >> 1]) }, float32_t{ u32(m_f[FTREG >> 1]) });
+				f32_eq_signaling(float32_t{ u32(m_f[FSREG >> 1]) }, float32_t{ u32(m_f[FTREG >> 1]) });
 
 				m_fcr31 &= ~FCR31_C;
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x39: // C.NGLE.S (not greater, less than or equal)
-				f32_eq(float32_t{ u32(m_f[FSREG >> 1]) }, float32_t{ u32(m_f[FTREG >> 1]) });
+				f32_eq_signaling(float32_t{ u32(m_f[FSREG >> 1]) }, float32_t{ u32(m_f[FTREG >> 1]) });
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_C | FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					m_fcr31 |= FCR31_C;
+					cop1_invalid();
 				}
 				else
 					m_fcr31 &= ~FCR31_C;
 				break;
 			case 0x3a: // C.SEQ.S (signalling equal)
-				if (f32_eq(float32_t{ u32(m_f[FSREG >> 1]) }, float32_t{ u32(m_f[FTREG >> 1]) }))
+				if (f32_eq_signaling(float32_t{ u32(m_f[FSREG >> 1]) }, float32_t{ u32(m_f[FTREG >> 1]) }))
 					m_fcr31 |= FCR31_C;
 				else
 					m_fcr31 &= ~FCR31_C;
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x3b: // C.NGL.S (not greater or less than)
-				if (f32_eq(float32_t{ u32(m_f[FSREG >> 1]) }, float32_t{ u32(m_f[FTREG >> 1]) }) || (softfloat_exceptionFlags & softfloat_flag_invalid))
+				if (f32_eq_signaling(float32_t{ u32(m_f[FSREG >> 1]) }, float32_t{ u32(m_f[FTREG >> 1]) }) || (softfloat_exceptionFlags & softfloat_flag_invalid))
 					m_fcr31 |= FCR31_C;
 				else
 					m_fcr31 &= ~FCR31_C;
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x3c: // C.LT.S (less than)
@@ -1819,8 +1844,7 @@ void mips1_device_base::handle_cop1(u32 const op)
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x3d: // C.NGE.S (not greater or equal)
@@ -1831,8 +1855,7 @@ void mips1_device_base::handle_cop1(u32 const op)
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x3e: // C.LE.S (less than or equal)
@@ -1843,8 +1866,7 @@ void mips1_device_base::handle_cop1(u32 const op)
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x3f: // C.NGT.S (not greater than)
@@ -1855,8 +1877,7 @@ void mips1_device_base::handle_cop1(u32 const op)
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 
@@ -1867,6 +1888,14 @@ void mips1_device_base::handle_cop1(u32 const op)
 			}
 			break;
 		case 0x11: // D
+			if ((op & 0x3f) != 0x06 && (denormal_d(FSREG) || (((op & 0x3f) < 0x04 || (op & 0x3f) >= 0x30) && denormal_d(FTREG))))
+			{
+				cop1_unimplemented();
+				break;
+			}
+			// a compare replaces the cause field too
+			if ((op & 0x3f) >= 0x30)
+				cop1_clear_cause();
 			switch (op & 0x3f)
 			{
 			case 0x00: // ADD.D
@@ -1899,15 +1928,15 @@ void mips1_device_base::handle_cop1(u32 const op)
 				set_cop1_reg(FDREG >> 1, f64_to_f32(float64_t{ m_f[FSREG >> 1] }).v);
 				break;
 			case 0x24: // CVT.W.D
-				if (BIT(m_f[FSREG >> 1], 52, 11) == 0x7ff)
 				{
-					// +/- infinity or NaN
-					m_fcr31 &= ~FCR31_CM;
-					m_fcr31 |= FCR31_CE;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					// infinity, NaN or out of range: invalid operation if
+					// that is enabled, unimplemented operation otherwise
+					u32 const result = f64_to_i32(float64_t{ m_f[FSREG >> 1] }, softfloat_roundingMode, true);
+					if (softfloat_exceptionFlags & softfloat_flag_invalid)
+						cop1_invalid_conversion();
+					else
+						set_cop1_reg(FDREG >> 1, result);
 				}
-				else
-					set_cop1_reg(FDREG >> 1, f64_to_i32(float64_t{ m_f[FSREG >> 1] }, softfloat_roundingMode, true));
 				break;
 
 			case 0x30: // C.F.D (false)
@@ -1958,49 +1987,46 @@ void mips1_device_base::handle_cop1(u32 const op)
 				break;
 
 			case 0x38: // C.SF.D (signalling false)
-				f64_eq(float64_t{ m_f[FSREG >> 1] }, float64_t{ m_f[FTREG >> 1] });
+				f64_eq_signaling(float64_t{ m_f[FSREG >> 1] }, float64_t{ m_f[FTREG >> 1] });
 
 				m_fcr31 &= ~FCR31_C;
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x39: // C.NGLE.D (not greater, less than or equal)
-				f64_eq(float64_t{ m_f[FSREG >> 1] }, float64_t{ m_f[FTREG >> 1] });
+				f64_eq_signaling(float64_t{ m_f[FSREG >> 1] }, float64_t{ m_f[FTREG >> 1] });
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_C | FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					m_fcr31 |= FCR31_C;
+					cop1_invalid();
 				}
 				else
 					m_fcr31 &= ~FCR31_C;
 				break;
 			case 0x3a: // C.SEQ.D (signalling equal)
-				if (f64_eq(float64_t{ m_f[FSREG >> 1] }, float64_t{ m_f[FTREG >> 1] }))
+				if (f64_eq_signaling(float64_t{ m_f[FSREG >> 1] }, float64_t{ m_f[FTREG >> 1] }))
 					m_fcr31 |= FCR31_C;
 				else
 					m_fcr31 &= ~FCR31_C;
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x3b: // C.NGL.D (not greater or less than)
-				if (f64_eq(float64_t{ m_f[FSREG >> 1] }, float64_t{ m_f[FTREG >> 1] }) || (softfloat_exceptionFlags & softfloat_flag_invalid))
+				if (f64_eq_signaling(float64_t{ m_f[FSREG >> 1] }, float64_t{ m_f[FTREG >> 1] }) || (softfloat_exceptionFlags & softfloat_flag_invalid))
 					m_fcr31 |= FCR31_C;
 				else
 					m_fcr31 &= ~FCR31_C;
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x3c: // C.LT.D (less than)
@@ -2011,8 +2037,7 @@ void mips1_device_base::handle_cop1(u32 const op)
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x3d: // C.NGE.D (not greater or equal)
@@ -2023,8 +2048,7 @@ void mips1_device_base::handle_cop1(u32 const op)
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x3e: // C.LE.D (less than or equal)
@@ -2035,8 +2059,7 @@ void mips1_device_base::handle_cop1(u32 const op)
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 			case 0x3f: // C.NGT.D (not greater than)
@@ -2047,8 +2070,7 @@ void mips1_device_base::handle_cop1(u32 const op)
 
 				if (softfloat_exceptionFlags & softfloat_flag_invalid)
 				{
-					m_fcr31 |= FCR31_CV;
-					execute_set_input(m_fpu_irq, ASSERT_LINE);
+					cop1_invalid();
 				}
 				break;
 
@@ -2104,15 +2126,69 @@ void mips1_device_base::handle_cop1(u32 const op)
 	}
 }
 
+// The R3010 traps an operation it does not complete in hardware as
+// unimplemented, for software to emulate: the cause is replaced by the
+// unimplemented operation bit alone and no result is written.
+void mips1_device_base::cop1_unimplemented()
+{
+	m_fcr31 &= ~(FCR31_CM | FCR31_CE);
+	m_fcr31 |= FCR31_CE;
+	execute_set_input(m_fpu_irq, ASSERT_LINE);
+}
+
+// A conversion to integer the R3010 cannot represent traps as an invalid
+// operation when that exception is enabled (cause only, no flag); otherwise
+// it is unimplemented, leaving the default result to software.
+void mips1_device_base::cop1_invalid_conversion()
+{
+	if (m_fcr31 & FCR31_EV)
+	{
+		m_fcr31 &= ~(FCR31_CM | FCR31_CE);
+		cop1_invalid();
+	}
+	else
+		cop1_unimplemented();
+}
+
+// an invalid operation: with the exception enabled the cause traps (no
+// flag), otherwise only the flag records it
+void mips1_device_base::cop1_invalid()
+{
+	m_fcr31 |= FCR31_CV;
+	if (m_fcr31 & FCR31_EV)
+		execute_set_input(m_fpu_irq, ASSERT_LINE);
+	else
+		m_fcr31 |= FCR31_FV;
+}
+
+// clear the cause field for a new operation (the flags accumulate),
+// releasing the interrupt the previous cause raised
+void mips1_device_base::cop1_clear_cause()
+{
+	u32 const old = m_fcr31;
+	m_fcr31 &= ~(FCR31_CM | FCR31_CE);
+	if ((old & FCR31_CE) || (((old & FCR31_CM) >> 5) & (old & FCR31_EM)))
+		execute_set_input(m_fpu_irq, CLEAR_LINE);
+}
+
 template <typename T> void mips1_device_base::set_cop1_reg(unsigned const reg, T const data)
 {
+	// the cause field reflects this operation alone
+	cop1_clear_cause();
+
+	// the R3010 produces no denormalized results: an underflow is left to
+	// software
+	if (softfloat_exceptionFlags & softfloat_flag_underflow)
+	{
+		cop1_unimplemented();
+		return;
+	}
+
 	// translate softfloat exception flags to cause register
 	if (softfloat_exceptionFlags)
 	{
 		if (softfloat_exceptionFlags & softfloat_flag_inexact)
 			m_fcr31 |= FCR31_CI;
-		if (softfloat_exceptionFlags & softfloat_flag_underflow)
-			m_fcr31 |= FCR31_CU;
 		if (softfloat_exceptionFlags & softfloat_flag_overflow)
 			m_fcr31 |= FCR31_CO;
 		if (softfloat_exceptionFlags & softfloat_flag_infinite)
@@ -2120,8 +2196,9 @@ template <typename T> void mips1_device_base::set_cop1_reg(unsigned const reg, T
 		if (softfloat_exceptionFlags & softfloat_flag_invalid)
 			m_fcr31 |= FCR31_CV;
 
-		// set flags
-		m_fcr31 |= ((m_fcr31 & FCR31_CM) >> 10);
+		// set the flags of the exceptions not enabled (an enabled one traps
+		// instead)
+		m_fcr31 |= ((m_fcr31 & FCR31_CM & ~((m_fcr31 & FCR31_EM) << 5)) >> 10);
 
 		// update exception state
 		bool const exception = (m_fcr31 & FCR31_CE) || ((m_fcr31 & FCR31_CM) >> 5) & (m_fcr31 & FCR31_EM);

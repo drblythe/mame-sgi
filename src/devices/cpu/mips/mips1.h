@@ -205,7 +205,14 @@ protected:
 	virtual void set_cop0_reg(unsigned const reg, u32 const data) override;
 
 	virtual void handle_cop1(u32 const op) override;
+	void cop1_execute(u32 const op);
 	template <typename T> void set_cop1_reg(unsigned const reg, T const data);
+	void cop1_unimplemented();
+	void cop1_invalid();
+	void cop1_clear_cause();
+	void cop1_invalid_conversion();
+	bool denormal_s(unsigned reg) const { u32 const v = u32(m_f[reg >> 1]); return !BIT(v, 23, 8) && BIT(v, 0, 23); }
+	bool denormal_d(unsigned reg) const { u64 const v = m_f[reg >> 1]; return !BIT(v, 52, 11) && BIT(v, 0, 52); }
 
 private:
 	u64 m_reset_time;
