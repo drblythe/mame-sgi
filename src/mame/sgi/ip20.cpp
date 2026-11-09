@@ -117,6 +117,7 @@ protected:
 	void dsp_probe_check();
 	void dsp_irqa_update();
 	u32 dsp_counter_r();
+	u64 dsp_idle_cycles();
 	void dsp_p_map(address_map &map) ATTR_COLD;
 	void dsp_x_map(address_map &map) ATTR_COLD;
 	void dsp_y_map(address_map &map) ATTR_COLD;
@@ -201,6 +202,7 @@ void ip20_state::machine_start()
 	m_dsp_bank_lo->set_base(&m_dsp_ram[0]);
 	m_dsp_bank_hi->set_base(&m_dsp_ram[0x4000]);
 	m_dsp_bank_y->set_base(&m_dsp_ram[0]);
+	m_dsp->set_idle_loop(0xe164, 0xe16a, [this]() { return dsp_idle_cycles(); });
 
 	// one DAC write per sample
 	for (auto &dac : m_dac)
@@ -357,34 +359,27 @@ void ip20_state::dsp_y_map(address_map &map)
 // SGI's audio microcode (hdsp.lod) idles in a loop that reads the HPC1
 // counter until it reaches a deadline it keeps at Y:$C137:
 //   e164: clr b / move y:>$ffe5,b1 / sub a,b / move b1,b / tst b / jlt e164
-// Polling it costs nearly all of the DSP's instructions while no audio is
-// moving. When the counter is read from that loop, skip the rest of the
-// wait within the current timeslice, so interrupts are still taken on time.
+// Polling it costs most of the DSP's instructions while no audio is moving.
+// While the DSP is in that loop and the deadline is ahead, the time until
+// it passes without executing the loop (up to each interrupt).
 u32 ip20_state::dsp_counter_r()
 {
-	u32 const count = m_hpc->dsp_r(hpc1_device::DSPIF_COUNTER_OFFSET);
+	return m_hpc->dsp_r(hpc1_device::DSPIF_COUNTER_OFFSET);
+}
 
-	if (!machine().side_effects_disabled() && m_dsp->pcbase() == 0xe165)
-	{
-		static constexpr u32 loop[] = { 0x20001b, 0x5df000, 0x00ffe5, 0x20001c, 0x21af00, 0x20000b, 0x0af0a9, 0x00e164 };
-		bool match = true;
-		for (unsigned i = 0; match && i < std::size(loop); i++)
-			match = m_dsp_ram[((0xe164 + i) & 0x7fff) ^ 0x4000] == loop[i];
+u64 ip20_state::dsp_idle_cycles()
+{
+	static constexpr u32 loop[] = { 0x20001b, 0x5df000, 0x00ffe5, 0x20001c, 0x21af00, 0x20000b, 0x0af0a9, 0x00e164 };
+	for (unsigned i = 0; i < std::size(loop); i++)
+		if (m_dsp_ram[((0xe164 + i) & 0x7fff) ^ 0x4000] != loop[i])
+			return 0;
 
-		s32 const ticks = util::sext(m_dsp_ram[0xc137 & 0x7fff] - count, 24);
-		if (match && ticks > 0)
-		{
-			// GIO clock ticks to DSP instruction cycles
-			u64 const cycles = u64(ticks) * (m_dsp->clock() / 2) / 33'333'333;
-			// up to the timeslice's end or the DSP's next serial word, so
-			// its interrupts are taken on time
-			int const remaining = m_dsp->cycles_remaining();
-			if (remaining > 0)
-				m_dsp->eat_cycles(int(std::min<u64>({ cycles, u64(remaining), m_dsp->cycles_to_event() })));
-		}
-	}
+	s32 const ticks = util::sext(m_dsp_ram[0xc137 & 0x7fff] - dsp_counter_r(), 24);
+	if (ticks <= 0)
+		return 0;
 
-	return count;
+	// GIO clock ticks to DSP instruction cycles
+	return u64(ticks) * (m_dsp->clock() / 2) / 33'333'333;
 }
 
 // Port B is the bus to the audio board's Actel: bits 0-7 data, bits 8-11
