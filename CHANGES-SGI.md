@@ -50,6 +50,11 @@ save state fixes for all of them.
   machine (booting, heavy drawing), IRIX's clock fell behind and stayed
   there. The clock chip now keeps the host's time, and IRIX corrects its
   own clock towards it.
+- **Lost keystrokes on the R3000 Indigo and the Personal IRIS 4D/30 and
+  4D/35** (shared serial code): IRIX toggles a control line on the
+  keyboard's serial channel about once a second, and each toggle threw
+  away a key code arriving at that moment: about one keystroke in ten
+  when typing fast, the odd one in normal typing.
 - **Serial console silent after loading a state** (shared serial code, all
   machines): a state loaded while the console was sending could stop all
   further serial output.
