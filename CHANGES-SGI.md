@@ -26,11 +26,12 @@ save state fixes for all of them.
   attenuation capped at 1). With Turbo, drawing runs in parallel on the
   DSPs, at SGI's rated vector speed. Audio, SCSI disks, CD-ROM, Ethernet,
   four serial ports and save states work. It starts PROM 4.0.1 Rev C: Rev
-  D has no GR1 console. See [README-SGI.md](README-SGI.md).
+  D has no GR1 console. Not marked as having imperfect graphics, so MAME
+  shows no warning screen. See [README-SGI.md](README-SGI.md).
 - **Personal IRIS 4D/20 and 4D/25** (`pi4d20`, `pi4d25`, IP6 board,
   R2000A 12.5 / 20 MHz) run IRIX 5.3 with the same GR1 graphics, audio,
   SCSI disk, Ethernet and save states. The keyboard is the high-level one
-  by default.
+  by default. No warning screen either.
 - **A new Personal IRIS starts with an Ethernet address** (4D/30 and 4D/35
   08:00:69:12:34:59, 4D/20 and 4D/25 08:00:69:12:34:5a). Their PROMs
   leave it blank, and the 4D/20's stops at its menu without one.
@@ -50,10 +51,11 @@ save state fixes for all of them.
 - **Serial characters lost on the second port** of the Indy, Indigo2 and
   Indigo, as on the console port before: IRIX's bursts overran the chip's
   buffer.
-- **R3000 floating point exceptions** (shared MAME code): the R3010 takes
-  its exceptions at the instruction, with the cause and sticky flags and
-  the unimplemented-operation cases of the real chip; IRIX's field
-  diagnostics found the old behaviour.
+- **R3000 floating point** (shared MAME code): the R3010 takes its
+  exceptions at the instruction, with the cause and sticky flags and the
+  unimplemented-operation cases of the real chip, and a single precision
+  result clears the other register of its pair. SGI's field diagnostics
+  FPU test now passes.
 - **Am7990 Ethernet lost transmitted frames** (shared MAME code): a
   transmit demand while a frame was being sent dropped and overwrote
   descriptors; TCP on the 4D/20 stalled on retransmits.
