@@ -139,6 +139,27 @@ public:
 	static uint32_t float_to_fp(float fval);
 	static uint32_t double_to_fp(double dval);
 
+	// run for up to the given number of cycles outside the scheduler, for a
+	// board that runs its DSPs itself; returns the cycles used. During the
+	// run, run_progress() gives the cycles used so far, stop_run() ends it
+	// after the current instruction (from a handler the DSP waits in) and
+	// consume() charges extra cycles (a wait in a handler).
+	int run_cycles(int cycles)
+	{
+		int const icount = m_icount;
+		m_run_budget = cycles;
+		m_run_stopped = -1;
+		m_icount = cycles;
+		execute_run();
+		int const used = m_run_stopped >= 0 ? m_run_stopped : cycles - m_icount;
+		m_icount = icount;
+		m_run_budget = 0;
+		return used;
+	}
+	int run_progress() const { return m_run_budget - m_icount; }
+	void stop_run() { if (m_run_stopped < 0) m_run_stopped = m_run_budget - m_icount; m_icount = 0; }
+	void consume(int cycles) { m_icount -= cycles; }
+
 protected:
 	enum
 	{
@@ -770,6 +791,8 @@ protected:
 	bool                m_irq_pending;
 	bool                m_is_idling;
 	int                 m_icount;
+	int                 m_run_budget = 0;
+	int                 m_run_stopped = -1;
 	int                 m_clock_per_inst; // clock per instruction cycle
 
 	uint32_t            m_iotemp;
