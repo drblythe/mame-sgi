@@ -699,6 +699,8 @@ void ip20_state::ip20(machine_config &config)
 
 	DP8572A(config, m_rtc, 32.768_kHz_XTAL).set_use_utc(true);
 	m_rtc->set_year_base(1970); // IRIX stores years since 1970
+	// IRIX slews its own clock towards the chip's, which then keeps host time
+	m_rtc->set_host_resync(attotime::from_seconds(15));
 
 #ifdef MAME_SGI_IP20_USE_NWD33C9X
 	// disks are -hard1 (SCSI ID 1, the boot disk) to -hard7 (ID 7); CD-ROMs

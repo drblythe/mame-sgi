@@ -506,6 +506,8 @@ void ip6_state::common(machine_config &config)
 
 	DP8572A(config, m_rtc, 32.768_kHz_XTAL).set_use_utc(true);
 	m_rtc->set_year_base(1970); // IRIX stores years since 1970
+	// IRIX slews its own clock towards the chip's, which then keeps host time
+	m_rtc->set_host_resync(attotime::from_seconds(15));
 
 	PIT8254(config, m_pit);
 	m_pit->set_clk<2>(3.6864_MHz_XTAL);

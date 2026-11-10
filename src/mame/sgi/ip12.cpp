@@ -659,6 +659,8 @@ void ip12_state::ip12(machine_config &config)
 
 	DP8572A(config, m_rtc, 32.768_kHz_XTAL).set_use_utc(true);
 	m_rtc->set_year_base(1970); // IRIX stores years since 1970
+	// IRIX slews its own clock towards the chip's, which then keeps host time
+	m_rtc->set_host_resync(attotime::from_seconds(15));
 
 	auto &scsi(NSCSI_BUS(config, "scsi"));
 

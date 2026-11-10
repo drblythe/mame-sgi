@@ -20,6 +20,7 @@
 #include "machine/timehelp.h"
 
 #include <algorithm>
+#include <ctime>
 #include <iterator>
 
 #define LOG_TICKS   (1U << 1)
@@ -159,6 +160,21 @@ void dp8573a_device::device_start()
 	m_tscr = 0;
 
 	m_timer->adjust(attotime::from_msec(1), 0, attotime::from_msec(1));
+
+	if (!m_resync_period.is_never())
+	{
+		m_resync_timer = timer_alloc(FUNC(dp8573a_device::host_resync), this);
+		m_resync_timer->adjust(m_resync_period, 0, m_resync_period);
+	}
+}
+
+TIMER_CALLBACK_MEMBER(dp8573a_device::host_resync)
+{
+	// only a running clock: software that stopped it keeps it stopped
+	if ((m_pfr & PFR_OSF) || !(m_ram[REG_RTMR] & RTMR_CSS))
+		return;
+
+	set_current_time(system_time(::time(nullptr)));
 }
 
 void dp8573a_device::rtc_clock_updated(int year, int month, int day, int day_of_week, int hour, int minute, int second)

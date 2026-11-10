@@ -24,6 +24,11 @@ public:
 	// are used): software decides what the chip's year means
 	void set_year_base(int base) { m_year_base = base % 100; }
 
+	// rewrite the clock from the host's every period while it runs, so an
+	// operating system that compares its own clock with the chip's can
+	// correct for emulation running slower than real time
+	void set_host_resync(attotime period) { m_resync_period = period; }
+
 protected:
 	dp8573a_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock);
 
@@ -45,6 +50,7 @@ protected:
 	void clear_interrupt(uint8_t mask);
 
 	TIMER_CALLBACK_MEMBER(msec_tick);
+	TIMER_CALLBACK_MEMBER(host_resync);
 
 	virtual unsigned const ram_size() { return 32; }
 
@@ -55,6 +61,8 @@ protected:
 	int m_year_base = 0;
 
 	emu_timer *m_timer;
+	attotime m_resync_period = attotime::never;
+	emu_timer *m_resync_timer = nullptr;
 
 	devcb_write_line m_intr_cb;
 	devcb_write_line m_mfo_cb;
