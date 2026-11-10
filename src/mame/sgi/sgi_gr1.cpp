@@ -219,15 +219,15 @@ void sgi_gr1_device::device_add_mconfig(machine_config &config)
 				// in its input, and RE2 accesses for the DSPs' RE2 writes to
 				// be done
 				offs_t const reg = offset & 0xff;
-				bool wait;
-				if (reg < 5)
-					wait = (!(offset & 0x100) && (reg == 1 || reg == 4) && m_gt->busy())
-							|| ((offset & 0x100) && (reg == 2 || reg == 3) && m_gt->input_full());
-				else
-					wait = m_gt->re_busy();
-				if (wait)
-					m_gt->interleave();
-				return wait;
+				auto const cond = [this, offset, reg]() -> bool
+				{
+					if (reg < 5)
+						return (!(offset & 0x100) && (reg == 1 || reg == 4) && m_gt->busy())
+								|| ((offset & 0x100) && (reg == 2 || reg == 3) && m_gt->input_full());
+					return m_gt->re_busy();
+				};
+				// the board runs its DSPs on until the wait ends
+				return cond() && m_gt->drive_while(cond);
 			});
 	m_ge->re_w().set(FUNC(sgi_gr1_device::re_w));
 	m_ge->re_flush().set(m_re, FUNC(sgi_re2_device::flush_r));
@@ -243,6 +243,8 @@ void sgi_gr1_device::device_add_mconfig(machine_config &config)
 	m_gt->re_r().set(m_re, FUNC(sgi_re2_device::reg_r));
 	m_gt->re_w().set(m_re, FUNC(sgi_re2_device::reg_w));
 	m_gt->re_flush().set(m_re, FUNC(sgi_re2_device::flush_r));
+	m_gt->m_ge_count = [this]() { return m_ge->completed(); };
+	m_gt->m_ge_burn = [this](attotime t) { m_ge->adjust_icount(-int(std::min<u64>(m_ge->attotime_to_cycles(t), 1 << 24))); };
 
 	SGI_XMAP2(config, m_xmap[0], pixel_clock / 5);
 	SGI_XMAP2(config, m_xmap[1], pixel_clock / 5);
