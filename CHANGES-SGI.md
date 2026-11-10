@@ -45,6 +45,11 @@ save state fixes for all of them.
 
 ### Fixed
 
+- **Clock falling behind on the IRIS Indigos and the Personal IRIS**, as
+  fixed for the Indy earlier: when the emulation ran slower than the real
+  machine (booting, heavy drawing), IRIX's clock fell behind and stayed
+  there. The clock chip now keeps the host's time, and IRIX corrects its
+  own clock towards it.
 - **Serial console silent after loading a state** (shared serial code, all
   machines): a state loaded while the console was sending could stop all
   further serial output.
