@@ -2065,14 +2065,21 @@ void z80scc_channel::do_sccreg_wr5(uint8_t data)
 	if (data != m_wr5)
 	{
 		LOG("%s(%02x): Setting up the transmitter\n", FUNCNAME, data);
+		// only the transmitter's own bits set it up again: the receive
+		// register is reset with the serial setup, so a change of RTS or
+		// DTR alone would lose a character being received
+		bool const transmitter = (data ^ m_wr5) & (WR5_TX_WORD_LENGTH_MASK | WR5_TX_ENABLE | WR5_SEND_BREAK);
 		m_wr5 = data;
 		LOG("- Transmitter Enable %d\n", (data & WR5_TX_ENABLE) ? 1 : 0);
 		LOG("- Transmitter Bits/Character %d\n", get_tx_word_length());
 		LOG("- Send Break %d\n", (data & WR5_SEND_BREAK) ? 1 : 0);
 		LOG("- Request to Send %d\n", (data & WR5_RTS) ? 1 : 0);
 		LOG("- Data Terminal Ready %d\n", (data & WR5_DTR) ? 1 : 0);
-		update_serial();
-		safe_transmit_register_reset();
+		if (transmitter)
+		{
+			update_serial();
+			safe_transmit_register_reset();
+		}
 		update_rts(); // Will also update DTR accordingly
 
 		check_dma_request();
