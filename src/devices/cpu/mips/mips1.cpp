@@ -2208,10 +2208,9 @@ template <typename T> void mips1_device_base::set_cop1_reg(unsigned const reg, T
 			return;
 	}
 
-	if (sizeof(T) == 4)
-		m_f[reg] = (m_f[reg] & ~0xffffffffULL) | data;
-	else
-		m_f[reg] = data;
+	// as on the R3010, a single precision result clears the odd register of
+	// the pair as well; moves and loads write one register only
+	m_f[reg] = data;
 }
 
 mips1core_device_base::translate_result mips1_device_base::translate(int intention, offs_t &address, bool debug)
