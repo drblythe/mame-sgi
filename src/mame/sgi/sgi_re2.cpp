@@ -266,6 +266,7 @@ void sgi_re2_device::step(s32 param)
 		if (m_ir_pending)
 		{
 			m_ir_pending = false;
+			latch();
 			m_state = EXECUTE;
 			m_step->adjust(attotime::zero);
 		}
@@ -282,7 +283,11 @@ void sgi_re2_device::step(s32 param)
 	}
 }
 
-void sgi_re2_device::execute()
+/*
+ * An instruction takes the buffered registers when it starts, so writes
+ * after its instruction register write are for the next instruction.
+ */
+void sgi_re2_device::latch()
 {
 	// load buffered registers
 	m_enabrgb = bool(m_reg[REG_ENABRGB]);
@@ -318,7 +323,10 @@ void sgi_re2_device::execute()
 	m_x = ((m_reg[REG_X] >> 3) * 5 + (m_reg[REG_X] & 0x7)) << 14;
 	m_y = m_reg[REG_Y] << 14;
 	m_ir = m_reg[REG_IR];
+}
 
+void sgi_re2_device::execute()
+{
 	switch (m_ir)
 	{
 	case IR_SHADED:

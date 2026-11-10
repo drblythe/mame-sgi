@@ -127,6 +127,7 @@ public:
 protected:
 	// state machine
 	void step(s32 param = 0);
+	void latch();
 	void execute();
 
 	// drawing functions
