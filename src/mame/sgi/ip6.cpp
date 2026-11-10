@@ -886,5 +886,5 @@ ROM_END
 } // anonymous namespace
 
 //   YEAR  NAME    PARENT  COMPAT  MACHINE  INPUT  CLASS      INIT        COMPANY             FULLNAME               FLAGS
-COMP(1988, pi4d20, 0,      0,      pi4d20,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/20", MACHINE_SUPPORTS_SAVE | MACHINE_IMPERFECT_GRAPHICS)
-COMP(1989, pi4d25, 0,      0,      pi4d25,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/25", MACHINE_SUPPORTS_SAVE | MACHINE_IMPERFECT_GRAPHICS)
+COMP(1988, pi4d20, 0,      0,      pi4d20,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/20", MACHINE_SUPPORTS_SAVE)
+COMP(1989, pi4d25, 0,      0,      pi4d25,  0,     ip6_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/25", MACHINE_SUPPORTS_SAVE)

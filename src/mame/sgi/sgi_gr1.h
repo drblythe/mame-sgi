@@ -23,8 +23,6 @@ class sgi_gr1_device : public device_t
 public:
 	sgi_gr1_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock = 0);
 
-	static constexpr feature_type imperfect_features() { return feature::GRAPHICS; }
-
 	// configuration
 	auto out_vblank() { return m_screen.lookup()->screen_vblank(); }
 	auto out_int() { return m_ge.lookup()->out_int(); }
