@@ -30,6 +30,10 @@ public:
 	// write) must wait
 	auto re_wait() { return m_re_wait.bind(); }
 
+	// instructions completed, from which the turbo board keeps the GE5's
+	// own time
+	u32 completed() const { return m_completed; }
+
 	// the microcode is waiting on something that needs time to pass (the
 	// turbo board's DSPs): a host access stops running it ahead
 	void catch_up_yield() { if (m_catching_up) { m_catch_up_yield = true; m_icount = 0; } }
