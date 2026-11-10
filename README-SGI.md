@@ -287,9 +287,19 @@ and the console on the screen; `setenv console d` in the Command Monitor
 for a serial console. The 4D/35 has 16 MB and the 4D/20 and 4D/25 8 MB by
 default, with more in Machine Configuration. Audio works on all three: the
 4D/35 has the Indigo's DSP; the 4D/20 and 4D/25 play 8-bit sound at 8, 16
-or 32 kHz (recording returns silence). Installing IRIX 5.3 directly on these machines has not been
-tried yet: this project's disk images were made on the R3000 Indigo, with
-the GR1 software, and for the 4D/20 the IP6 kernel, added afterwards.
+or 32 kHz (recording returns silence).
+
+IRIX 5.3 installs on the 4D/35 from the CD image as on the R3000 Indigo:
+with a blank disk and the CD at SCSI ID 4, from the Command Monitor
+
+    boot -f dksc(0,4,8)sashIP12
+    boot -f dksc(0,4,7)stand/fx.IP12 --x
+
+to label the disk (`r`, `ro`, then `exit`), then "Install System Software"
+in the System Maintenance Menu and `from /CDROM/dist`, `go` in inst; inst
+picks the GR1 software by itself. The 4D/20 and 4D/25's PROM can't boot
+from a CD (attach the ISO as a disk instead); this project made their disk
+from the 4D/35's disk with the IP6 kernel added.
 
 ### Save states
 
