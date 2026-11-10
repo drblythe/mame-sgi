@@ -297,7 +297,8 @@ void sgi_ge5_device::execute_run()
 				switch (m_decode.source)
 				{
 				case 0: // reptr
-					if ((m_reptr == 0x20 && !m_re_drq) || m_re_wait(m_reptr))
+					// the board's wait comes first: it can start RE work
+					if (m_re_wait(m_reptr) || (m_reptr == 0x20 && !m_re_drq))
 					{
 						// re read stall
 						m_state = READ;
@@ -516,7 +517,14 @@ void sgi_ge5_device::execute_run()
 			switch (m_decode.destination)
 			{
 			case 0: // reptr
-				if (m_reptr == 0x20 && !m_re_rdy && !m_re_drq)
+				// the board's wait comes first: it can start RE work, after
+				// which the RE must be ready again
+				if (m_re_wait(m_reptr | 0x100))
+				{
+					m_state = WRITE;
+					m_icount = 0;
+				}
+				else if (m_reptr == 0x20 && !m_re_rdy && !m_re_drq)
 				{
 					// re write stall
 					m_state = WRITE;
@@ -525,11 +533,6 @@ void sgi_ge5_device::execute_run()
 				else if (m_reptr > 0x20 && !m_re_rdy)
 				{
 					// re unbuffered register write stall
-					m_state = WRITE;
-					m_icount = 0;
-				}
-				else if (m_re_wait(m_reptr | 0x100))
-				{
 					m_state = WRITE;
 					m_icount = 0;
 				}
