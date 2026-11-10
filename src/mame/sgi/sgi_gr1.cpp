@@ -84,7 +84,8 @@ sgi_gr1_device::sgi_gr1_device(machine_config const &mconfig, char const *tag, d
 }
 
 // the options as SGI sold them: the base board (G) with 8 bitplanes, the
-// bitplane (BP4), Z-buffer (ZB3) and turbo (TG) options
+// bitplane (BP4), Z-buffer (ZB3) and turbo (TG) options; the default is
+// G with BP4 and ZB3, which runs the most software
 static INPUT_PORTS_START(sgi_gr1)
 	PORT_START("options")
 	PORT_CONFNAME(0x08, 0x08, "Turbo (TG option)")
@@ -93,7 +94,7 @@ static INPUT_PORTS_START(sgi_gr1)
 	PORT_CONFNAME(0x10, 0x00, "Z Buffer (ZB3 option)")
 	PORT_CONFSETTING(0x00, DEF_STR(Yes))
 	PORT_CONFSETTING(0x10, DEF_STR(No))
-	PORT_CONFNAME(0x20, 0x20, "Bitplanes")
+	PORT_CONFNAME(0x20, 0x00, "Bitplanes")
 	PORT_CONFSETTING(0x20, "8 (base)")
 	PORT_CONFSETTING(0x00, "24 (BP4 option)")
 	// two color needs a second Bt431 in the board's empty I8G6 location (an
