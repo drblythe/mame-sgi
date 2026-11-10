@@ -60,7 +60,6 @@
  *   - status register bits (read as the DSPs' XF0 and XF1 levels)
  *   - what the turn register does in hardware
  *   - DSP and bus timing
- *   - save state
  */
 
 #include "emu.h"
@@ -120,10 +119,39 @@ void sgi_gt1_device::device_start()
 {
 	m_ram = std::make_unique<u32[]>(0x8000);
 
+	m_state = std::make_unique<u32[]>(STATE_WORDS);
+	m_state_len = 0;
+
 	save_pointer(NAME(m_ram), 0x8000);
 	save_item(NAME(m_enabled));
 	save_item(NAME(m_control));
 	save_item(NAME(m_addr));
+	save_item(NAME(m_run));
+	save_item(NAME(m_started));
+	save_item(NAME(m_dispatch));
+	save_item(NAME(m_cur));
+	save_item(NAME(m_new_send));
+	save_item(NAME(m_word_seq));
+	save_item(NAME(m_ge_sending));
+	save_item(NAME(m_stalled));
+	save_item(NAME(m_turn_wait));
+	save_item(NAME(m_out_base));
+	save_item(NAME(m_last_send));
+	save_item(NAME(m_open));
+	save_item(NAME(m_ge_clock));
+	save_item(NAME(m_ge_last));
+	save_item(NAME(m_v));
+	save_item(NAME(m_sched_off));
+	save_item(NAME(m_tick_armed));
+	save_item(NAME(m_re_rdy));
+	save_item(NAME(m_re_drq));
+	save_item(NAME(m_xf0));
+	save_item(NAME(m_xf1));
+	save_pointer(NAME(m_state), STATE_WORDS);
+	save_item(NAME(m_state_len));
+
+	machine().save().register_presave(save_prepost_delegate(FUNC(sgi_gt1_device::pack_state), this));
+	machine().save().register_postload(save_prepost_delegate(FUNC(sgi_gt1_device::unpack_state), this));
 
 	m_control = 0;
 	m_addr = 0;
@@ -1079,4 +1107,148 @@ void sgi_gt1_device::flush()
 	}
 
 	m_flushing = false;
+}
+
+/*
+ * The variable-sized state, as words: each DSP's queue (word, send, time,
+ * place in the GE5's output), the send in progress, the RE2 output
+ * places with their writes, and the shared memory values kept aside.
+ */
+void sgi_gt1_device::pack_state()
+{
+	u32 n = 0;
+	bool overflow = false;
+	auto const put = [&] (u32 v) { if (n < STATE_WORDS) m_state[n++] = v; else overflow = true; };
+	auto const put64 = [&] (u64 v) { put(u32(v)); put(u32(v >> 32)); };
+	auto const put_time = [&] (attotime const &t) { put64(u64(t.seconds())); put64(u64(t.attoseconds())); };
+
+	for (unsigned i = 0; i < DSPS; i++)
+	{
+		put(u32(m_queue[i].size()));
+		for (size_t k = 0; k < m_queue[i].size(); k++)
+		{
+			put(m_queue[i][k].first);
+			put64(u64(m_queue[i][k].second));
+			put_time(k < m_qtime[i].size() ? m_qtime[i][k] : attotime::zero);
+			put64(k < m_qseq[i].size() ? m_qseq[i][k] : 0);
+		}
+	}
+
+	put(u32(m_sending.size()));
+	for (size_t k = 0; k < m_sending.size(); k++)
+	{
+		put(m_sending[k].first);
+		put64(u64(m_sending[k].second));
+		put_time(m_sending_time[k]);
+		put64(m_sending_seq[k]);
+	}
+
+	put(u32(m_out.size()));
+	for (auto const &b : m_out)
+	{
+		put((b.done ? 1 : 0) | (b.released ? 2 : 0));
+		put(u32(b.writes.size()));
+		for (auto const &[reg, data] : b.writes)
+		{
+			put(reg);
+			put(data);
+		}
+	}
+
+	put(u32(m_ver.size()));
+	for (auto const &[offset, values] : m_ver)
+	{
+		put(offset);
+		put(u32(values.size()));
+		for (auto const &[send, value] : values)
+		{
+			put64(u64(send));
+			put(value);
+		}
+	}
+	put(u32(m_ver_by_send.size()));
+	for (auto const &[send, offsets] : m_ver_by_send)
+	{
+		put64(u64(send));
+		put(u32(offsets.size()));
+		for (offs_t const offset : offsets)
+			put(offset);
+	}
+
+	if (overflow)
+		logerror("save state: board state too large, not saved\n");
+	m_state_len = overflow ? 0 : n;
+}
+
+void sgi_gt1_device::unpack_state()
+{
+	u32 n = 0;
+	auto const get = [&] () { return n < m_state_len ? m_state[n++] : 0; };
+	auto const get64 = [&] () { u64 const lo = get(); return lo | (u64(get()) << 32); };
+	auto const get_time = [&] () { seconds_t const s = seconds_t(get64()); return attotime(s, attoseconds_t(get64())); };
+
+	for (unsigned i = 0; i < DSPS; i++)
+	{
+		m_queue[i].clear();
+		m_qtime[i].clear();
+		m_qseq[i].clear();
+		for (u32 k = get(); k > 0; k--)
+		{
+			u32 const word = get();
+			s64 const send = s64(get64());
+			m_queue[i].emplace_back(word, send);
+			m_qtime[i].push_back(get_time());
+			m_qseq[i].push_back(get64());
+		}
+	}
+
+	m_sending.clear();
+	m_sending_time.clear();
+	m_sending_seq.clear();
+	for (u32 k = get(); k > 0; k--)
+	{
+		u32 const word = get();
+		s64 const send = s64(get64());
+		m_sending.emplace_back(word, send);
+		m_sending_time.push_back(get_time());
+		m_sending_seq.push_back(get64());
+	}
+
+	m_out.clear();
+	for (u32 k = get(); k > 0; k--)
+	{
+		u32 const flags = get();
+		batch b{ bool(flags & 1), {}, bool(flags & 2) };
+		for (u32 w = get(); w > 0; w--)
+		{
+			u8 const reg = u8(get());
+			b.writes.emplace_back(reg, get());
+		}
+		m_out.push_back(std::move(b));
+	}
+
+	m_ver.clear();
+	for (u32 k = get(); k > 0; k--)
+	{
+		offs_t const offset = get();
+		auto &values = m_ver[offset];
+		for (u32 v = get(); v > 0; v--)
+		{
+			s64 const send = s64(get64());
+			values[send] = get();
+		}
+	}
+	m_ver_by_send.clear();
+	for (u32 k = get(); k > 0; k--)
+	{
+		auto &offsets = m_ver_by_send[s64(get64())];
+		for (u32 o = get(); o > 0; o--)
+			offsets.push_back(get());
+	}
+
+	m_running = -1;
+	m_driving = false;
+	m_flushing = false;
+	for (unsigned i = 0; i < DSPS; i++)
+		off_scheduler(i);
 }

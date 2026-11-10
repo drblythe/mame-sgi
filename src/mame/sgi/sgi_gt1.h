@@ -190,6 +190,14 @@ private:
 	bool m_re_drq;
 	bool m_xf0[DSPS];
 	bool m_xf1[DSPS];
+
+	// save states: the queues, the RE2 output and the shared memory values
+	// kept aside, packed into words
+	static constexpr u32 STATE_WORDS = 1U << 18;
+	std::unique_ptr<u32[]> m_state;
+	u32 m_state_len;
+	void pack_state();
+	void unpack_state();
 };
 
 DECLARE_DEVICE_TYPE(SGI_GT1, sgi_gt1_device)
