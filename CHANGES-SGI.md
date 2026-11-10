@@ -5,6 +5,68 @@ on, then a counter. Newest first. Items collect under "Not yet released"
 until the next tag. Each release on GitHub has the same notes and the
 built binaries.
 
+## Not yet released
+
+The Personal IRIS joins: the 4D/35 with GR1 graphics in every option,
+including Turbo, and the 4D/20 and 4D/25, all on IRIX 5.3. Front panel
+LEDs and software power-off on the other machines; serial console and
+save state fixes for all of them.
+
+### Added
+
+- **Personal IRIS 4D/35** (`pi4d35`, IP12 board, R3000A 36 MHz) with GR1
+  graphics, which replaces the Indigo LG1 that MAME's driver had in its
+  place. All of SGI's options work and can be chosen in Machine
+  Configuration: the base board (G, 8 bitplanes), BP4 (24 bitplanes), ZB3
+  (Z buffer) and TG (Turbo: four TMS320C30 DSPs between the geometry engine
+  and the raster engine). The default is G+BP4+ZB3. IRIX 5.3 boots to the
+  desktop and passes the IRIS GL and OpenGL tests on each configuration;
+  on the 24-bit board the pictures match the Indy's, except where the GR1
+  itself differs (no two-sided lighting or spotlights, local light
+  attenuation capped at 1). With Turbo, drawing runs in parallel on the
+  DSPs, at SGI's rated vector speed. Audio, SCSI disks, CD-ROM, Ethernet,
+  four serial ports and save states work. It starts PROM 4.0.1 Rev C: Rev
+  D has no GR1 console. See [README-SGI.md](README-SGI.md).
+- **Personal IRIS 4D/20 and 4D/25** (`pi4d20`, `pi4d25`, IP6 board,
+  R2000A 12.5 / 20 MHz) run IRIX 5.3 with the same GR1 graphics, audio,
+  SCSI disk, Ethernet and save states. The keyboard is the high-level one
+  by default.
+- **A new Personal IRIS starts with an Ethernet address** (4D/30 and 4D/35
+  08:00:69:12:34:59, 4D/20 and 4D/25 08:00:69:12:34:5a). Their PROMs
+  leave it blank, and the 4D/20's stops at its menu without one.
+- **Front panel LEDs** on the Indy, Indigo2, IRIS Indigo and Personal IRIS:
+  as MAME outputs, and in a "Screen with status LED" view (green normally,
+  amber in the PROM or after a crash).
+- **Software power-off** on the Indy and Indigo2: when IRIX switches the
+  machine off (the front panel power button, or a shutdown after
+  `/sbin/uadmin 256 9`), MAME exits. The Indigos and the Personal IRIS have
+  a mechanical switch and stop at "Okay to power off".
+
+### Fixed
+
+- **Serial console silent after loading a state** (shared serial code, all
+  machines): a state loaded while the console was sending could stop all
+  further serial output.
+- **Serial characters lost on the second port** of the Indy, Indigo2 and
+  Indigo, as on the console port before: IRIX's bursts overran the chip's
+  buffer.
+- **R3000 floating point exceptions** (shared MAME code): the R3010 takes
+  its exceptions at the instruction, with the cause and sticky flags and
+  the unimplemented-operation cases of the real chip; IRIX's field
+  diagnostics found the old behaviour.
+- **Am7990 Ethernet lost transmitted frames** (shared MAME code): a
+  transmit demand while a frame was being sent dropped and overwrote
+  descriptors; TCP on the 4D/20 stalled on retransmits.
+- **MC68681 timer** (shared MAME code): a counter preset of 0 counts 65536,
+  and timer edges are counted when nothing else follows them.
+
+### Changed
+
+- **Lower host CPU use on the idle IRIS Indigos**: the audio DSP's wait
+  loop and IRIX 5.3's retrace interrupt cost less (R3000 Indigo about
+  -15%).
+- **R3000 machines**: countdown delay loops are skipped at once.
+
 ## mame0289-sgi003 (2026-11-05)
 
 The R3000 IRIS Indigo (IP12) joins with IRIX 5.3; Indigo2 reboot, LG1

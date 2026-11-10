@@ -41,6 +41,9 @@ The tree builds two ways:
 | `indigo_r4000` | IRIS Indigo, R4000 100 MHz, LG1 graphics (see [Indigo](#indigo)) |
 | `indigo_r4400` | IRIS Indigo, R4400 150 MHz, LG1 graphics |
 | `indigo` | IRIS Indigo, R3000A 33 MHz, LG1 graphics, IRIX 5.3 (see [Indigo R3000](#indigo-r3000)) |
+| `pi4d35` | Personal IRIS 4D/35, R3000A 36 MHz, GR1 graphics with all options incl. Turbo, IRIX 5.3 (see [Personal IRIS](#personal-iris)) |
+| `pi4d20` | Personal IRIS 4D/20, R2000A 12.5 MHz, GR1 graphics, IRIX 5.3 |
+| `pi4d25` | Personal IRIS 4D/25, R2000A 20 MHz, GR1 graphics, IRIX 5.3 |
 
 The Indy with IRIX 6.5 is what is tested most.
 
@@ -244,6 +247,49 @@ address, which a real board has from the factory and which this PROM has
 no command to set. A new NVRAM starts with 08:00:69:12:34:58 (the PROM's
 other defaults: autoboot, console on the screen). For a serial console,
 `setenv console d` in the Command Monitor.
+
+### Personal IRIS
+
+The Personal IRIS 4D/35 (`pi4d35`) has the IP12 board of the R3000 Indigo,
+at 36 MHz, with GR1 graphics instead of LG1; the 4D/20 and 4D/25
+(`pi4d20`, `pi4d25`) have the older IP6 board (R2000A) with the same GR1.
+All three run IRIX 5.3, which needs the GR1 software and, on the 4D/20 and
+4D/25, the IP6 kernel. The ROM sets are `pi4d35.zip`
+(`ip12prom.070-8086-002.u61`, PROM 4.0.1 Rev C, the default;
+`ip12prom.002be.u61`, Rev D, and `ip12prom.070-8045-002.u61`, 4.0 Rev A)
+and `pi4d20.zip` (`070_8000_007_boot_0.h1c5` to `_3.h1e6`, also used by
+the 4D/25). PROM Rev D drives only LG1 and GR2 boards: with GR1 it can't
+open its console. The 4D/30 (`pi4d30`) has no PROM dump.
+
+GR1's options are in Machine Configuration, named as SGI sold them; change
+them before a cold boot:
+
+| Setting | Choices | Default |
+|---|---|---|
+| Bitplanes | 8 (base board, G) or 24 (BP4 option) | 24 |
+| Z Buffer (ZB3 option) | Yes / No | Yes |
+| Turbo (TG option) | Yes / No | No |
+| Cursor | single color (one Bt431) or two color (an owner modification) | single |
+
+The geometry engine (GE5) runs SGI's microcode, as IRIX loads it, with its
+floating point unit; Turbo adds four TMS320C30 DSPs that take commands in
+turn and draw in parallel, running their own microcode. The 24-bit board
+draws the same pictures as the Indy wherever the GR1 does what the Indy
+does (it has no two-sided lighting or spotlights). The emulated machine
+runs at its real speed at the desktop and in light use; heavy drawing,
+especially with Turbo, runs below real time on a typical host. The raster
+engine fills pixels in no emulated time, so filled polygons draw faster
+than on the real board.
+
+A new NVRAM starts with an Ethernet address, which a real board has from
+the factory (4D/35 08:00:69:12:34:59, 4D/20 and 4D/25 08:00:69:12:34:5a),
+and the console on the screen; `setenv console d` in the Command Monitor
+for a serial console. The 4D/35 has 16 MB and the 4D/20 and 4D/25 8 MB by
+default, with more in Machine Configuration. Audio works on all three: the
+4D/35 has the Indigo's DSP; the 4D/20 and 4D/25 play 8-bit sound at 8, 16
+or 32 kHz (recording returns silence). Installing IRIX 5.3 directly on these machines has not been
+tried yet: this project's disk images were made on the R3000 Indigo, with
+the GR1 software, and for the 4D/20 the IP6 kernel, added afterwards.
 
 ### Save states
 
