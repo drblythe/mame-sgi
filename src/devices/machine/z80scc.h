@@ -306,6 +306,15 @@ protected:
 	std::deque<uint8_t> m_tx_overflow_queue;
 	std::deque<uint8_t> m_rx_overflow_queue;
 
+	// the overflow queues in save states, copied to and from fixed buffers
+	static constexpr unsigned OVERFLOW_SAVE = 16384;
+	std::unique_ptr<uint8_t[]> m_tx_overflow_save;
+	std::unique_ptr<uint8_t[]> m_rx_overflow_save;
+	uint32_t m_tx_overflow_len;
+	uint32_t m_rx_overflow_len;
+	void overflow_presave();
+	void overflow_postload();
+
 	// SCC specifics
 	int m_ph;       // Point high command to access regs 08-0f
 	uint8_t m_zc;

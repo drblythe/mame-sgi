@@ -1145,6 +1145,37 @@ void z80scc_channel::device_start()
 	save_item(NAME(m_brg_rate));
 	save_item(NAME(m_delayed_tx_brg_change));
 	save_item(NAME(m_brg_counter));
+
+	m_tx_overflow_save = std::make_unique<uint8_t[]>(OVERFLOW_SAVE);
+	m_rx_overflow_save = std::make_unique<uint8_t[]>(OVERFLOW_SAVE);
+	m_tx_overflow_len = m_rx_overflow_len = 0;
+	save_pointer(NAME(m_tx_overflow_save), OVERFLOW_SAVE);
+	save_pointer(NAME(m_rx_overflow_save), OVERFLOW_SAVE);
+	save_item(NAME(m_tx_overflow_len));
+	save_item(NAME(m_rx_overflow_len));
+	machine().save().register_presave(save_prepost_delegate(FUNC(z80scc_channel::overflow_presave), this));
+	machine().save().register_postload(save_prepost_delegate(FUNC(z80scc_channel::overflow_postload), this));
+}
+
+// a loaded state must bring back the queues as they were: bytes left over
+// from before the load would hold up the transmitter and receiver for good
+void z80scc_channel::overflow_presave()
+{
+	auto const pack = [] (std::deque<uint8_t> const &queue, uint8_t *buf, uint32_t &len)
+	{
+		len = std::min<uint32_t>(queue.size(), OVERFLOW_SAVE);
+		std::copy_n(queue.begin(), len, buf);
+	};
+	if (m_tx_overflow_queue.size() > OVERFLOW_SAVE || m_rx_overflow_queue.size() > OVERFLOW_SAVE)
+		logerror("save state: overflow queue longer than %u bytes, truncated\n", OVERFLOW_SAVE);
+	pack(m_tx_overflow_queue, m_tx_overflow_save.get(), m_tx_overflow_len);
+	pack(m_rx_overflow_queue, m_rx_overflow_save.get(), m_rx_overflow_len);
+}
+
+void z80scc_channel::overflow_postload()
+{
+	m_tx_overflow_queue.assign(m_tx_overflow_save.get(), m_tx_overflow_save.get() + std::min<uint32_t>(m_tx_overflow_len, OVERFLOW_SAVE));
+	m_rx_overflow_queue.assign(m_rx_overflow_save.get(), m_rx_overflow_save.get() + std::min<uint32_t>(m_rx_overflow_len, OVERFLOW_SAVE));
 }
 
 
