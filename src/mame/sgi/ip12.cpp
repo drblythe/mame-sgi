@@ -923,6 +923,11 @@ ROM_END
 ROM_START(pi4d35)
 	ROM_REGION32_BE(0x80000, "prom", 0) // TC574096D-120 (262,144x16-bit EEPROM)
 
+	// Rev C carries the GE5 microcode its GR1 console needs; Rev D, a later
+	// 256KiB build, dropped it and drives only LG1 and GR2 ("cannot open
+	// console gfx(0)" with GR1), and 4.0 Rev A has GR1 and LG1 but no GR2
+	ROM_DEFAULT_BIOS("4.0.1c")
+
 	ROM_SYSTEM_BIOS(0, "4.0.1d", "SGI Version 4.0.1 Rev D LG1/GR2,  Mar 24, 1992")
 	ROMX_LOAD("ip12prom.002be.u61", 0x000000, 0x040000, CRC(d35f105c) SHA1(3d08dfb961d7512bd8ed41cb6e01e89d14134f09), ROM_BIOS(0))
 
