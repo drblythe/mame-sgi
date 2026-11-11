@@ -108,8 +108,7 @@ LLVM 23 fails on a few upstream 0.289 files. MSVC builds are untested.
 ./mamesgi indy_4610 -hard1 irix.chd -window -mouse -nofilter -resolution 1280x1024
 ```
 
-- `-hard1` is the boot disk (SCSI ID 1); `-hard2` to `-hard7` are further
-  disks at those SCSI IDs.
+- `-hard1` (or `-hard`, see the table below) is the boot disk (SCSI ID 1).
 - The Indy keyboard takes all keys. Scroll Lock toggles MAME's own hotkeys
   (Tab for the menu, F6/F7 to save/load state, Esc to quit). While they are
   on, the keys also reach the emulated keyboard.
@@ -149,6 +148,33 @@ down); and a DDS DAT tape drive on SIMH `.tap` images
 
 Networking uses MAME's TAP interface: a `tap` device on Linux, the
 TAP-Windows adapter on Windows. Pick it under Network Devices in the menu.
+
+### Disks and serial ports
+
+MAME's names for these come from each machine's emulation, so they differ
+between machines; IRIX's names don't. Disks and CD-ROMs:
+
+| Machine | Boot disk (SCSI ID 1) | Further disks | CD-ROM |
+|---|---|---|---|
+| Indy, Indigo2, Challenge S, R4x00 Indigo | `-hard1` | `-hard2` to `-hard7` (SCSI IDs 2-7) | `-cdrom`, SCSI ID 6 (R4x00 Indigo: 4) |
+| R3000 Indigo, Personal IRIS 4D/35 | `-hard` | add one with `-scsi:N harddisk`; the disks are then `-hard1`, `-hard2`, ... in ID order | `-cdrom`, SCSI ID 4 |
+| Personal IRIS 4D/20, 4D/25 | `-hard` | as the 4D/35 | `-cdrom`, SCSI ID 6 (the PROM can't boot from it) |
+
+Serial ports (IRIX's `ttyd1` is the serial console; a slot takes e.g.
+`null_modem` with `-bitb socket.HOST:PORT`):
+
+| Machine | ttyd1 | ttyd2 | ttyd3 | ttyd4 |
+|---|---|---|---|---|
+| Indy, Indigo2, Challenge S | `-ioc2:rs232b` | `-ioc2:rs232a` | | |
+| R3000 and R4x00 Indigo | `-rs232b` | `-rs232a` | | |
+| Personal IRIS 4D/30, 4D/35 | `-rs232b` | `-rs232a` | `-rs232d` | `-rs232c` |
+| Personal IRIS 4D/20, 4D/25 | `-serial0` | `-serial1` | | |
+
+The letters follow the serial chips' channels (channel B is the lower
+numbered port), not the port numbers. On the Indigos and the 4D/30 and
+4D/35, `ttyd2` has the modem control lines (`ttym2` waits for carrier,
+`ttyf2` adds RTS/CTS flow control); the 4D/35's `ttyd3` and `ttyd4` have
+only data lines.
 
 ### Audio
 
