@@ -297,8 +297,15 @@ void sgi_ge5_device::execute_run()
 				switch (m_decode.source)
 				{
 				case 0: // reptr
-					// the board's wait comes first: it can start RE work
-					if (m_re_wait(m_reptr) || (m_reptr == 0x20 && !m_re_drq))
+					/*
+					 * The board's wait comes first: it can start RE work. A
+					 * read of the pixel data register waits for read data
+					 * only while the RE is busy: idle, the read completes
+					 * (the context save reads the RE at whatever register
+					 * the interrupted command left it, which can be this
+					 * one after a finished pixel transfer).
+					 */
+					if (m_re_wait(m_reptr) || (m_reptr == 0x20 && !m_re_drq && !m_re_rdy))
 					{
 						// re read stall
 						m_state = READ;
