@@ -78,6 +78,10 @@ save state fixes for all of them.
 
 ### Changed
 
+- **Faster double buffered graphics on the Personal IRIS** (all models):
+  each buffer swap redrew the whole screen instead of the window's rows;
+  a game such as Meteor Blast on the 4D/20 now runs at full speed (was
+  about 85%, and its sound crackled).
 - **Lower host CPU use on the idle IRIS Indigos**: the audio DSP's wait
   loop and IRIX 5.3's retrace interrupt cost less (R3000 Indigo about
   -15%).
