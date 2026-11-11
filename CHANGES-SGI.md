@@ -78,10 +78,14 @@ save state fixes for all of them.
 
 ### Changed
 
-- **Faster double buffered graphics on the Personal IRIS** (all models):
-  each buffer swap redrew the whole screen instead of the window's rows;
-  a game such as Meteor Blast on the 4D/20 now runs at full speed (was
-  about 85%, and its sound crackled).
+- **Faster display updates on the Personal IRIS and the IRIS Indigos**:
+  only the parts of the screen that changed are redrawn and passed to the
+  host's renderer, down to the window that swapped buffers, instead of
+  whole rows (Personal IRIS) or the whole screen (Indigos). A windowed
+  game such as Meteor Blast on the 4D/20 now runs at full speed (was about
+  85%, and its sound crackled); IRIS GL and OpenGL animation in a window
+  draws 5-9% more frames per host second. The Indy and Indigo2 share the
+  same tracking now; their speed is unchanged.
 - **Lower host CPU use on the idle IRIS Indigos**: the audio DSP's wait
   loop and IRIX 5.3's retrace interrupt cost less (R3000 Indigo about
   -15%).
