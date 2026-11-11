@@ -31,7 +31,9 @@ public:
 	// line's runs as start x and that mode byte (at most max), or 0
 	// without display id tables
 	u16 did_ep() const { return u16(m_reg[0x40]) << 8 | m_reg[0x41]; }
-	unsigned line_runs(unsigned line, u16 *x, u8 *mode, unsigned max) const
+	u8 did_mode(unsigned id) const { return m_xmap[(id & 0x1f) * 2 + 1]; }
+	// as above, also giving each run's display id when id isn't null
+	unsigned line_runs(unsigned line, u16 *x, u8 *mode, unsigned max, u8 *id = nullptr) const
 	{
 		u16 const ep = did_ep();
 		if (!ep)
@@ -45,11 +47,19 @@ public:
 			if (runs && (entry >> 5) <= x[runs - 1])
 				break;
 			x[runs] = entry >> 5;
+			if (id)
+				id[runs] = entry & 0x1f;
 			mode[runs++] = m_xmap[(entry & 0x1f) * 2 + 1];
 		}
 		return runs;
 	}
 	bool video_enabled() const { return m_sysctl & 0x04; } // cleared to blank the screen
+
+	// change whenever anything shown changes, other than the display id
+	// modes (compare did_mode()) and the cursor; and whenever the cursor
+	// changes (its registers, glyph or enable bits)
+	u32 generation() const { return m_generation; }
+	u32 cursor_generation() const { return m_cursor_generation; }
 	// the cursor shows only with both its function (0x20) and display (0x10)
 	// bits: the IP12 PROM runs with 0x1d and an unloaded cursor, and the X
 	// server clears both while it loads a new cursor glyph
@@ -75,6 +85,8 @@ private:
 	u8 m_sysctl;
 
 	std::unique_ptr<u8[]> m_ram;
+	u32 m_generation = 0;
+	u32 m_cursor_generation = 0;
 };
 
 DECLARE_DEVICE_TYPE(SGI_VC1, sgi_vc1_device)

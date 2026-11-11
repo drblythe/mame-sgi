@@ -160,6 +160,14 @@ void sgi_vc1_device::write(offs_t offset, u8 data)
 	case REGISTER:
 		if (m_addr < std::size(reg_mask))
 		{
+			if ((data & reg_mask[m_addr]) != m_reg[m_addr])
+			{
+				// the cursor registers (CUR_EP to CUR_RC) change only the cursor
+				if (m_addr >= 0x20 && m_addr < 0x32)
+					m_cursor_generation++;
+				else
+					m_generation++;
+			}
 			m_reg[m_addr] = data & reg_mask[m_addr];
 
 			if (VERBOSE & LOG_GENERAL)
@@ -203,7 +211,16 @@ void sgi_vc1_device::write(offs_t offset, u8 data)
 		m_xmap[m_addr++ & 0x7fU] = data;
 		break;
 	case EXT_RAM:
-		m_ram[m_addr++ & 0x7fffU] = data;
+		if (m_ram[m_addr & 0x7fffU] != data)
+		{
+			// the cursor glyph: two planes of 32 rows of 4 bytes at CUR_EP
+			if (u16(m_addr - cursor_ep()) < 0x100)
+				m_cursor_generation++;
+			else
+				m_generation++;
+			m_ram[m_addr & 0x7fffU] = data;
+		}
+		m_addr++;
 		break;
 	case ADDR_LO:
 		m_addr = (m_addr & 0xff00U) | (data << 0);
@@ -213,7 +230,13 @@ void sgi_vc1_device::write(offs_t offset, u8 data)
 		break;
 	case SYS_CTRL:
 		if (data != m_sysctl)
+		{
 			LOG("sysctl 0x%02x\n", data);
+			if ((data ^ m_sysctl) & 0x30)
+				m_cursor_generation++;
+			if ((data ^ m_sysctl) & ~0x30)
+				m_generation++;
+		}
 		m_sysctl = data;
 		break;
 	default:
