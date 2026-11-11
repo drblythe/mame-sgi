@@ -67,14 +67,15 @@ void sgi_re2_device::device_start()
 	m_vram = std::make_unique<u32[]>(1280 * 1024);
 	m_dram = std::make_unique<u32[]>(1280 * 1024);
 
-	std::fill(std::begin(m_row_dirty), std::end(m_row_dirty), 3);
-	m_compose_bitmap[0] = m_compose_bitmap[1] = nullptr;
+	m_damage.reset();
 	m_compose_cursor.set(0, -1, 0, -1);
+	m_compose_visible.set(0, -1, 0, -1);
 	std::fill(std::begin(m_cursor_generation), std::end(m_cursor_generation), ~u32(0));
 	std::fill(&m_cursor_lut[0][0], &m_cursor_lut[0][0] + sizeof(m_cursor_lut), 0);
 	std::fill(std::begin(m_xmap_generation), std::end(m_xmap_generation), ~u32(0));
 	std::fill(&m_xmap_mode[0][0], &m_xmap_mode[0][0] + std::size(m_xmap_mode) * std::size(m_xmap_mode[0]), 0);
-	std::fill(std::begin(m_row_wids), std::end(m_row_wids), 0xffff);
+	for (rectangle &r : m_wid_area)
+		r.set(0, -1, 0, -1);
 	std::fill(&m_ramdac_lut[0][0], &m_ramdac_lut[0][0] + sizeof(m_ramdac_lut), 0);
 
 	// save state
@@ -122,8 +123,7 @@ void sgi_re2_device::device_start()
 	machine().save().register_postload(save_prepost_delegate(
 			[this] ()
 			{
-				std::fill(std::begin(m_row_dirty), std::end(m_row_dirty), 3);
-				std::fill(std::begin(m_row_wids), std::end(m_row_wids), 0xffff);
+				m_damage.reset();
 				std::fill(std::begin(m_cursor_generation), std::end(m_cursor_generation), ~u32(0));
 				std::fill(std::begin(m_xmap_generation), std::end(m_xmap_generation), ~u32(0));
 			}, "re2_postload"));
@@ -137,6 +137,8 @@ void sgi_re2_device::device_start()
 void sgi_re2_device::device_reset()
 {
 	u8 const options = m_options_port->read();
+	// the options (bitplanes, z buffer) are read only here
+	m_damage.reset();
 	m_vram_mask = 0xffffffffU;
 	// the z buffer option is fitted when the bit is clear
 	m_dram_mask = (options & 0x10) ? 0 : 0xffffffff;
@@ -921,14 +923,15 @@ bool sgi_re2_device::pattern(unsigned const x, unsigned const n) const
 }
 
 /*
- * Display composition. A scan line is recomposed only when it may have
- * changed: a frame buffer write marks its row, a change to the XMAP2
- * colour maps or to the RAMDAC tables marks every row, a change to the
- * mode of a window id (a double buffered window's buffer swap) marks the
- * rows that showed that window id when last composed, and the rows the
- * cursors cover are always recomposed (and those they covered before they
- * moved, once more). The screen alternates between two bitmaps, so a row
- * is marked for each of them; a bitmap not seen before is composed whole.
+ * Display composition. Only what may have changed is recomposed, as up to
+ * a few rectangles (render_damage, in frame buffer coordinates): a frame
+ * buffer write marks its pixel, a change to the XMAP2 colour maps or to
+ * the RAMDAC tables marks everything, a change to the mode of a window id
+ * (a double buffered window's buffer swap) marks the area that showed
+ * that window id when last composed, and a change to the cursors marks
+ * the area they cover now and the one they covered before. The screen
+ * alternates between two bitmaps, so each mark is kept for both; a bitmap
+ * not seen before is composed whole.
  */
 #ifdef MAME_SGI_RENDER_DIRTY_RECTS
 u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect, render_dirty_rects &dirty)
@@ -937,6 +940,24 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 #endif
 {
 	rectangle const &visible = screen.visible_area();
+
+	// frame buffer and screen coordinates: the frame buffer's row 1023 is
+	// the top of the screen
+	auto const to_screen = [&visible] (rectangle const &r)
+	{
+		return rectangle(visible.min_x + r.min_x, visible.min_x + r.max_x, visible.min_y + 1023 - r.max_y, visible.min_y + 1023 - r.min_y) & visible;
+	};
+	auto const to_memory = [&visible] (rectangle const &r)
+	{
+		return rectangle(r.min_x - visible.min_x, r.max_x - visible.min_x, 1023 - (r.max_y - visible.min_y), 1023 - (r.min_y - visible.min_y)) & rectangle(0, 1279, 0, 1023);
+	};
+	auto const grow = [] (rectangle &r, rectangle const &a)
+	{
+		if (r.empty())
+			r = a;
+		else if (!a.empty())
+			r |= a;
+	};
 
 	// display state changes recompose everything
 	bool all = false;
@@ -959,25 +980,16 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 				all = true;
 			}
 		}
+	if (visible != m_compose_visible)
+	{
+		m_compose_visible = visible;
+		all = true;
+	}
 	if (all)
-		std::fill(std::begin(m_row_dirty), std::end(m_row_dirty), 3);
+		m_damage.mark_all();
 
 	// which of the two bitmaps this is
-	unsigned slot;
-	if (&bitmap == m_compose_bitmap[0])
-		slot = 0;
-	else if (&bitmap == m_compose_bitmap[1])
-		slot = 1;
-	else
-	{
-		slot = m_compose_bitmap[0] ? 1 : 0;
-		if (m_compose_bitmap[0] && m_compose_bitmap[1])
-			slot = 0;
-		m_compose_bitmap[slot] = &bitmap;
-		for (u8 &dirty : m_row_dirty)
-			dirty |= 1U << slot;
-	}
-	u8 const bit = 1U << slot;
+	unsigned const slot = m_damage.slot(&bitmap);
 
 	// the cursors' area, in screen coordinates
 	rectangle cursor(0, -1, 0, -1);
@@ -1015,32 +1027,19 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 			}
 		}
 
-	// the rows the cursors cover now are recomposed in both bitmaps when
-	// they may look different; otherwise only when their pixels change
+	// the area the cursors cover now is recomposed when they may look
+	// different, and the area they covered before they moved
 	if (cursor_changed && !cursor.empty())
-		for (int y = std::max(cursor.min_y, visible.min_y); y <= std::min(cursor.max_y, visible.max_y); y++)
-		{
-			int const mem_y = 1023 - (y - visible.min_y);
-			if (mem_y >= 0)
-				m_row_dirty[mem_y] = 3;
-		}
-
-	// rows the cursors covered before they moved must lose them in both
-	// bitmaps
+		m_damage.mark(to_memory(cursor));
 	if (cursor != m_compose_cursor)
 	{
 		if (!m_compose_cursor.empty())
-			for (int y = std::max(m_compose_cursor.min_y, visible.min_y); y <= std::min(m_compose_cursor.max_y, visible.max_y); y++)
-			{
-				int const mem_y = 1023 - (y - visible.min_y);
-				if (mem_y >= 0)
-					m_row_dirty[mem_y] = 3;
-			}
+			m_damage.mark(to_memory(m_compose_cursor));
 		m_compose_cursor = cursor;
 	}
 
 	// mode registers of the five XMAP2s, by window id; the window ids
-	// whose mode changed
+	// whose mode changed have their area recomposed
 	u16 mode[5][16];
 	u16 changed = 0;
 	for (unsigned i = 0; i < 5; i++)
@@ -1053,10 +1052,9 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 				changed |= 1U << w;
 			}
 		}
-	if (changed)
-		for (unsigned y = 0; y < 1024; y++)
-			if (m_row_wids[y] & changed)
-				m_row_dirty[y] = 3;
+	for (unsigned w = 0; w < 16; w++)
+		if (BIT(changed, w))
+			m_damage.mark(m_wid_area[w]);
 
 	// the frame buffer bits each mode displays: the underlay condition
 	// tests the displayed pixel, so in the double buffered modes only the
@@ -1078,29 +1076,38 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 			}
 		}
 
-	// runs of recomposed rows, reported as the regions that changed
-#ifdef MAME_SGI_RENDER_DIRTY_RECTS
-	int run_start = -1;
-	auto const end_run = [&](int last)
-	{
-		if (run_start >= 0)
-			dirty.add(rectangle(visible.min_x, visible.max_x, run_start, last));
-		run_start = -1;
-	};
-#endif
+	// the area of each window id among the pixels composed now
+	rectangle seen[16];
+	for (rectangle &r : seen)
+		r.set(0, -1, 0, -1);
 
-	// one row of the display, cursors included; returns the window ids
-	// the row shows
-	auto const compose_row = [&](u32 *const dest, int const screen_y, int const mem_y, bool const cursor_row) -> u16
+	// a span of a row of the display, cursors included
+	auto const compose_span = [&](u32 *const dest, int const screen_y, int const mem_y, int const x0, int const x1, bool const cursor_row)
 	{
 		u32 const *const row = &m_vram[mem_y * 0x500];
-		u16 wids = 0;
-		for (int screen_x = visible.min_x, mem_x = 0; screen_x <= visible.max_x && mem_x < 1280; screen_x++, mem_x++)
+		int const end = std::min(x1, visible.max_x - visible.min_x);
+
+		// the window ids' runs, in a pass of their own so the composing
+		// loop stays as short as it can be
 		{
+			unsigned run_wid = row[x0] >> 28;
+			int run_x = x0;
+			for (int mem_x = x0 + 1; mem_x <= end; mem_x++)
+				if ((row[mem_x] >> 28) != run_wid)
+				{
+					grow(seen[run_wid], rectangle(run_x, mem_x - 1, mem_y, mem_y));
+					run_wid = row[mem_x] >> 28;
+					run_x = mem_x;
+				}
+			grow(seen[run_wid], rectangle(run_x, end, mem_y, mem_y));
+		}
+
+		for (int mem_x = x0; mem_x <= end; mem_x++)
+		{
+			int const screen_x = visible.min_x + mem_x;
 			unsigned const channel = mem_x % 5;
 			u32 const data = row[mem_x];
 			u16 const m = mode[channel][data >> 28];
-			wids |= 1U << (data >> 28);
 
 			// default is 24 bit rgb single buffered
 			rgb_t color = rgb_t(data >> 0, data >> 8, data >> 16);
@@ -1162,31 +1169,63 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 					m_ramdac[2]->lookup(color.b(), cursor_bits)) :
 				rgb_t(m_ramdac_lut[0][color.r()], m_ramdac_lut[1][color.g()], m_ramdac_lut[2][color.b()]);
 		}
-		return wids;
 	};
 
 	// TODO: variable topscan row and column
-	for (int screen_y = visible.min_y, mem_y = 1023; screen_y <= visible.max_y && mem_y >= 0; screen_y++, mem_y--)
+	std::vector<rectangle> &area = m_damage_area;
+	int const count = m_damage.take(slot, to_memory(visible), area);
+#if MAME_SGI_RENDER_DAMAGE_VERIFY
+	// compose the whole display again and compare (what was seen is kept)
+	auto const verify = [&]()
 	{
-		bool const cursor_row = !cursor.empty() && screen_y >= cursor.min_y && screen_y <= cursor.max_y;
-		if (!(m_row_dirty[mem_y] & bit))
+		rectangle const saved[16] = { seen[0], seen[1], seen[2], seen[3], seen[4], seen[5], seen[6], seen[7],
+				seen[8], seen[9], seen[10], seen[11], seen[12], seen[13], seen[14], seen[15] };
+		for (int i = 0; i < count; i++)
+			m_verify.pixels += u64(area[i].width()) * area[i].height();
+		for (int mem_y = 1023; mem_y >= 0; mem_y--)
 		{
-#ifdef MAME_SGI_RENDER_DIRTY_RECTS
-			end_run(screen_y - 1);
-#endif
-			continue;
+			int const screen_y = visible.min_y + 1023 - mem_y;
+			if (screen_y > visible.max_y)
+				continue;
+			bool const cursor_row = !cursor.empty() && screen_y >= cursor.min_y && screen_y <= cursor.max_y;
+			compose_span(m_verify.row.data(), screen_y, mem_y, 0, std::min(1279, visible.max_x - visible.min_x), cursor_row);
+			u32 const *const have = &bitmap.pix(screen_y);
+			for (int x = visible.min_x; x <= visible.max_x && x - visible.min_x < 1280; x++)
+				if (m_verify.row[x] != have[x])
+					m_verify.diffs++;
 		}
-		m_row_dirty[mem_y] &= ~bit;
-#ifdef MAME_SGI_RENDER_DIRTY_RECTS
-		if (run_start < 0)
-			run_start = screen_y;
+		std::copy(std::begin(saved), std::end(saved), seen);
+		m_verify.report("gr1");
+	};
+	if (!count)
+		verify();
 #endif
-
-		m_row_wids[mem_y] = compose_row(&bitmap.pix(screen_y), screen_y, mem_y, cursor_row);
+	if (!count)
+		return UPDATE_HAS_NOT_CHANGED;
+	for (int i = 0; i < count; i++)
+	{
+		rectangle const &r = area[i];
+		for (int mem_y = r.max_y; mem_y >= r.min_y; mem_y--)
+		{
+			int const screen_y = visible.min_y + 1023 - mem_y;
+			bool const cursor_row = !cursor.empty() && screen_y >= cursor.min_y && screen_y <= cursor.max_y;
+			compose_span(&bitmap.pix(screen_y), screen_y, mem_y, r.min_x, r.max_x, cursor_row);
+		}
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+		dirty.add(to_screen(r));
+#endif
 	}
-#ifdef MAME_SGI_RENDER_DIRTY_RECTS
-	end_run(std::min(visible.max_y, visible.min_y + 1023));
-#endif
 
+	// a window id's area grows with the pixels composed; after its buffer
+	// swap the whole area was composed, so what was seen is all of it
+	for (unsigned w = 0; w < 16; w++)
+		if (BIT(changed, w))
+			m_wid_area[w] = seen[w];
+		else
+			grow(m_wid_area[w], seen[w]);
+
+#if MAME_SGI_RENDER_DAMAGE_VERIFY
+	verify();
+#endif
 	return 0;
 }

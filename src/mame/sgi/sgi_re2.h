@@ -9,6 +9,7 @@
 #include "sgi_xmap2.h"
 #include "video/bt45x.h"
 #include "video/bt431.h"
+#include "renderdamage.h"
 #include "screen.h"
 
 class sgi_re2_device : public device_t
@@ -174,8 +175,12 @@ protected:
 
 	void vram_w(offs_t const offset, u32 const data, u32 const mem_mask)
 	{
-		m_vram[offset] = (m_vram[offset] & ~mem_mask) | (data & mem_mask & m_vram_mask);
-		m_row_dirty[offset / 0x500] = 3;
+		u32 const pixel = (m_vram[offset] & ~mem_mask) | (data & mem_mask & m_vram_mask);
+		if (pixel != m_vram[offset])
+		{
+			m_vram[offset] = pixel;
+			m_damage.mark(offset % 0x500, offset / 0x500);
+		}
 	}
 
 	// the raster operation the instruction took is a plain copy (FUNC 3)
@@ -261,17 +266,21 @@ private:
 	u32 m_vram_mask;
 	u32 m_dram_mask;
 
-	// display composition: rows still to be recomposed into each of the
-	// screen's two alternating bitmaps (one bit each), the bitmaps, and the
-	// state they were composed with
-	u8 m_row_dirty[1024];
-	bitmap_rgb32 *m_compose_bitmap[2];
+	// display composition: what is still to be recomposed into each of the
+	// screen's two alternating bitmaps, and the state they were composed
+	// with
+	render_damage m_damage;
+	std::vector<rectangle> m_damage_area; // what one screen update composes
+#if MAME_SGI_RENDER_DAMAGE_VERIFY
+	render_damage_verify m_verify;
+#endif
 	rectangle m_compose_cursor;
+	rectangle m_compose_visible;
 	u32 m_cursor_generation[2];
 	u8 m_cursor_lut[3][3];
 	u32 m_xmap_generation[5];
 	u16 m_xmap_mode[5][16];
-	u16 m_row_wids[1024];
+	rectangle m_wid_area[16]; // the frame buffer area showing each window id
 	u8 m_ramdac_lut[3][256];
 };
 
