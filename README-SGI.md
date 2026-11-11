@@ -1,9 +1,10 @@
-# SGI Indy, Indigo, Indigo2 and Challenge S: a fork of MAME 0.289
+# SGI workstations: a fork of MAME 0.289
 
 This is a fork of [MAME](https://github.com/mamedev/mame) 0.289 that makes
-the SGI Indy and Challenge S (IP24), the Indigo2 (IP22) and the Indigo
-(IP20) run IRIX 6.5, and the R3000 Indigo (IP12) IRIX 5.3,
-well enough for regular use:
+MAME's SGI machines run IRIX well enough for regular use: the Indy and
+Challenge S (IP24), the Indigo2 (IP22) and the Indigo (IP20) IRIX 6.5, and
+the R3000 Indigo (IP12) and the Personal IRIS 4D/20, 4D/25 and 4D/35 IRIX
+5.3:
 boot to the desktop, run the window system, OpenGL and IRIS GL programs,
 networking, audio, SCSI disks, CD-ROMs and DAT tape, and save and restore
 state. On a modern x86-64 Linux host an Indy boots IRIX to the login prompt
