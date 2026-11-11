@@ -73,6 +73,8 @@ void sgi_re2_device::device_start()
 	std::fill(std::begin(m_cursor_generation), std::end(m_cursor_generation), ~u32(0));
 	std::fill(&m_cursor_lut[0][0], &m_cursor_lut[0][0] + sizeof(m_cursor_lut), 0);
 	std::fill(std::begin(m_xmap_generation), std::end(m_xmap_generation), ~u32(0));
+	std::fill(&m_xmap_mode[0][0], &m_xmap_mode[0][0] + std::size(m_xmap_mode) * std::size(m_xmap_mode[0]), 0);
+	std::fill(std::begin(m_row_wids), std::end(m_row_wids), 0xffff);
 	std::fill(&m_ramdac_lut[0][0], &m_ramdac_lut[0][0] + sizeof(m_ramdac_lut), 0);
 
 	// save state
@@ -121,6 +123,7 @@ void sgi_re2_device::device_start()
 			[this] ()
 			{
 				std::fill(std::begin(m_row_dirty), std::end(m_row_dirty), 3);
+				std::fill(std::begin(m_row_wids), std::end(m_row_wids), 0xffff);
 				std::fill(std::begin(m_cursor_generation), std::end(m_cursor_generation), ~u32(0));
 				std::fill(std::begin(m_xmap_generation), std::end(m_xmap_generation), ~u32(0));
 			}, "re2_postload"));
@@ -919,8 +922,10 @@ bool sgi_re2_device::pattern(unsigned const x, unsigned const n) const
 
 /*
  * Display composition. A scan line is recomposed only when it may have
- * changed: a frame buffer write marks its row, a change to the XMAP2 modes
- * or colour maps or to the RAMDAC tables marks every row, and the rows the
+ * changed: a frame buffer write marks its row, a change to the XMAP2
+ * colour maps or to the RAMDAC tables marks every row, a change to the
+ * mode of a window id (a double buffered window's buffer swap) marks the
+ * rows that showed that window id when last composed, and the rows the
  * cursors cover are always recomposed (and those they covered before they
  * moved, once more). The screen alternates between two bitmaps, so a row
  * is marked for each of them; a bitmap not seen before is composed whole.
@@ -1034,11 +1039,24 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 		m_compose_cursor = cursor;
 	}
 
-	// mode registers of the five XMAP2s, by window id
+	// mode registers of the five XMAP2s, by window id; the window ids
+	// whose mode changed
 	u16 mode[5][16];
+	u16 changed = 0;
 	for (unsigned i = 0; i < 5; i++)
 		for (unsigned w = 0; w < 16; w++)
+		{
 			mode[i][w] = m_xmap[i]->mode_r(w);
+			if (mode[i][w] != m_xmap_mode[i][w])
+			{
+				m_xmap_mode[i][w] = mode[i][w];
+				changed |= 1U << w;
+			}
+		}
+	if (changed)
+		for (unsigned y = 0; y < 1024; y++)
+			if (m_row_wids[y] & changed)
+				m_row_dirty[y] = 3;
 
 	// the frame buffer bits each mode displays: the underlay condition
 	// tests the displayed pixel, so in the double buffered modes only the
@@ -1071,15 +1089,18 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 	};
 #endif
 
-	// one row of the display, cursors included
-	auto const compose_row = [&](u32 *const dest, int const screen_y, int const mem_y, bool const cursor_row)
+	// one row of the display, cursors included; returns the window ids
+	// the row shows
+	auto const compose_row = [&](u32 *const dest, int const screen_y, int const mem_y, bool const cursor_row) -> u16
 	{
 		u32 const *const row = &m_vram[mem_y * 0x500];
+		u16 wids = 0;
 		for (int screen_x = visible.min_x, mem_x = 0; screen_x <= visible.max_x && mem_x < 1280; screen_x++, mem_x++)
 		{
 			unsigned const channel = mem_x % 5;
 			u32 const data = row[mem_x];
 			u16 const m = mode[channel][data >> 28];
+			wids |= 1U << (data >> 28);
 
 			// default is 24 bit rgb single buffered
 			rgb_t color = rgb_t(data >> 0, data >> 8, data >> 16);
@@ -1141,6 +1162,7 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 					m_ramdac[2]->lookup(color.b(), cursor_bits)) :
 				rgb_t(m_ramdac_lut[0][color.r()], m_ramdac_lut[1][color.g()], m_ramdac_lut[2][color.b()]);
 		}
+		return wids;
 	};
 
 	// TODO: variable topscan row and column
@@ -1160,7 +1182,7 @@ u32 sgi_re2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 			run_start = screen_y;
 #endif
 
-		compose_row(&bitmap.pix(screen_y), screen_y, mem_y, cursor_row);
+		m_row_wids[mem_y] = compose_row(&bitmap.pix(screen_y), screen_y, mem_y, cursor_row);
 	}
 #ifdef MAME_SGI_RENDER_DIRTY_RECTS
 	end_run(std::min(visible.max_y, visible.min_y + 1023));

@@ -156,7 +156,9 @@ void sgi_xmap2_device::reg_w(offs_t offset, u8 data)
 		break;
 
 	case 5: // other data
-		m_generation++;
+		// the mode registers are read back through mode_r() by whoever
+		// composes the display, so only the overlay size counts as a
+		// generation change
 		if (m_addr < 0x20)
 		{
 			u16 &mode = m_mode[(m_addr >> 1) & 0xf];
@@ -167,7 +169,10 @@ void sgi_xmap2_device::reg_w(offs_t offset, u8 data)
 				mode = (mode & 0x3f00) | data;
 		}
 		else if (m_addr == 0x20)
+		{
+			m_generation++;
 			m_wid_aux = BIT(data, 0);
+		}
 		else
 			logerror("write unknown address 0x%04x\n", m_addr);
 		break;

@@ -26,7 +26,8 @@ public:
 	void map_select_w(int state);
 	void options_w(u8 data) { m_options = data; }
 
-	// changes whenever the colour maps, overlay map or mode registers change
+	// changes whenever the colour maps or the overlay map change (not the
+	// mode registers: compare mode_r() for those)
 	u32 generation() const { return m_generation; }
 
 	u16 mode_r(unsigned const index) const { return m_mode[index]; }

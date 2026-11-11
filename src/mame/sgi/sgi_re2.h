@@ -270,6 +270,8 @@ private:
 	u32 m_cursor_generation[2];
 	u8 m_cursor_lut[3][3];
 	u32 m_xmap_generation[5];
+	u16 m_xmap_mode[5][16];
+	u16 m_row_wids[1024];
 	u8 m_ramdac_lut[3][256];
 };
 
