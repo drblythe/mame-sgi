@@ -765,19 +765,21 @@ void ip20_state::ip20(machine_config &config)
 	m_scc[1]->configure_channels(3'686'400, 0, 3'686'400, 0);
 	m_scc[1]->out_int_callback().set(scc_irq, FUNC(input_merger_any_high_device::in_w<1>));
 
+	// the board inverts the modem lines (RTS, DTR, CTS, DCD) between the SCC
+	// and the connectors; IRIX's driver expects that
 	rs232_port_device &rs232a(RS232_PORT(config, "rs232a", default_rs232_devices, nullptr));
 	rs232_port_device &rs232b(RS232_PORT(config, "rs232b", default_rs232_devices, nullptr));
 	m_scc[1]->out_txda_callback().set(rs232a, FUNC(rs232_port_device::write_txd));
-	m_scc[1]->out_dtra_callback().set(rs232a, FUNC(rs232_port_device::write_dtr));
-	m_scc[1]->out_rtsa_callback().set(rs232a, FUNC(rs232_port_device::write_rts));
+	m_scc[1]->out_dtra_callback().set(rs232a, FUNC(rs232_port_device::write_dtr)).invert();
+	m_scc[1]->out_rtsa_callback().set(rs232a, FUNC(rs232_port_device::write_rts)).invert();
 	m_scc[1]->out_txdb_callback().set(rs232b, FUNC(rs232_port_device::write_txd));
-	m_scc[1]->out_dtrb_callback().set(rs232b, FUNC(rs232_port_device::write_dtr));
-	m_scc[1]->out_rtsb_callback().set(rs232b, FUNC(rs232_port_device::write_rts));
-	rs232a.cts_handler().set(m_scc[1], FUNC(scc85c30_device::ctsa_w));
-	rs232a.dcd_handler().set(m_scc[1], FUNC(scc85c30_device::dcda_w));
+	m_scc[1]->out_dtrb_callback().set(rs232b, FUNC(rs232_port_device::write_dtr)).invert();
+	m_scc[1]->out_rtsb_callback().set(rs232b, FUNC(rs232_port_device::write_rts)).invert();
+	rs232a.cts_handler().set(m_scc[1], FUNC(scc85c30_device::ctsa_w)).invert();
+	rs232a.dcd_handler().set(m_scc[1], FUNC(scc85c30_device::dcda_w)).invert();
 	rs232a.rxd_handler().set(m_scc[1], FUNC(scc85c30_device::rxa_w));
-	rs232b.cts_handler().set(m_scc[1], FUNC(scc85c30_device::ctsb_w));
-	rs232b.dcd_handler().set(m_scc[1], FUNC(scc85c30_device::dcdb_w));
+	rs232b.cts_handler().set(m_scc[1], FUNC(scc85c30_device::ctsb_w)).invert();
+	rs232b.dcd_handler().set(m_scc[1], FUNC(scc85c30_device::dcdb_w)).invert();
 	rs232b.rxd_handler().set(m_scc[1], FUNC(scc85c30_device::rxb_w));
 
 	// duart 2
