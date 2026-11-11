@@ -45,11 +45,13 @@ save state fixes for all of them.
 
 ### Fixed
 
-- **Clock falling behind on the IRIS Indigos and the Personal IRIS**, as
-  fixed for the Indy earlier: when the emulation ran slower than the real
-  machine (booting, heavy drawing), IRIX's clock fell behind and stayed
-  there. The clock chip now keeps the host's time, and IRIX corrects its
-  own clock towards it.
+- **Clock falling behind on the R4x00 Indigo**, as fixed for the Indy
+  earlier: when the emulation ran slower than the real machine (booting,
+  heavy drawing), IRIX's clock fell behind and stayed there. The clock chip
+  now keeps the host's time (also on the R3000 Indigo and the Personal
+  IRIS), and IRIX 6.5 corrects its own clock towards it. IRIX 5.3 reads the
+  chip only at boot, so on the R3000 Indigo and the Personal IRIS the clock
+  still stays behind after a long slow stretch (README-SGI, Status).
 - **Lost keystrokes on the R3000 Indigo and the Personal IRIS 4D/30 and
   4D/35** (shared serial code): IRIX toggles a control line on the
   keyboard's serial channel about once a second, and each toggle threw
