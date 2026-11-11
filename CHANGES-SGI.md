@@ -55,6 +55,10 @@ save state fixes for all of them.
   keyboard's serial channel about once a second, and each toggle threw
   away a key code arriving at that moment: about one keystroke in ten
   when typing fast, the odd one in normal typing.
+- **Modem control and hardware flow control on the serial ports** of the
+  IRIS Indigos and the Personal IRIS 4D/30 and 4D/35: the boards invert
+  the modem lines, and without that opening a modem or flow-control port
+  (`/dev/ttym2`, `/dev/ttyf2`) waited forever for carrier.
 - **Serial console silent after loading a state** (shared serial code, all
   machines): a state loaded while the console was sending could stop all
   further serial output.
