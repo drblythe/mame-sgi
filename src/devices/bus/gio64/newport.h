@@ -59,6 +59,7 @@
 //#define MAME_SGI_REX3_MODE_CENSUS
 
 #include "gio64.h"
+#include "renderdamage.h"
 #include "screen.h"
 
 #define ENABLE_NEWVIEW_LOG      (0)
@@ -907,7 +908,7 @@ protected:
 #endif
 
 	// Marks the whole visible framebuffer region dirty (see
-	// m_pending_dirty below).
+	// m_damage below).
 	// Used for register-level state changes that alter how already-
 	// resident VRAM data gets interpreted/displayed without themselves
 	// going through store_pixel(), the only other source of dirty-rect
@@ -963,22 +964,20 @@ protected:
 	uint32_t m_lut_rgb24_b[3][0x100];
 #endif
 
-	// Dirty-region tracking for screen_update() (see newport_dirty_rect).
-	// m_pending_dirty accumulates everything dirtied since the previous
-	// screen_update() call (register-level marks plus each frame's
-	// framebuffer/cursor contributions); m_prev_dirty is what the
-	// previous call itself consumed. MAME's screen_device double-buffers
-	// its bitmap (m_bitmap[2], toggled every frame regardless of skip
-	// status), so the buffer being drawn into this frame is two frames
-	// stale: the region to refresh is exactly this frame's fresh dirt
-	// unioned with the previous frame's. Nothing accumulates beyond
-	// those two frames, so continuous drawing stays as tight as the
-	// drawing itself rather than growing into a permanent union.
-	// Starts full-screen so the first frames after boot/reset always do
-	// a real recompute rather than assuming unknown initial framebuffer
-	// content matches a blank bitmap.
-	newport_dirty_rect m_pending_dirty;
-	newport_dirty_rect m_prev_dirty;
+	// What screen_update() still has to recompose into each of the
+	// screen's two alternating bitmaps, in bitmap coordinates: register-
+	// level marks (mark_full_dirty(), mark_dirty_for_xmap_slot()) and each
+	// frame's framebuffer and cursor contributions (the RB2's and VC2's
+	// own lists, gathered at the start of screen_update()). A bitmap not
+	// seen before, and every bitmap after reset or a state load, is
+	// composed whole.
+	render_damage m_damage;
+	std::vector<rectangle> m_damage_area; // what one screen update composes
+#if MAME_SGI_RENDER_DAMAGE_VERIFY
+	render_damage_verify m_verify;
+	bitmap_rgb32 m_verify_bitmap;
+	bool m_verify_full = false; // screen_update() composing everything for the check
+#endif
 
 	// Bitmask (bit N = slot N) of which XMAP9 mode-table slots each
 	// bitmap row's DID chain referenced, as of the most recent

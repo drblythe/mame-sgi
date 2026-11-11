@@ -146,8 +146,8 @@ namespace {
 
 
 // Diagnostic, disabled by default. Prints a running histogram, once per
-// second, of how many distinct dirty rects m_pending_dirty holds per real
-// recompute (0 = full-recompute fallback, i.e. m_pending_dirty wasn't
+// second, of how many distinct dirty rects the walk list holds per real
+// recompute (0 = full-recompute fallback, i.e. the walk list wasn't
 // valid this call). Shows how many separate regions a realistic desktop
 // workload (a double-buffered OpenGL program swapping, plus whatever else
 // is on screen - a
@@ -2045,9 +2045,9 @@ void newport_base_device::mark_full_dirty()
 {
 	g_mame_sgi_stat_mark_full_dirty_calls++;
 #ifdef MAME_SGI_DIRTY_RECT_SMALLRECT_EXPERIMENT
-	m_pending_dirty.add_rect(0, 0, 400 - 1, 400 - 1);
+	m_damage.mark(rectangle(0, 400 - 1, 0, 400 - 1));
 #else
-	m_pending_dirty.add_rect(0, 0, 1280 + 64 - 1, 1024 + 64 - 1);
+	m_damage.mark_all();
 #endif
 }
 
@@ -2067,7 +2067,7 @@ void newport_base_device::mark_dirty_for_xmap_slot(uint8_t slot)
 	}
 	if (y0 >= 0)
 	{
-		m_pending_dirty.add_rect(0, y0, 1280 + 64 - 1, y1);
+		m_damage.mark(rectangle(0, 1280 + 64 - 1, y0, y1));
 	}
 }
 
@@ -2116,9 +2116,7 @@ void newport_base_device::device_reset()
 	// here. Bounds match BUFFER_SIZE's own max (1280+64)x(1024+64) rather
 	// than querying current screen dimensions, which aren't necessarily
 	// settled yet at reset time.
-	m_pending_dirty.clear();
-	m_pending_dirty.add_rect(0, 0, 1280 + 64 - 1, 1024 + 64 - 1);
-	m_prev_dirty.clear();
+	m_damage.reset();
 
 #if ENABLE_NEWVIEW_LOG
 	m_newview_log = nullptr;
@@ -2213,13 +2211,16 @@ uint32_t newport_base_device::screen_update(screen_device &device, bitmap_rgb32 
 	const int top_scanline = (m_rex3.m_top_scanline == 0x3ff) ? 0 : (int)m_rex3.m_top_scanline;
 
 	// Gather this frame's fresh dirty contributions (framebuffer writes +
-	// cursor state changes) and merge into the held region. A hold-and-
-	// reapply cycle (not a simple "skip if nothing new since last frame"
-	// flag) is needed because MAME's own screen_device double buffering
-	// (m_bitmap[2], toggled every frame regardless of skip status) only
-	// has whichever buffer is current refreshed by a single recompute,
-	// leaving the other stale - same fix the original crude experiment
-	// needed, just carrying a real rectangle instead of a bool.
+	// cursor state changes) into m_damage, which keeps them for each of
+	// the screen's two alternating bitmaps until that bitmap is composed.
+	newport_dirty_rect walk_dirty;
+#if MAME_SGI_RENDER_DAMAGE_VERIFY
+	int damage_count = 0;
+	std::vector<rectangle> &damage_area = m_damage_area;
+	if (m_verify_full)
+		walk_dirty.add_rect(0, 0, 1280 + 64 - 1, 1024 + 64 - 1);
+	else
+#endif
 	{
 		newport_dirty_rect frame_dirty;
 		// rb2_dirty's rows are raw VRAM rows (rb2_device::store_pixel()'s
@@ -2265,21 +2266,25 @@ uint32_t newport_base_device::screen_update(screen_device &device, bitmap_rgb32 
 		m_rb2->clear_dirty();
 		m_vc2->clear_dirty();
 
-		if (frame_dirty.valid())
+		for (int i = 0; i < frame_dirty.count(); i++)
 		{
-			m_pending_dirty.add_rect(frame_dirty);
+			const auto &r = frame_dirty.rect(i);
+			m_damage.mark(rectangle(r.x0, r.x1, r.y0, r.y1));
 		}
+
+		// this bitmap's region to refresh, consumed before the skip
+		// decision
+		unsigned const slot = m_damage.slot(&bitmap);
+#if !MAME_SGI_RENDER_DAMAGE_VERIFY
+		int damage_count;
+		std::vector<rectangle> &damage_area = m_damage_area;
+#endif
+		damage_count = m_damage.take(slot, rectangle(0, 1280 + 64 - 1, 0, 1024 + 64 - 1), damage_area);
+		for (int i = 0; i < damage_count; i++)
+			walk_dirty.add_rect(damage_area[i].min_x, damage_area[i].min_y, damage_area[i].max_x, damage_area[i].max_y);
 	}
 
 	constexpr bool mame_sgi_force_full_recompute = false;
-	// This frame's region to refresh: fresh dirt plus what the previous
-	// call consumed (see m_prev_dirty's comment). Consumed here, before
-	// the skip decision, so a skipped frame correctly leaves nothing
-	// carried over.
-	newport_dirty_rect walk_dirty = m_pending_dirty;
-	walk_dirty.add_rect(m_prev_dirty);
-	m_prev_dirty = m_pending_dirty;
-	m_pending_dirty.clear();
 
 	if (!mame_sgi_force_full_recompute && !walk_dirty.valid())
 	{
@@ -2349,7 +2354,7 @@ uint32_t newport_base_device::screen_update(screen_device &device, bitmap_rgb32 
 	// per-row x-clip needs that walker extended first - left for a
 	// restructure of this loop around DID runs.
 	//
-	// m_pending_dirty is already bitmap-relative by this point - the
+	// walk_dirty is already bitmap-relative by this point - the
 	// rb2-sourced contribution was converted from raw VRAM rows at the
 	// point it was merged in above (see that block's own comment for why
 	// that has to happen before the merge, not here on the combined
@@ -2357,7 +2362,7 @@ uint32_t newport_base_device::screen_update(screen_device &device, bitmap_rgb32 
 	// relative from the start. No further conversion needed - used
 	// directly as bitmap-row bounds.
 	// Row ranges to walk this recompute - one per disjoint dirty rect
-	// (m_pending_dirty can
+	// (walk_dirty can
 	// hold up to newport_dirty_rect::MAX_RECTS separate regions instead
 	// of always coalescing into one bounding box), each intersected with
 	// cliprect. Gaps between ranges (e.g. an unrelated desktop element
@@ -2439,7 +2444,7 @@ uint32_t newport_base_device::screen_update(screen_device &device, bitmap_rgb32 
 	// walker extended first - left for a restructure of
 	// this loop around DID runs.
 	//
-	// m_pending_dirty is already bitmap-relative by this point - the
+	// walk_dirty is already bitmap-relative by this point - the
 	// rb2-sourced contribution was converted from raw VRAM rows at the
 	// point it was merged in above (see that block's own comment for why
 	// that has to happen before the merge, not here on the combined
@@ -2821,7 +2826,7 @@ uint32_t newport_base_device::screen_update(screen_device &device, bitmap_rgb32 
 		}
 
 		// Bounds-check rather than trust y is always in range - it comes
-		// from cliprect/m_pending_dirty, both guest/host-configurable, and
+		// from cliprect/walk_dirty, both guest/host-configurable, and
 		// an out-of-range write here would corrupt an adjacent member
 		// instead of just losing one row's XMAP-slot tracking.
 		if (y >= 0 && y < 1088)
@@ -2832,6 +2837,30 @@ uint32_t newport_base_device::screen_update(screen_device &device, bitmap_rgb32 
 	}
 
 mame_sgi_composite_done:
+
+#if MAME_SGI_RENDER_DAMAGE_VERIFY
+	// compose everything again into a scratch bitmap and compare; the
+	// rows' XMAP slot masks are restored afterwards, so the check can't
+	// hide a stale one
+	if (!m_verify_full)
+	{
+		if (m_verify_bitmap.width() != bitmap.width() || m_verify_bitmap.height() != bitmap.height())
+			m_verify_bitmap.allocate(bitmap.width(), bitmap.height());
+		std::vector<uint32_t> const saved_masks(std::begin(m_row_xmap_slot_mask), std::end(m_row_xmap_slot_mask));
+		render_dirty_rects unused;
+		m_verify_full = true;
+		screen_update(device, m_verify_bitmap, visible_clip, unused);
+		m_verify_full = false;
+		std::copy(saved_masks.begin(), saved_masks.end(), std::begin(m_row_xmap_slot_mask));
+		for (int i = 0; i < damage_count; i++)
+			m_verify.pixels += uint64_t(damage_area[i].width()) * damage_area[i].height();
+		for (int y = visible_clip.min_y; y <= visible_clip.max_y; y++)
+			for (int x = visible_clip.min_x; x <= visible_clip.max_x; x++)
+				if (bitmap.pix(y, x) != m_verify_bitmap.pix(y, x))
+					m_verify.diffs++;
+		m_verify.report("newport");
+	}
+#endif
 
 #if ENABLE_NEWVIEW_LOG
 	if (machine().input().code_pressed_once(KEYCODE_TILDE))
