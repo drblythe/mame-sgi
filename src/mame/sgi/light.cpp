@@ -105,6 +105,14 @@ void sgi_lg1_device::device_start()
 	m_xcurri = m_ycurri = 0;
 	m_data = 0;
 
+	m_damage.reset();
+	m_compose_cursor.set(0, -1, 0, -1);
+	m_compose_visible.set(0, -1, 0, -1);
+	m_vc1_generation = m_cursor_generation = ~u32(0);
+	std::fill(std::begin(m_did_mode), std::end(m_did_mode), 0);
+	for (rectangle &r : m_did_area)
+		r.set(0, -1, 0, -1);
+
 	save_pointer(NAME(m_vram), 0x10'0000);
 	save_pointer(NAME(m_pup), 0x10'0000);
 	save_pointer(NAME(m_cid), 0x10'0000);
@@ -154,6 +162,7 @@ void sgi_lg1_device::device_start()
 
 void sgi_lg1_device::device_reset()
 {
+	m_damage.reset();
 	m_wrmask = 0xff;
 	m_logicop = 3; // source
 	m_xywin = 0x0800'0800; // window origin 0x800, 0x800: no offset
@@ -224,36 +233,97 @@ void sgi_lg1_device::map(address_map &map)
 	map(0x47fc, 0x47ff).select(0x0800).rw(FUNC(sgi_lg1_device::xywin_r), FUNC(sgi_lg1_device::xywin_w));
 }
 
+/*
+ * Display composition. Only what may have changed is recomposed, as up to
+ * a few rectangles (render_damage): a write to the colour or pop-up planes
+ * marks its pixel; a change to the LUT1, or to anything the VC1 shows
+ * other than the cursor and the display id modes, marks everything; a
+ * change to a display id's mode (a double buffered window's buffer swap)
+ * marks the area that showed that display id when last composed; and a
+ * change to the cursor marks the area it covers now and the one it
+ * covered before. The screen alternates between two bitmaps, so each mark
+ * is kept for both; a bitmap not seen before is composed whole.
+ */
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+u32 sgi_lg1_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect, render_dirty_rects &dirty)
+#else
 u32 sgi_lg1_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect)
+#endif
 {
-	// redraw only frames after something visible changed (a pixel of the
-	// colour or pop-up planes, the RAMDAC or the VC1); decided at a frame's
-	// first scanline, so its partial updates agree
-	if (cliprect.min_y == screen.visible_area().min_y)
+	rectangle const &visible = screen.visible_area();
+	auto const grow = [] (rectangle &r, rectangle const &a)
 	{
-		m_draw_frame = m_display_dirty;
-		m_display_dirty = false;
-	}
-	if (!m_draw_frame)
-		return UPDATE_HAS_NOT_CHANGED;
+		if (r.empty())
+			r = a;
+		else if (!a.empty())
+			r |= a;
+	};
 
-	// the PROM and IRIX blank the screen through the VC1
-	if (!m_vc1->video_enabled())
+	// changes that affect the whole display
+	if (m_vc1->generation() != m_vc1_generation || visible != m_compose_visible)
 	{
-		bitmap.fill(rgb_t::black(), cliprect);
-		return 0;
+		m_vc1_generation = m_vc1->generation();
+		m_compose_visible = visible;
+		m_damage.mark_all();
 	}
 
-	u8 const *src = &m_vram[0];
-	u8 const *pup = &m_pup[0];
+	// which of the two bitmaps this is
+	unsigned const slot = m_damage.slot(&bitmap);
+
+	// VC1 cursor: 32x32, two planes of 4 bytes per row (most significant
+	// bit leftmost) in the VC1's SRAM at CUR_EP and CUR_EP + 0x80; the
+	// planes form an index (0 is transparent) into the colour map and
+	// submap the cursor mode register selects
+	int const cx = int(m_vc1->cursor_x()) - CURSOR_X_OFFSET;
+	int const cy = int(m_vc1->cursor_y()) - CURSOR_Y_OFFSET;
+	rectangle cursor(0, -1, 0, -1);
+	if (m_vc1->cursor_enabled())
+		cursor = rectangle(cx, cx + 31, cy, cy + 31) & visible;
+	if (cursor != m_compose_cursor || m_vc1->cursor_generation() != m_cursor_generation)
+	{
+		m_damage.mark(m_compose_cursor);
+		m_damage.mark(cursor);
+		m_compose_cursor = cursor;
+		m_cursor_generation = m_vc1->cursor_generation();
+	}
+
+	// display ids whose mode changed have their area recomposed
+	u32 changed = 0;
+	for (unsigned id = 0; id < 32; id++)
+	{
+		u8 const mode = m_vc1->did_mode(id);
+		if (mode != m_did_mode[id])
+		{
+			m_did_mode[id] = mode;
+			changed |= 1U << id;
+			m_damage.mark(m_did_area[id]);
+		}
+	}
+
+	// the area of each display id among the pixels composed now
+	rectangle seen[32];
+	for (rectangle &r : seen)
+		r.set(0, -1, 0, -1);
+
 	// pop-up plane values 1-3 show the colours of the VC1's aux video map;
 	// 0 is transparent
 	pen_t const *const pup_pens = m_lut1->palette_pens(BIT(m_vc1->auxvideo_map(), 4, 2)) + BIT(m_vc1->auxvideo_map(), 0, 4) * 0x10;
-
 	u8 const mask = m_lut1->read_mask();
-	unsigned const min_x = screen.visible_area().min_x, max_x = screen.visible_area().max_x;
-	for (unsigned y = screen.visible_area().min_y; y <= screen.visible_area().max_y; y++)
+	unsigned const max_x = visible.max_x;
+
+	// a span of a line of the display, without the cursor
+	auto const compose_span = [&](u32 *const dst, int const y, int const span_x0, int const span_x1)
 	{
+		// the PROM and IRIX blank the screen through the VC1
+		if (!m_vc1->video_enabled())
+		{
+			std::fill(dst + span_x0, dst + span_x1 + 1, rgb_t::black());
+			return;
+		}
+
+		u8 const *const src = &m_vram[y * x_res];
+		u8 const *const pup = &m_pup[y * x_res];
+
 		// the VC1 sets the display of each run of a line through its
 		// display ids (a window with its own colour map or a
 		// double-buffered one is a run of its own): the palette, and for
@@ -262,61 +332,109 @@ u32 sgi_lg1_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 		// RAMDAC selects
 		u16 run_x[32];
 		u8 run_mode[32];
-		unsigned const runs = m_vc1->line_runs(y, run_x, run_mode, std::size(run_x));
-		u32 *dst = &bitmap.pix(y, min_x);
-		unsigned x = min_x;
-		for (unsigned r = 0; r < std::max(runs, 1U); r++)
+		u8 run_id[32];
+		unsigned const runs = m_vc1->line_runs(y, run_x, run_mode, std::size(run_x), run_id);
+		for (unsigned n = 0; n < std::max(runs, 1U); n++)
 		{
-			u8 const mode = runs ? run_mode[r] : 0;
+			unsigned const start = n ? run_x[n] : visible.min_x;
+			unsigned const end = (n + 1 < runs) ? std::min<unsigned>(run_x[n + 1], max_x + 1) : max_x + 1;
+			int const x0 = std::max<int>(start, span_x0);
+			int const x1 = std::min<int>(end - 1, span_x1);
+			if (x0 > x1)
+				continue;
+			if (runs)
+				grow(seen[run_id[n]], rectangle(x0, x1, y, y));
+
+			u8 const mode = runs ? run_mode[n] : 0;
 			pen_t const *const pens = m_lut1->palette_pens(runs ? int(BIT(mode, 2, 2)) : -1);
-			unsigned const end = (r + 1 < runs) ? std::min<unsigned>(run_x[r + 1], max_x + 1) : max_x + 1;
 			if (BIT(mode, 0))
 			{
 				pen_t const *const sub = pens + BIT(mode, 4, 4) * 0x10;
 				unsigned const shift = BIT(mode, 1) ? 4 : 0;
-				for (; x < end; x++, src++, pup++)
-					*dst++ = *pup ? pup_pens[*pup] : sub[(*src >> shift) & 0x0f];
+				for (int x = x0; x <= x1; x++)
+					dst[x] = pup[x] ? pup_pens[pup[x]] : sub[(src[x] >> shift) & 0x0f];
 			}
 			else
 			{
-				for (; x < end; x++, src++, pup++)
-					*dst++ = *pup ? pup_pens[*pup] : pens[*src & mask];
+				for (int x = x0; x <= x1; x++)
+					dst[x] = pup[x] ? pup_pens[pup[x]] : pens[src[x] & mask];
 			}
 		}
-	}
+	};
 
-	// VC1 cursor: 32x32, two planes of 4 bytes per row (most significant
-	// bit leftmost) in the VC1's SRAM at CUR_EP and CUR_EP + 0x80; the
-	// planes form an index (0 is transparent) into the colour map and
-	// submap the cursor mode register selects
-	if (m_vc1->cursor_enabled())
+	// the cursor, over the pixels of a line inside r
+	u16 const ep = m_vc1->cursor_ep();
+	unsigned const cursor_pens = BIT(m_vc1->cursor_mode(), 14, 2) * 0x100 + BIT(m_vc1->cursor_mode(), 10, 4) * 0x10;
+	auto const cursor_span = [&](u32 *const dst, int const y, rectangle const &r)
 	{
-		u16 const ep = m_vc1->cursor_ep();
-		int const cx = int(m_vc1->cursor_x()) - CURSOR_X_OFFSET;
-		int const cy = int(m_vc1->cursor_y()) - CURSOR_Y_OFFSET;
-		unsigned const cursor_pens = BIT(m_vc1->cursor_mode(), 14, 2) * 0x100 + BIT(m_vc1->cursor_mode(), 10, 4) * 0x10;
-
-		for (int row = 0; row < 32; row++)
+		if (cursor.empty() || y < cursor.min_y || y > cursor.max_y)
+			return;
+		int const row = y - cy;
+		u32 const p0 = u32(m_vc1->ram(ep + row * 4 + 0)) << 24 | u32(m_vc1->ram(ep + row * 4 + 1)) << 16 | u32(m_vc1->ram(ep + row * 4 + 2)) << 8 | m_vc1->ram(ep + row * 4 + 3);
+		u32 const p1 = u32(m_vc1->ram(ep + 0x80 + row * 4 + 0)) << 24 | u32(m_vc1->ram(ep + 0x80 + row * 4 + 1)) << 16 | u32(m_vc1->ram(ep + 0x80 + row * 4 + 2)) << 8 | m_vc1->ram(ep + 0x80 + row * 4 + 3);
+		if (!(p0 | p1))
+			return;
+		for (int col = 0; col < 32; col++)
 		{
-			int const y = cy + row;
-			if (y < cliprect.min_y || y > cliprect.max_y)
-				continue;
-
-			u32 const p0 = u32(m_vc1->ram(ep + row * 4 + 0)) << 24 | u32(m_vc1->ram(ep + row * 4 + 1)) << 16 | u32(m_vc1->ram(ep + row * 4 + 2)) << 8 | m_vc1->ram(ep + row * 4 + 3);
-			u32 const p1 = u32(m_vc1->ram(ep + 0x80 + row * 4 + 0)) << 24 | u32(m_vc1->ram(ep + 0x80 + row * 4 + 1)) << 16 | u32(m_vc1->ram(ep + 0x80 + row * 4 + 2)) << 8 | m_vc1->ram(ep + 0x80 + row * 4 + 3);
-			if (!(p0 | p1))
-				continue;
-
-			for (int col = 0; col < 32; col++)
-			{
-				int const x = cx + col;
-				unsigned const index = BIT(p1, 31 - col) << 1 | BIT(p0, 31 - col);
-				if (index && x >= cliprect.min_x && x <= cliprect.max_x)
-					bitmap.pix(y, x) = m_lut1->pen_color(cursor_pens + index);
-			}
+			int const x = cx + col;
+			unsigned const index = BIT(p1, 31 - col) << 1 | BIT(p0, 31 - col);
+			if (index && x >= r.min_x && x <= r.max_x)
+				dst[x] = m_lut1->pen_color(cursor_pens + index);
 		}
+	};
+
+	std::vector<rectangle> &area = m_damage_area;
+	int const count = m_damage.take(slot, visible, area);
+#if MAME_SGI_RENDER_DAMAGE_VERIFY
+	// compose the whole display again and compare (what was seen is kept)
+	auto const verify = [&]()
+	{
+		rectangle saved[32];
+		std::copy(std::begin(seen), std::end(seen), saved);
+		for (int i = 0; i < count; i++)
+			m_verify.pixels += u64(area[i].width()) * area[i].height();
+		for (int y = visible.min_y; y <= visible.max_y; y++)
+		{
+			compose_span(m_verify.row.data(), y, visible.min_x, visible.max_x);
+			cursor_span(m_verify.row.data(), y, visible);
+			u32 const *const have = &bitmap.pix(y);
+			for (int x = visible.min_x; x <= visible.max_x; x++)
+				if (m_verify.row[x] != have[x])
+					m_verify.diffs++;
+		}
+		std::copy(std::begin(saved), std::end(saved), seen);
+		m_verify.report("lg1");
+	};
+	if (!count)
+		verify();
+#endif
+	if (!count)
+		return UPDATE_HAS_NOT_CHANGED;
+
+	for (int i = 0; i < count; i++)
+	{
+		rectangle const &r = area[i];
+		for (int y = r.min_y; y <= r.max_y; y++)
+		{
+			compose_span(&bitmap.pix(y), y, r.min_x, r.max_x);
+			cursor_span(&bitmap.pix(y), y, r);
+		}
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+		dirty.add(r);
+#endif
 	}
 
+	// a display id's area grows with the pixels composed; after its buffer
+	// swap the whole area was composed, so what was seen is all of it
+	for (unsigned id = 0; id < 32; id++)
+		if (BIT(changed, id))
+			m_did_area[id] = seen[id];
+		else
+			grow(m_did_area[id], seen[id]);
+
+#if MAME_SGI_RENDER_DAMAGE_VERIFY
+	verify();
+#endif
 	return 0;
 }
 
@@ -358,7 +476,7 @@ void sgi_lg1_device::dac_w(offs_t offset, u32 data)
 	if (offset & 0x200)
 	{
 		m_lut1->write(m_configsel, m_data);
-		m_display_dirty = true;
+		m_damage.mark_all();
 	}
 }
 
@@ -378,7 +496,6 @@ void sgi_lg1_device::vc1_w(offs_t offset, u32 data)
 	if (offset & 0x200)
 	{
 		m_vc1->write(m_configsel, m_data);
-		m_display_dirty = true;
 	}
 }
 
@@ -569,7 +686,7 @@ void sgi_lg1_device::plot(int x, int y, u8 src)
 
 	// the clip id planes aren't displayed
 	if (pixel != old && plane_select() != 3)
-		m_display_dirty = true;
+		m_damage.mark(x, y);
 }
 
 u8 sgi_lg1_device::logic_op(u8 src, u8 dst) const

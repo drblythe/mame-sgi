@@ -13,6 +13,7 @@
 #include "video/bt47x.h"
 #include "vc1.h"
 
+#include "renderdamage.h"
 #include "screen.h"
 
 class sgi_lg1_device : public device_t
@@ -29,9 +30,13 @@ protected:
 	void device_add_mconfig(machine_config &config) override ATTR_COLD;
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
-	virtual void device_post_load() override { m_display_dirty = true; }
+	virtual void device_post_load() override { m_damage.reset(); }
 
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect, render_dirty_rects &dirty);
+#else
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect);
+#endif
 
 	void do_rex_command();
 	void plot(int x, int y, u8 src);
@@ -222,8 +227,20 @@ private:
 	// colour index bits that take the antialiasing weight
 	static constexpr u8 AA_MASK = 0x0f;
 	u8 m_aamask; // unused; kept so that existing save states load
-	bool m_display_dirty = true; // something visible changed since the last redraw
-	bool m_draw_frame = true;    // this frame is being redrawn
+	// display composition: what is still to be recomposed into each of the
+	// screen's two alternating bitmaps, and the state they were composed
+	// with
+	render_damage m_damage;
+	std::vector<rectangle> m_damage_area; // what one screen update composes
+#if MAME_SGI_RENDER_DAMAGE_VERIFY
+	render_damage_verify m_verify;
+#endif
+	rectangle m_compose_cursor;
+	rectangle m_compose_visible;
+	u32 m_vc1_generation;
+	u32 m_cursor_generation;
+	u8 m_did_mode[32];
+	rectangle m_did_area[32]; // the area showing each display id
 	// the current position (15 fraction bits): loaded from the start
 	// registers by a NOP or a GO without XYCONTINUE, carried from one
 	// piece of a line or span to the next. The REX keeps it, with the
