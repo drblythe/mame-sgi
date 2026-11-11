@@ -388,6 +388,13 @@ over a boot; they don't add up to a single figure.
   of real speed.
 - Diagnostics used during development remain in the code as `MAME_SGI_*`
   macros, all off by default.
+- The guest clock counts emulated time, so it falls behind while the
+  emulation runs below real speed (heavy drawing on the Personal IRIS, for
+  example). IRIX 6.5 (Indy, Indigo2, Challenge S, R4x00 Indigo) compares
+  its clock with the clock chip, which this fork keeps on host time, and
+  catches up at about 2 s a minute. IRIX 5.3 (R3000 Indigo, Personal IRIS)
+  reads the chip only at boot: its clock stays behind until it is set
+  again, e.g. with `date` or by rebooting.
 
 ## Releases
 
