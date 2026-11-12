@@ -128,6 +128,7 @@ void sgi_gt1_device::device_start()
 	save_item(NAME(m_addr));
 	save_item(NAME(m_run));
 	save_item(NAME(m_started));
+	save_item(NAME(m_cont));
 	save_item(NAME(m_dispatch));
 	save_item(NAME(m_cur));
 	save_item(NAME(m_new_send));
@@ -173,6 +174,7 @@ void sgi_gt1_device::device_start()
 		m_turn_wait[i] = false;
 		m_run[i] = false;
 		m_started[i] = -1;
+		m_cont[i] = false;
 		m_open[i] = -1;
 		m_stalled[i] = false;
 		m_dispatch[i] = ~0U;
@@ -526,6 +528,7 @@ void sgi_gt1_device::control_w(u32 data)
 					m_out[send - m_out_base].released = true;
 				}
 			m_started[i] = -1;
+			m_cont[i] = false;
 			m_open[i] = -1;
 			m_stalled[i] = false;
 			m_xf0[i] = true;
@@ -706,6 +709,8 @@ template <unsigned N> u32 sgi_gt1_device::queue_r()
 			finish(N);
 			flush();
 		}
+		if (at_dispatch)
+			m_cont[N] = false;
 		stall(N);
 		return 0;
 	}
@@ -762,6 +767,7 @@ template <unsigned N> u32 sgi_gt1_device::queue_r()
 	if (send >= 0)
 	{
 		// a new command: the last one is finished
+		m_cont[N] = false;
 		if (m_started[N] >= 0)
 		{
 			finish(N);
@@ -769,6 +775,15 @@ template <unsigned N> u32 sgi_gt1_device::queue_r()
 		}
 		m_started[N] = send;
 		m_dispatch[N] = m_dsp[N]->state_int(TMS320C3X_PC) - 1;
+	}
+	else if (at_dispatch && m_started[N] < 0)
+	{
+		/*
+		 * Another command of a send whose last command has finished: it
+		 * has no place in the RE2 output until it takes the turn, so the
+		 * GE5's own RE2 accesses wait until it's done.
+		 */
+		m_cont[N] = true;
 	}
 
 	LOGMASKED(LOG_QUEUE, "dsp%u queue_r 0x%08x\n", N, data);
@@ -1004,6 +1019,22 @@ bool sgi_gt1_device::busy()
 		if (m_run[i] && (!m_stalled[i] || !m_queue[i].empty()))
 			return true;
 	}
+
+	return false;
+}
+
+bool sgi_gt1_device::re_busy()
+{
+	sync_ge();
+	commit();
+	end_sending();
+
+	if (!m_out.empty())
+		return true;
+
+	for (unsigned i = 0; i < DSPS; i++)
+		if (m_run[i] && (!m_queue[i].empty() || m_cont[i]))
+			return true;
 
 	return false;
 }

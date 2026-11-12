@@ -57,8 +57,13 @@ public:
 	// true if it still holds
 	bool drive_while(std::function<bool()> const &cond);
 
-	// RE2 writes from the DSPs are pending: the GE5's own RE2 accesses wait
-	bool re_busy() { sync_ge(); commit(); end_sending(); return !m_out.empty(); }
+	/*
+	 * RE2 writes from the DSPs are pending, or may still come from commands
+	 * sent before (a DSP with words to read, or working on a later command
+	 * of a send whose last command finished, which has no place in the RE2
+	 * output until it takes the turn): the GE5's own RE2 accesses wait.
+	 */
+	bool re_busy();
 
 	// GE5 writes to the RE2, in order with the DSPs' writes
 	void ge_re_w(offs_t offset, u32 data);
@@ -145,6 +150,7 @@ private:
 	std::deque<attotime> m_qtime[DSPS]; // when the GE5 sent each queued word
 	std::deque<u64> m_qseq[DSPS];       // each queued word's place in the GE5's output
 	s64 m_started[DSPS];            // the send the DSP is working on, -1 none
+	bool m_cont[DSPS];              // working on a later command of a finished send
 	u32 m_dispatch[DSPS];           // where the DSP reads a command's first word
 	unsigned m_cur;
 	bool m_new_send;
