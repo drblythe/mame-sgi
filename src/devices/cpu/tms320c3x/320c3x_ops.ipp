@@ -5499,28 +5499,38 @@ void tms320c3x_device::ldizuf_imm(uint32_t op)
 
 /*-----------------------------------------------------*/
 
+/*
+ * A delayed branch: the next three instructions run first, then the branch
+ * is taken. A delay slot instruction whose memory access had to wait (a
+ * device rewinds the PC to it and stops the CPU, as the real chip holds
+ * the access with its ready line) leaves the rest pending: execute_run
+ * finishes them when the CPU runs again, before anything else.
+ */
 inline void tms320c3x_device::execute_delayed(uint32_t newpc)
 {
 	m_delayed = true;
+	m_delay_slots = 3;
+	m_delay_pc = newpc;
+	run_delay_slots();
+}
 
-	if (!debugger_enabled())
+void tms320c3x_device::run_delay_slots()
+{
+	while (m_delay_slots)
 	{
+		uint32_t const slot_pc = m_pc;
+		if (debugger_enabled())
+			debugger_instruction_hook(m_pc);
 		execute_one();
-		execute_one();
-		execute_one();
-	}
-	else
-	{
-		debugger_instruction_hook(m_pc);
-		execute_one();
-		debugger_instruction_hook(m_pc);
-		execute_one();
-		debugger_instruction_hook(m_pc);
-		execute_one();
+
+		// rewound: it runs again when the access can complete
+		if (m_pc == slot_pc)
+			return;
+		m_delay_slots--;
 	}
 
-	if (newpc != ~0)
-		m_pc = newpc;
+	if (m_delay_pc != ~0)
+		m_pc = m_delay_pc;
 
 	m_delayed = false;
 	if (m_irq_pending)

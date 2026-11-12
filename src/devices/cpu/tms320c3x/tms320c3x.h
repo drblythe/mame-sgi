@@ -695,6 +695,7 @@ protected:
 	void ldizuf_ind(uint32_t op);
 	void ldizuf_imm(uint32_t op);
 	void execute_delayed(uint32_t newpc);
+	void run_delay_slots();
 	void br_imm(uint32_t op);
 	void brd_imm(uint32_t op);
 	void call_imm(uint32_t op);
@@ -788,6 +789,8 @@ protected:
 	// internal stuff
 	uint16_t            m_irq_state;
 	bool                m_delayed;
+	uint8_t             m_delay_slots;      // delay slots of a delayed branch still to run
+	uint32_t            m_delay_pc;         // its target, ~0 when it isn't taken
 	bool                m_irq_pending;
 	bool                m_is_idling;
 	int                 m_icount;

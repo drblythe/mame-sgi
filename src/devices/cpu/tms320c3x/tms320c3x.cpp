@@ -415,6 +415,8 @@ tms320c3x_device::tms320c3x_device(const machine_config &mconfig, device_type ty
 		m_primary_bus_control(0),
 		m_irq_state(0),
 		m_delayed(false),
+		m_delay_slots(0),
+		m_delay_pc(~0),
 		m_irq_pending(false),
 		m_is_idling(false),
 		m_icount(0),
@@ -557,6 +559,8 @@ void tms320c3x_device::device_start()
 	save_item(NAME(m_primary_bus_control));
 	save_item(NAME(m_irq_state));
 	save_item(NAME(m_delayed));
+	save_item(NAME(m_delay_slots));
+	save_item(NAME(m_delay_pc));
 	save_item(NAME(m_irq_pending));
 	save_item(NAME(m_is_idling));
 	save_item(NAME(m_mcbl_mode));
@@ -629,6 +633,8 @@ void tms320c3x_device::device_reset()
 
 	// reset internal stuff
 	m_delayed = m_irq_pending = m_is_idling = m_is_lopower = false;
+	m_delay_slots = 0;
+	m_delay_pc = ~0;
 }
 
 
@@ -970,6 +976,14 @@ void tms320c3x_device::execute_run()
 		debugger_wait_hook();
 		m_icount = 0;
 		return;
+	}
+
+	// finish a delayed branch whose delay slot had to wait
+	if (m_delay_slots)
+	{
+		run_delay_slots();
+		if (m_delay_slots)
+			return;
 	}
 
 	if (!debugger_enabled())
