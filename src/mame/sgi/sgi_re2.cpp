@@ -832,6 +832,18 @@ u32 sgi_re2_device::pixel() const
 
 	bool const dither = m_reg[REG_ENABDITH] & 1;
 	unsigned const d = matrix[(m_y >> 14) & 3][(m_x >> 14) & 3];
+	/*
+	 * An RGB component is clamped to 0-255: a span's last pixels can be
+	 * iterated slightly past the colours at its edges, and a component
+	 * just below 0 would otherwise wrap to 255 (white or coloured specks
+	 * along dark edges). The geometry engine microcode and the Turbo
+	 * DSP program both leave such values to the RE2.
+	 */
+	auto const clamp = [](u32 acc) -> u32
+	{
+		s32 const c = s32(acc) >> 11;
+		return (c < 0) ? 0U : (c > 0xff) ? 0xffU : u32(c);
+	};
 	auto const component = [dither, d](u32 c)
 	{
 		c &= 0xffU;
@@ -844,17 +856,17 @@ u32 sgi_re2_device::pixel() const
 	{
 	case 0: // rgb
 		if (fb24())
-			return (m_r >> 11 & 0xffU) | (m_g >> 11 & 0xffU) << 8 | (m_b >> 11 & 0xffU) << 16;
+			return clamp(m_r) | clamp(m_g) << 8 | clamp(m_b) << 16;
 		else if (m_enabrgb)
-			return (component(m_b >> 11) & 0xc0U) | (component(m_g >> 11) & 0xe0U) >> 2 | component(m_r >> 11) >> 5;
+			return (component(clamp(m_b)) & 0xc0U) | (component(clamp(m_g)) & 0xe0U) >> 2 | component(clamp(m_r)) >> 5;
 		else
-			return m_r >> 11 & 0xffU;
+			return clamp(m_r);
 
 	case 1: // 12 bit rgb
 		{
-			u32 const r = component(m_r >> 11) >> 4;
-			u32 const g = component(m_g >> 11) >> 4;
-			u32 const b = component(m_b >> 11) >> 4;
+			u32 const r = component(clamp(m_r)) >> 4;
+			u32 const g = component(clamp(m_g)) >> 4;
+			u32 const b = component(clamp(m_b)) >> 4;
 			u32 const n = r | g << 8 | b << 16;
 			return n | n << 4;
 		}
