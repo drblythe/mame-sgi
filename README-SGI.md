@@ -241,6 +241,16 @@ digital audio input and output are not emulated. It has 128 MB of RAM by
 default and takes up to 384 MB (three banks of 4x32M) in Machine
 Configuration.
 
+IRIS GL programs that draw flat-shaded polygons with the Z buffer on show
+them broken on this machine: each triangle comes out as a few rows running
+to the edge of the window, the rest missing. This is a bug in IRIX
+6.5.22's IRIS GL library for the LG1 (`/usr/gfx/arch/IP20LG1MC/libgl.so`
+and `IP20LG1MC32/libgl.so`), not in the emulation: the library's routine
+for these triangles stores two edge slopes and reads one of them back
+twice, so real hardware draws the same. IRIX 5.3's library for the board
+has it right. Gouraud shading, drawing without the Z buffer and OpenGL
+are not affected.
+
 ### Indigo R3000
 
 `indigo` is the first IRIS Indigo, the IP12 board: a 33 MHz R3000A with the
