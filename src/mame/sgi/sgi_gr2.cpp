@@ -101,6 +101,7 @@ char const *const hq_name[0x48] =
 // status bits in VERSION
 constexpr u32 STATUS_FIN1 = 1U << 2;
 constexpr u32 STATUS_FIN2 = 1U << 1;
+constexpr u32 STATUS_FIN3 = 1U << 0;
 
 // RAM0 words of GE 0 that stage a GE7 microcode word, and its revision
 constexpr unsigned RAM0_UCODE = 0xf8;
@@ -119,12 +120,14 @@ constexpr unsigned FB_HEIGHT = 1024;
  *            4 control bits, H[23:18] 0x36 GE dispatch
  *   flow:    H[20:16] condition, H[15:13] kind (3 jump, 4 call, 5 return,
  *            6/7 wait while busy), H[12:0] target
- *   MOVE:    H[13:5] destination (< 128: RAM0 word of the GE), H[4:0]
- *            source (0 FIFO data, 4 GE number)
+ *   MOVE:    H[13:5] destination (< 128: RAM0 word of the GE, above: HQ2
+ *            state), H[4:0] source (0 FIFO data, 1 0xffff, 2 0, 4 GE
+ *            number, 5 NUMGE, 16-31 attribute registers 0x140-0x14f)
  *   dispatch: H[15:0] GE microcode address
- *   0x202000 ends the token routine.
+ *   0x202000 ends the token routine, 0x200000 discards a FIFO word.
  */
 constexpr u32 HQ_END_TOKEN = 0x202000;
+constexpr u32 HQ_SKIP = 0x200000;
 
 /*
  * GE7 microword: sequencer part S[25:0] and datapath part D[102:0].
@@ -388,6 +391,9 @@ void sgi_gr2_device::map(address_map &map)
 	map(0x60000, 0x67fff).rw(FUNC(sgi_gr2_device::hqucode_r), FUNC(sgi_gr2_device::hqucode_w));
 	map(0x68000, 0x69fff).rw(FUNC(sgi_gr2_device::ge_r), FUNC(sgi_gr2_device::ge_w));
 	map(0x6a000, 0x6a11f).rw(FUNC(sgi_gr2_device::hq_r), FUNC(sgi_gr2_device::hq_w));
+	map(0x6a120, 0x6bfff).lrw32(
+		NAME([this](offs_t offset) { if (!machine().side_effects_disabled()) LOGMASKED(LOG_UNKNOWN, "read 0x%05x (%s)\n", 0x6a120 + offset * 4, machine().describe_context()); return u32(0); }),
+		NAME([this](offs_t offset, u32 data) { LOGMASKED(LOG_UNKNOWN, "write 0x%05x 0x%08x (%s)\n", 0x6a120 + offset * 4, data, machine().describe_context()); }));
 	// (later entries take precedence over the logged stubs)
 	map(0x6c000, 0x6c7ff).rw(FUNC(sgi_gr2_device::misc_r), FUNC(sgi_gr2_device::misc_w));
 	map(0x6c000, 0x6c00f).r(FUNC(sgi_gr2_device::bdvers_r));
@@ -569,6 +575,10 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 
 	case HQ_FIN2:
 		m_hq[HQ_VERSION] &= ~STATUS_FIN2;
+		break;
+
+	case HQ_FIN3:
+		m_hq[HQ_VERSION] &= ~STATUS_FIN3;
 		break;
 
 	case HQ_GEDMA:
@@ -812,6 +822,17 @@ void sgi_gr2_device::hq_run()
 			continue;
 		}
 
+		if (w == HQ_SKIP)
+		{
+			// discard a FIFO word (the token's own data when unused)
+			if (m_fifo.empty())
+				return;
+			m_fifo.pop_front();
+			m_hq_consumed = true;
+			m_hq_pc++;
+			continue;
+		}
+
 		if (BIT(w, 18, 6) == 0x36)
 		{
 			// GE dispatch: XS has one GE
@@ -856,8 +877,16 @@ void sgi_gr2_device::hq_run()
 					m_fifo.pop_front();
 					m_hq_consumed = true;
 				}
+				else if (src == 1)
+					v = 0xffff; // constant ONE
+				else if (src == 2)
+					v = 0; // constant ZERO
 				else if (src == 4)
 					v = 0; // GE number
+				else if (src == 5)
+					v = m_hq[HQ_NUMGE];
+				else if (src >= 16)
+					v = m_hq_ram[0x140 + src - 16]; // attribute registers
 				else
 					LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: move source %u to 0x%03x\n", m_hq_pc, src, dst);
 
@@ -871,9 +900,12 @@ void sgi_gr2_device::hq_run()
 
 		case 4:
 			// control bits: bit 0 sets finish flag 2 (the routines the host
-			// waits for end with one: 0x601, 0x41f)
+			// waits for end with one: 0x601, 0x41f), bit 1 finish flag 3
+			// (0x603, which X waits for after loading a colour map)
 			if (BIT(w, 0))
 				m_hq[HQ_VERSION] |= STATUS_FIN2;
+			if (BIT(w, 1))
+				m_hq[HQ_VERSION] |= STATUS_FIN3;
 			m_hq_pc++;
 			break;
 
