@@ -7,8 +7,9 @@
  * Board address map (offsets from the board base, 0x1f000000 on the IRIS
  * Indigo):
  *   0x00000-0x1ffff  shared data RAM (shram), 32K words
- *   0x40000-0x407ff  graphics FIFO: a write to 0x40000 + 4 * t enters token t
- *                    with the data word
+ *   0x40000-0x5ffff  graphics FIFO: a write to 0x40000 + 4 * t enters token
+ *                    t[8:0] with the data word; t[14:9] select vertex and
+ *                    data conversion modes
  *   0x60000-0x67fff  HQ2 microcode RAM, one 24-bit word per location
  *   0x68000-0x69fff  GE7 register windows, 0x400 bytes each (eight); a window
  *                    holds the GE's RAM0, 256 words
@@ -387,7 +388,7 @@ void sgi_gr2_device::map(address_map &map)
 	map(0x00000, 0x1ffff).lrw32(
 		NAME([this](offs_t offset) { return m_shram[offset]; }),
 		NAME([this](offs_t offset, u32 data, u32 mem_mask) { COMBINE_DATA(&m_shram[offset]); }));
-	map(0x40000, 0x407ff).rw(FUNC(sgi_gr2_device::fifo_r), FUNC(sgi_gr2_device::fifo_w));
+	map(0x40000, 0x5ffff).rw(FUNC(sgi_gr2_device::fifo_r), FUNC(sgi_gr2_device::fifo_w));
 	map(0x60000, 0x67fff).rw(FUNC(sgi_gr2_device::hqucode_r), FUNC(sgi_gr2_device::hqucode_w));
 	map(0x68000, 0x69fff).rw(FUNC(sgi_gr2_device::ge_r), FUNC(sgi_gr2_device::ge_w));
 	map(0x6a000, 0x6a11f).rw(FUNC(sgi_gr2_device::hq_r), FUNC(sgi_gr2_device::hq_w));
@@ -874,6 +875,8 @@ void sgi_gr2_device::hq_run()
 					if (m_fifo.empty())
 						return; // wait for data
 					v = m_fifo.front().second;
+					if (m_fifo.front().first >> 9)
+						LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: data 0x%08x with FIFO modifiers 0x%04x\n", m_hq_pc, v, m_fifo.front().first & ~0x1ffU);
 					m_fifo.pop_front();
 					m_hq_consumed = true;
 				}
