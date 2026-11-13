@@ -318,6 +318,13 @@ especially with Turbo, runs below real time on a typical host. The raster
 engine fills pixels in no emulated time, so filled polygons draw faster
 than on the real board.
 
+Moving the window of a Z-buffered GL program while it is drawing a frame
+can leave that one frame with back faces showing through: IRIX copies the
+window's colour to its new place, not its Z values, and the program
+finishes the frame there. The next frame is right. The real machine does
+the same; it shows most with slow scenes such as powerflip's larger
+models.
+
 A new NVRAM starts with an Ethernet address, which a real board has from
 the factory (4D/35 08:00:69:12:34:59, 4D/20 and 4D/25 08:00:69:12:34:5a),
 and the console on the screen; `setenv console d` in the Command Monitor

@@ -24,7 +24,8 @@ save state fixes for all of them.
   on the 24-bit board the pictures match the Indy's, except where the GR1
   itself differs (no two-sided lighting or spotlights, local light
   attenuation capped at 1). With Turbo, drawing runs in parallel on the
-  DSPs, at SGI's rated vector speed. Audio, SCSI disks, CD-ROM, Ethernet,
+  DSPs, at SGI's rated vector speed. SGI's IRIS GL demos such as
+  Ideas in Motion and powerflip run, with Turbo too. Audio, SCSI disks, CD-ROM, Ethernet,
   four serial ports and save states work. It starts PROM 4.0.1 Rev C: Rev
   D has no GR1 console. Not marked as having imperfect graphics, so MAME
   shows no warning screen. See [README-SGI.md](README-SGI.md).
