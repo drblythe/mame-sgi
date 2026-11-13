@@ -153,6 +153,11 @@ private:
 	bool m_dma_write;                 // host to frame buffer
 	int m_dma_x, m_dma_y;             // next DMA pixel
 
+	// shared-RAM <-> RE3 data funnel
+	u32 m_funnel_count;               // words - 1
+	u32 m_funnel_addr;                // shared-RAM address
+	int m_funnel_armed;               // -1 idle, 0 RE3 to shram, 1 shram to RE3
+
 	// XMAP5s: identical copies (the board splits pixels among five)
 	struct xmap5_state
 	{

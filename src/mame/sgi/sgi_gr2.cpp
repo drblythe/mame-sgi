@@ -139,7 +139,10 @@ constexpr u32 HQ_SKIP = 0x200000;
  *   S[21:16] shared-RAM access: bit 5 direction (1 read, 0 write O),
  *            bit 3 absolute address S[15:0], bits 2-0 the pointer update
  *            after the access (7 increment, 6 none, 1 pointer = base +
- *            S[15:0], 3 base = pointer = S[15:0])
+ *            S[15:0], 3 base = pointer = S[15:0]); except the data funnel
+ *            between shared RAM and the RE3's open DMA span: 0x05 count - 1
+ *            = O, 0x03/0x04 shared-RAM address = O, 0x35 start (S[1]
+ *            shared RAM, S[0] host, S[3] to the RE3), 0x34 wait
  *   S[15:0]  branch target, shared-RAM address or offset
  */
 inline u32 dbits(u32 const *d, unsigned hi, unsigned lo)
@@ -328,6 +331,9 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_dma_write));
 	save_item(NAME(m_dma_x));
 	save_item(NAME(m_dma_y));
+	save_item(NAME(m_funnel_count));
+	save_item(NAME(m_funnel_addr));
+	save_item(NAME(m_funnel_armed));
 }
 
 void sgi_gr2_device::device_post_load()
@@ -371,6 +377,9 @@ void sgi_gr2_device::device_reset()
 	m_dma_active = false;
 	m_dma_write = false;
 	m_dma_x = m_dma_y = 0;
+	m_funnel_count = 0;
+	m_funnel_addr = 0;
+	m_funnel_armed = -1;
 
 	for (xmap5_state &x : m_xmap)
 	{
@@ -1293,10 +1302,39 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	g.gbus[0] = g.gbus[1];
 	g.gbus[1] = dv;
 
-	// shared-RAM write and pointer update
-	if (!(mem & 0x20))
+	// shared-RAM write and pointer update; codes 0x03-0x05 and 0x34/0x35
+	// drive the shared-RAM <-> RE3 data funnel instead
+	if (mem == 0x05)
+		m_funnel_count = ov;
+	else if (mem == 0x03 || mem == 0x04)
+		m_funnel_addr = ov;
+	else if (mem == 0x35)
+	{
+		// S[1] the shared-RAM funnel (S[0] is the host's, through gedma)
+		if (BIT(addr, 1))
+			m_funnel_armed = BIT(addr, 3) ? 1 : 0;
+	}
+	else if (mem == 0x34)
+	{
+		// wait for the funnel: it runs when its registers are all set
+		if (m_funnel_armed >= 0)
+		{
+			bool const to_re3 = m_funnel_armed;
+			m_funnel_armed = -1;
+			LOGMASKED(LOG_RE3, "funnel %s shram 0x%04x count %u\n", to_re3 ? "to RE3 from" : "from RE3 to", m_funnel_addr, m_funnel_count + 1);
+			for (u32 i = 0; i <= m_funnel_count && m_dma_active; i++)
+			{
+				u32 &word = m_shram[(m_funnel_addr + i) & (SHRAM_WORDS - 1)];
+				if (to_re3)
+					re3_dma(word);
+				else
+					word = re3_dma(0);
+			}
+		}
+	}
+	else if (!(mem & 0x20))
 		m_shram[g.ptr & (SHRAM_WORDS - 1)] = ov;
-	if (mem != 0x3f)
+	if (mem != 0x3f && !(mem >= 0x03 && mem <= 0x05) && mem != 0x34 && mem != 0x35)
 	{
 		switch (mem & 7)
 		{
