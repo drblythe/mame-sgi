@@ -88,6 +88,7 @@ private:
 	bool m_gdma_last;  // last descriptor of the transfer
 	u32 m_gdma_addr;   // buffer address
 	u32 m_gdma_count;  // bytes remaining
+	u32 m_gdma_gio;    // graphics register address, 0 for the GR1 path
 };
 
 DECLARE_DEVICE_TYPE(SGI_PIC1, sgi_pic1_device)

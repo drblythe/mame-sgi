@@ -14,7 +14,11 @@
  *                    holds the GE's RAM0, 256 words
  *   0x6a000-0x6a11f  HQ2 registers
  *   0x6c000-0x6c00f  board straps RD0-RD3
- *   0x6c020-0x6c7ff  clock, VC1 (0x6c040), DACs, XMAP5s, RE3
+ *   0x6c020          clock
+ *   0x6c040-0x6c05b  VC1
+ *   0x6c0a0-0x6c0ff  Bt457 DACs (red, green, blue)
+ *   0x6c100-0x6c1bf  XMAP5s (five, then all at once)
+ *   0x6c200-          RE3
  *
  * The PROM finds the board by HQ2's MYSTERY register (0xdeadbeef), the
  * number of GE7s by writing and reading back RAM0 in each window, and the
@@ -25,20 +29,36 @@
  * returns S and puts D back in RAM0 0xf8-0xfb, so the loader can check
  * the word it wrote.
  *
- * TODO: the HQ2 command engine and GE sequencer, the GE7 datapath, the
- * RE3, the XMAP5s and the display.
+ * After UNSTALL, the HQ2 command engine runs the token routine whose
+ * address is the token number: it moves FIFO data words into a GE's RAM0
+ * and starts the GE sequencer at a GE microcode address. The GE7 runs one
+ * 103-bit microword per step (ALU, multiplier, three RAMs, sixteen
+ * registers, the shared RAM) and writes the RE3 from its output register.
+ *
+ * No documentation of the HQ2 microword, the GE7 microword or the RE3 is
+ * known; the models here are reconstructed from the microcode itself and
+ * from SGI's diagnostics, which they pass. Unknown codes are logged.
+ *
+ * TODO: multi-GE (Elan) sequencing, DMA, the RE3 beyond spans and
+ * patterns, 24-bit display, cursor.
  */
 
 #include "emu.h"
 #include "sgi_gr2.h"
+
+#include <cmath>
+#include <cstring>
 
 #define LOG_FIFO    (1U << 1)
 #define LOG_HQ      (1U << 2)
 #define LOG_GE      (1U << 3)
 #define LOG_MISC    (1U << 4)
 #define LOG_UCODE   (1U << 5)
+#define LOG_CE      (1U << 6)
+#define LOG_RE3     (1U << 7)
+#define LOG_UNKNOWN (1U << 8)
 
-#define VERBOSE (LOG_GENERAL | LOG_FIFO | LOG_HQ | LOG_MISC)
+#define VERBOSE (LOG_GENERAL | LOG_FIFO | LOG_HQ | LOG_MISC | LOG_RE3 | LOG_UNKNOWN)
 #include "logmacro.h"
 
 DEFINE_DEVICE_TYPE(SGI_GR2, sgi_gr2_device, "sgi_gr2", "SGI GR2 Express graphics")
@@ -78,12 +98,159 @@ char const *const hq_name[0x48] =
 	"refresh",
 };
 
+// status bits in VERSION
+constexpr u32 STATUS_FIN1 = 1U << 2;
+constexpr u32 STATUS_FIN2 = 1U << 1;
+
 // RAM0 words of GE 0 that stage a GE7 microcode word, and its revision
 constexpr unsigned RAM0_UCODE = 0xf8;
 constexpr unsigned RAM0_REVISION = 0xfd;
 
 constexpr unsigned GE_WINDOWS = 8;
 constexpr unsigned GE_UCODE_WORDS = 0x10000;
+constexpr unsigned SHRAM_WORDS = 0x8000;
+
+constexpr unsigned FB_WIDTH = 1280;
+constexpr unsigned FB_HEIGHT = 1024;
+
+/*
+ * HQ2 command-engine microword H[23:0]:
+ *   H[23:21] class: 0/1 flow, 2/3 MOVE (3: more follow in the burst),
+ *            4 control bits, H[23:18] 0x36 GE dispatch
+ *   flow:    H[20:16] condition, H[15:13] kind (3 jump, 4 call, 5 return,
+ *            6/7 wait while busy), H[12:0] target
+ *   MOVE:    H[13:5] destination (< 128: RAM0 word of the GE), H[4:0]
+ *            source (0 FIFO data, 4 GE number)
+ *   dispatch: H[15:0] GE microcode address
+ *   0x202000 ends the token routine.
+ */
+constexpr u32 HQ_END_TOKEN = 0x202000;
+
+/*
+ * GE7 microword: sequencer part S[25:0] and datapath part D[102:0].
+ *   S[25:22] control: 1/5 jump, 2/6 call, 3/7 conditional jump, 4/8
+ *            conditional call (1-4 with one delay slot), 9 return, a end
+ *            of routine (both with one trailing word)
+ *   S[21:16] shared-RAM access: bit 5 direction (1 read, 0 write O),
+ *            bit 3 absolute address S[15:0], bits 2-0 the pointer update
+ *            after the access (7 increment, 6 none, 1 pointer = base +
+ *            S[15:0], 3 base = pointer = S[15:0])
+ *   S[15:0]  branch target, shared-RAM address or offset
+ */
+inline u32 dbits(u32 const *d, unsigned hi, unsigned lo)
+{
+	u64 const v = (u64(d[(lo >> 5) + 1]) << 32) | d[lo >> 5];
+	return u32(v >> (lo & 31)) & u32((1ULL << (hi - lo + 1)) - 1);
+}
+
+// datapath fields
+enum : unsigned
+{
+	D_RE3_GROUP_HI = 101, D_RE3_GROUP_LO = 100,
+	D_RE3_REG_HI = 99, D_RE3_REG_LO = 95,
+	D_RE3_STROBE = 94,
+	D_SORT_HI = 93, D_SORT_LO = 90,
+	D_REGWE_HI = 87, D_REGWE_LO = 86,
+	D_DRIVE_HI = 85, D_DRIVE_LO = 84,
+	D_GBUS_RX1 = 82,
+	D_RAM1WE_HI = 81, D_RAM1WE_LO = 80,
+	D_GBUS_RX2 = 79,
+	D_RAM2WE_HI = 78, D_RAM2WE_LO = 77,
+	D_RAM0WE_HI = 75, D_RAM0WE_LO = 74,
+	D_OLOAD = 73,
+	D_REG_BUS = 72,
+	D_OMPY = 71,
+	D_ALUB_HI = 70, D_ALUB_LO = 68,
+	D_ALUA_HI = 67, D_ALUA_LO = 65,
+	D_MPYB_HI = 64, D_MPYB_LO = 62,
+	D_MPYA_HI = 61, D_MPYA_LO = 59,
+	D_SEL_HI = 57, D_SEL_LO = 51,
+	D_ALUOP_HI = 50, D_ALUOP_LO = 45,
+	D_MPYOP_HI = 44, D_MPYOP_LO = 43,
+	D_RAM1A_HI = 41, D_RAM1A_LO = 37,
+	D_RAM2A_HI = 35, D_RAM2A_LO = 31,
+	D_RAM0A_HI = 30, D_RAM0A_LO = 24,
+	D_REGW_HI = 23, D_REGW_LO = 20,
+	D_ALUBR_HI = 15, D_ALUBR_LO = 12,
+	D_ALUAR_HI = 11, D_ALUAR_LO = 8,
+	D_MPYBR_HI = 7, D_MPYBR_LO = 4,
+	D_MPYAR_HI = 3, D_MPYAR_LO = 0,
+};
+
+enum flag : u8 { F_N = 1, F_Z = 2, F_P = 4, F_MN = 8, F_MZ = 16 };
+
+// reciprocal and reciprocal square root seed ROMs (7-bit mantissas)
+u8 const seed_rcp[128] =
+{
+	0x7f, 0x7e, 0x7c, 0x7a, 0x78, 0x76, 0x75, 0x73, 0x71, 0x6f, 0x6d, 0x6c, 0x6a, 0x68, 0x67, 0x65,
+	0x64, 0x62, 0x60, 0x5f, 0x5d, 0x5c, 0x5a, 0x59, 0x58, 0x56, 0x55, 0x53, 0x52, 0x51, 0x4f, 0x4e,
+	0x4d, 0x4c, 0x4a, 0x49, 0x48, 0x47, 0x45, 0x44, 0x43, 0x42, 0x41, 0x40, 0x3f, 0x3d, 0x3c, 0x3b,
+	0x3a, 0x39, 0x38, 0x37, 0x36, 0x35, 0x34, 0x33, 0x32, 0x31, 0x30, 0x2f, 0x2e, 0x2d, 0x2c, 0x2c,
+	0x2b, 0x2a, 0x29, 0x28, 0x27, 0x26, 0x25, 0x25, 0x24, 0x23, 0x22, 0x21, 0x21, 0x20, 0x1f, 0x1e,
+	0x1e, 0x1d, 0x1c, 0x1b, 0x1b, 0x1a, 0x19, 0x18, 0x18, 0x17, 0x16, 0x16, 0x15, 0x14, 0x14, 0x13,
+	0x12, 0x12, 0x11, 0x10, 0x10, 0x0f, 0x0e, 0x0e, 0x0d, 0x0d, 0x0c, 0x0b, 0x0b, 0x0a, 0x0a, 0x09,
+	0x09, 0x08, 0x07, 0x07, 0x06, 0x06, 0x05, 0x05, 0x04, 0x04, 0x03, 0x03, 0x02, 0x02, 0x01, 0x01,
+};
+u8 const seed_rsq[128] =
+{
+	0x35, 0x33, 0x32, 0x30, 0x2f, 0x2e, 0x2d, 0x2b, 0x2a, 0x29, 0x28, 0x27, 0x26, 0x25, 0x23, 0x22,
+	0x21, 0x20, 0x1f, 0x1e, 0x1e, 0x1d, 0x1c, 0x1b, 0x1a, 0x19, 0x18, 0x17, 0x16, 0x16, 0x15, 0x14,
+	0x13, 0x13, 0x12, 0x11, 0x10, 0x10, 0x0f, 0x0e, 0x0e, 0x0d, 0x0c, 0x0b, 0x0b, 0x0a, 0x0a, 0x09,
+	0x08, 0x08, 0x07, 0x07, 0x06, 0x05, 0x05, 0x04, 0x04, 0x03, 0x03, 0x02, 0x02, 0x01, 0x01, 0x00,
+	0x7f, 0x7e, 0x7c, 0x7a, 0x78, 0x76, 0x74, 0x73, 0x71, 0x6f, 0x6e, 0x6c, 0x6a, 0x69, 0x67, 0x66,
+	0x64, 0x63, 0x62, 0x60, 0x5f, 0x5e, 0x5c, 0x5b, 0x5a, 0x59, 0x57, 0x56, 0x55, 0x54, 0x53, 0x52,
+	0x51, 0x4f, 0x4e, 0x4d, 0x4c, 0x4b, 0x4a, 0x49, 0x48, 0x47, 0x46, 0x45, 0x45, 0x44, 0x43, 0x42,
+	0x41, 0x40, 0x3f, 0x3e, 0x3e, 0x3d, 0x3c, 0x3b, 0x3a, 0x3a, 0x39, 0x38, 0x37, 0x37, 0x36, 0x35,
+};
+
+/*
+ * IEEE single arithmetic as the GE7 does it: denormal operands and results
+ * are zero, an infinite or NaN operand gives a NaN.
+ */
+inline float u2f(u32 b) { float f; std::memcpy(&f, &b, 4); return f; }
+inline u32 f2u(float f) { u32 b; std::memcpy(&b, &f, 4); return b; }
+
+inline bool f_special(u32 b) { return ((b >> 23) & 0xff) == 0xff; }
+
+inline double f_value(u32 b)
+{
+	if (!(b & 0x7f800000))
+		return 0.0;
+	return double(u2f(b));
+}
+
+inline u32 f_result(double x)
+{
+	if (x == 0.0)
+		return 0;
+	u32 const r = f2u(float(x));
+	if (!(r & 0x7f800000))
+		return r & 0x80000000; // underflow
+	return r;
+}
+
+inline bool f_isfloat_op(unsigned op)
+{
+	switch (op)
+	{
+	case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 11:
+	case 12: case 13: case 14: case 15: case 20: case 22: case 30: case 31:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/*
+ * RE3 coordinates: IEEE single from the drawing routines, or 12.11 fixed
+ * point biased by 2048 (exponent field 0) from the DMA routines.
+ */
+inline double re3_coord(u32 v)
+{
+	if (!(v & 0x7f800000))
+		return double(v & 0x7fffff) / 2048.0 - 2048.0;
+	return double(u2f(v));
+}
 
 } // anonymous namespace
 
@@ -124,18 +291,34 @@ void sgi_gr2_device::device_add_mconfig(machine_config &config)
 
 void sgi_gr2_device::device_start()
 {
-	m_shram = std::make_unique<u32[]>(0x8000);
+	m_shram = std::make_unique<u32[]>(SHRAM_WORDS);
 	m_hqucode = std::make_unique<u32[]>(0x2000);
 	m_ram0 = std::make_unique<u32[]>(GE_WINDOWS * 256);
 	m_geucode = std::make_unique<u32[]>(GE_UCODE_WORDS * 5);
+	m_fb = std::make_unique<u32[]>(FB_WIDTH * FB_HEIGHT);
 
-	save_pointer(NAME(m_shram), 0x8000);
+	save_pointer(NAME(m_shram), SHRAM_WORDS);
 	save_pointer(NAME(m_hqucode), 0x2000);
 	save_pointer(NAME(m_ram0), GE_WINDOWS * 256);
 	save_pointer(NAME(m_geucode), GE_UCODE_WORDS * 5);
+	save_pointer(NAME(m_fb), FB_WIDTH * FB_HEIGHT);
 	save_item(NAME(m_hq));
 	save_item(NAME(m_misc));
 	save_item(NAME(m_board));
+	save_item(NAME(m_hq_running));
+	save_item(NAME(m_hq_active));
+	save_item(NAME(m_hq_consumed));
+	save_item(NAME(m_hq_pc));
+	save_item(NAME(m_hq_token));
+	save_item(NAME(m_hq_ret));
+	save_item(NAME(m_re3));
+	save_item(NAME(m_re3_armed));
+	save_item(NAME(m_re3_rows));
+	save_item(NAME(m_re3_y));
+	save_item(NAME(m_dma_active));
+	save_item(NAME(m_dma_write));
+	save_item(NAME(m_dma_x));
+	save_item(NAME(m_dma_y));
 }
 
 void sgi_gr2_device::device_reset()
@@ -149,6 +332,40 @@ void sgi_gr2_device::device_reset()
 	// HQ2 revision in VERSION bits 31:23
 	m_hq[HQ_VERSION] = 0;
 	m_hq[HQ_MYSTERY] = 0xdeadbeef;
+
+	m_hq_running = false;
+	m_hq_active = false;
+	m_hq_consumed = false;
+	m_hq_pc = 0;
+	m_hq_token = 0;
+	m_hq_ret = 0;
+
+	for (ge7_state &g : m_ge)
+	{
+		g = ge7_state{};
+		g.base = g.ptr = 0xff;
+	}
+
+	std::fill(&m_re3[0][0], &m_re3[0][0] + 4 * 32, 0);
+	m_re3_armed = false;
+	m_re3_rows = 0;
+	m_re3_y = 0;
+	m_dma_active = false;
+	m_dma_write = false;
+	m_dma_x = m_dma_y = 0;
+
+	for (xmap5_state &x : m_xmap)
+	{
+		x.addr = 0;
+		x.count = 0;
+		std::fill(std::begin(x.misc), std::end(x.misc), 0);
+		std::fill(std::begin(x.mode), std::end(x.mode), 0);
+	}
+	for (bt457_state &d : m_dac)
+	{
+		d.addr = 0;
+		std::fill(std::begin(d.ctrl), std::end(d.ctrl), 0);
+	}
 }
 
 void sgi_gr2_device::map(address_map &map)
@@ -164,19 +381,51 @@ void sgi_gr2_device::map(address_map &map)
 	map(0x6c000, 0x6c7ff).rw(FUNC(sgi_gr2_device::misc_r), FUNC(sgi_gr2_device::misc_w));
 	map(0x6c000, 0x6c00f).r(FUNC(sgi_gr2_device::bdvers_r));
 	// byte registers, one per word, in the word's first byte (bits 31-24
-	// on this big-endian bus)
+	// on this big-endian bus); the SRAM port (+8) takes 16 bits, two bytes
+	// of the VC1's RAM, in bits 31-16
 	map(0x6c040, 0x6c05b).lrw32(
-		NAME([this](offs_t offset) { return u32(m_vc1->read(offset)) << 24; }),
-		NAME([this](offs_t offset, u32 data, u32 mem_mask) { if (ACCESSING_BITS_24_31) m_vc1->write(offset, u8(data >> 24)); }));
-	// XMAP5 input FIFO status (active low: bit 0 not empty, bit 1 under
-	// half full, bit 2 no overflow): writes take effect at once, so it
-	// always reads empty
-	map(0x6c11c, 0x6c11f).select(0x00e0).lr32(NAME([](offs_t offset) { return u32(0x06) << 24; }));
+		NAME([this](offs_t offset, u32 mem_mask)
+		{
+			if (offset == 2 && ACCESSING_BITS_16_23)
+			{
+				u32 const hi = m_vc1->read(offset);
+				return (hi << 24) | (u32(m_vc1->read(offset)) << 16);
+			}
+			return u32(m_vc1->read(offset)) << 24;
+		}),
+		NAME([this](offs_t offset, u32 data, u32 mem_mask)
+		{
+			if (ACCESSING_BITS_24_31)
+				m_vc1->write(offset, u8(data >> 24));
+			if (offset == 2 && ACCESSING_BITS_16_23)
+				m_vc1->write(offset, u8(data >> 16));
+		}));
+	map(0x6c0a0, 0x6c0ff).rw(FUNC(sgi_gr2_device::dac_r), FUNC(sgi_gr2_device::dac_w));
+	map(0x6c100, 0x6c1bf).rw(FUNC(sgi_gr2_device::xmap_r), FUNC(sgi_gr2_device::xmap_w));
 }
 
+/*
+ * Display: 8-bit colour index through the XMAP5 colour map (entries from
+ * 4096) and the DACs' gamma tables.
+ */
 u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect)
 {
-	bitmap.fill(0, cliprect);
+	xmap5_state const &x = m_xmap[0];
+	rgb_t pens[256];
+	for (unsigned i = 0; i < 256; i++)
+	{
+		u8 const *e = x.clut[4096 + i];
+		pens[i] = rgb_t(m_dac[0].ram[e[0]], m_dac[1].ram[e[1]], m_dac[2].ram[e[2]]);
+	}
+
+	for (int y = cliprect.min_y; y <= cliprect.max_y; y++)
+	{
+		// frame buffer rows count up from the bottom of the screen
+		u32 const *src = &m_fb[(FB_HEIGHT - 1 - y) * FB_WIDTH];
+		u32 *dst = &bitmap.pix(y);
+		for (int px = cliprect.min_x; px <= cliprect.max_x; px++)
+			dst[px] = pens[src[px] & 0xff];
+	}
 
 	return 0;
 }
@@ -194,6 +443,7 @@ void sgi_gr2_device::fifo_w(offs_t offset, u32 data)
 	LOGMASKED(LOG_FIFO, "fifo token 0x%03x data 0x%08x (%s)\n", offset, data, machine().describe_context());
 
 	m_fifo.emplace_back(u16(offset), data);
+	hq_run();
 }
 
 u32 sgi_gr2_device::hqucode_r(offs_t offset)
@@ -247,10 +497,6 @@ u32 sgi_gr2_device::hq_r(offs_t offset)
 
 	switch (offset)
 	{
-	case HQ_NUMGE:
-		data = m_hq[HQ_NUMGE];
-		break;
-
 	case HQ_GE7_LOAD_UCODE:
 		// the word at GEPC: its sequencer part, and its datapath part back
 		// in GE 0's RAM0 0xf8-0xfb
@@ -267,11 +513,17 @@ u32 sgi_gr2_device::hq_r(offs_t offset)
 		// not readable (a hardware bug, per the diagnostics)
 		break;
 
+	case HQ_GEDMA:
+		// DMA from the frame buffer
+		if (!machine().side_effects_disabled() && m_dma_active && !m_dma_write)
+			return re3_dma(0);
+		break;
+
 	default:
 		break;
 	}
 
-	if (!machine().side_effects_disabled() && offset != HQ_MYSTERY && offset != HQ_GE7_LOAD_UCODE)
+	if (!machine().side_effects_disabled() && offset != HQ_MYSTERY && offset != HQ_GE7_LOAD_UCODE && offset != HQ_VERSION && offset != HQ_GEDMA)
 		LOGMASKED(LOG_HQ, "hq_r %s 0x%08x (%s)\n", offset < std::size(hq_name) && hq_name[offset] ? hq_name[offset] : "?", data, machine().describe_context());
 
 	return data;
@@ -299,8 +551,26 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 		}
 		return;
 
+	case HQ_FIN1:
+		m_hq[HQ_VERSION] &= ~STATUS_FIN1;
+		break;
+
+	case HQ_FIN2:
+		m_hq[HQ_VERSION] &= ~STATUS_FIN2;
+		break;
+
+	case HQ_GEDMA:
+		// DMA to the frame buffer
+		if (m_dma_active && m_dma_write)
+		{
+			re3_dma(data);
+			return;
+		}
+		break;
+
 	case HQ_UNSTALL:
 		LOGMASKED(LOG_HQ, "unstall (%u tokens queued) (%s)\n", unsigned(m_fifo.size()), machine().describe_context());
+		m_hq_running = true;
 		break;
 
 	default:
@@ -311,6 +581,9 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 
 	if (offset != HQ_GEPC)
 		LOGMASKED(LOG_HQ, "hq_w %s 0x%08x (%s)\n", offset < std::size(hq_name) && hq_name[offset] ? hq_name[offset] : "?", data, machine().describe_context());
+
+	if (offset == HQ_UNSTALL)
+		hq_run();
 }
 
 /*
@@ -342,6 +615,135 @@ u32 sgi_gr2_device::bdvers_r(offs_t offset)
 	return u32(data) << 24;
 }
 
+/*
+ * Bt457 DACs, one per colour, 0x20 bytes apart: address (+0), colour
+ * palette RAM (+4), control registers selected by the address (+8: 4 read
+ * mask, 5 blink mask, 6 command, 7 test) and overlay palette (+0xc).
+ * Palette accesses advance the address.
+ */
+u32 sgi_gr2_device::dac_r(offs_t offset)
+{
+	unsigned const n = offset >> 3;
+	if (n >= 3 || (offset & 4))
+		return 0;
+
+	bt457_state &d = m_dac[n];
+	u8 data = 0;
+	switch (offset & 3)
+	{
+	case 0: data = d.addr; break;
+	case 1:
+		data = d.ram[d.addr];
+		if (!machine().side_effects_disabled())
+			d.addr++;
+		break;
+	case 2: data = (d.addr >= 4 && d.addr <= 7) ? d.ctrl[d.addr - 4] : 0; break;
+	case 3:
+		data = d.ovl[d.addr & 3];
+		if (!machine().side_effects_disabled())
+			d.addr++;
+		break;
+	}
+
+	return u32(data) << 24;
+}
+
+void sgi_gr2_device::dac_w(offs_t offset, u32 data, u32 mem_mask)
+{
+	unsigned const n = offset >> 3;
+	if (n >= 3 || (offset & 4) || !ACCESSING_BITS_24_31)
+		return;
+
+	bt457_state &d = m_dac[n];
+	u8 const v = data >> 24;
+	switch (offset & 3)
+	{
+	case 0: d.addr = v; break;
+	case 1: d.ram[d.addr++] = v; break;
+	case 2: if (d.addr >= 4 && d.addr <= 7) d.ctrl[d.addr - 4] = v; break;
+	case 3: d.ovl[d.addr & 3] = v; d.addr++; break;
+	}
+}
+
+/*
+ * XMAP5s, 0x20 bytes apart, the sixth copy writing all five: misc (+0),
+ * mode (+4), colour map (+8), CRC (+0xc), address low/high (+0x10/0x14),
+ * byte count (+0x18), FIFO status (+0x1c, active low: 0x06 idle). The
+ * address (13 bits) selects the colour-map entry or mode register; colour
+ * entries take three bytes (red, green, blue), then the address advances;
+ * the misc register takes five bytes. Writing the address restarts the
+ * byte count. Byte registers use bits 31-24; mode is a whole word.
+ */
+u32 sgi_gr2_device::xmap_r(offs_t offset)
+{
+	unsigned const n = offset >> 3;
+	if (n >= 5)
+		return 0;
+
+	xmap5_state &x = m_xmap[n];
+	bool const se = !machine().side_effects_disabled();
+	switch (offset & 7)
+	{
+	case 0:
+		{
+			u8 const v = x.misc[x.count % 5];
+			if (se)
+				x.count = (x.count + 1) % 5;
+			return u32(v) << 24;
+		}
+	case 1:
+		return x.mode[x.addr & 0x1f];
+	case 2:
+		{
+			u8 const v = x.clut[x.addr & 0x1fff][x.count % 3];
+			if (se && ++x.count >= 3)
+			{
+				x.count = 0;
+				x.addr = (x.addr + 1) & 0x1fff;
+			}
+			return u32(v) << 24;
+		}
+	case 4: return u32(x.addr & 0xff) << 24;
+	case 5: return u32(x.addr >> 8) << 24;
+	case 7: return u32(0x06) << 24;
+	default: return 0;
+	}
+}
+
+void sgi_gr2_device::xmap_w(offs_t offset, u32 data, u32 mem_mask)
+{
+	unsigned const n = offset >> 3;
+	unsigned const first = (n >= 5) ? 0 : n;
+	unsigned const last = (n >= 5) ? 4 : n;
+	u8 const v = data >> 24;
+
+	for (unsigned i = first; i <= last; i++)
+	{
+		xmap5_state &x = m_xmap[i];
+		switch (offset & 7)
+		{
+		case 0:
+			x.misc[x.count % 5] = v;
+			x.count = (x.count + 1) % 5;
+			break;
+		case 1:
+			x.mode[x.addr & 0x1f] = data;
+			break;
+		case 2:
+			x.clut[x.addr & 0x1fff][x.count % 3] = v;
+			if (++x.count >= 3)
+			{
+				x.count = 0;
+				x.addr = (x.addr + 1) & 0x1fff;
+			}
+			break;
+		case 4: x.addr = (x.addr & 0x1f00) | v; x.count = 0; break;
+		case 5: x.addr = (x.addr & 0x00ff) | ((v & 0x1f) << 8); x.count = 0; break;
+		default: break;
+		}
+	}
+}
+
 u32 sgi_gr2_device::misc_r(offs_t offset)
 {
 	if (!machine().side_effects_disabled())
@@ -355,4 +757,605 @@ void sgi_gr2_device::misc_w(offs_t offset, u32 data, u32 mem_mask)
 	LOGMASKED(LOG_MISC, "misc_w 0x%05x 0x%08x (%s)\n", 0x6c000 + offset * 4, data, machine().describe_context());
 
 	COMBINE_DATA(&m_misc[offset]);
+}
+
+/*
+ * HQ2 command engine. Runs token routines while FIFO data lasts; a MOVE
+ * from an empty FIFO waits for the host's next write. GE routines run to
+ * completion when dispatched.
+ */
+void sgi_gr2_device::hq_run()
+{
+	if (!m_hq_running)
+		return;
+
+	for (unsigned steps = 0; steps < 100000; steps++)
+	{
+		if (!m_hq_active)
+		{
+			if (m_fifo.empty())
+				return;
+			m_hq_token = m_fifo.front().first & 0x1ff;
+			m_hq_pc = m_hq_token;
+			m_hq_active = true;
+			m_hq_consumed = false;
+			LOGMASKED(LOG_CE, "token 0x%03x\n", m_hq_token);
+		}
+
+		u32 const w = m_hqucode[m_hq_pc & 0x1fff];
+		unsigned const cls = BIT(w, 21, 3);
+
+		if (w == HQ_END_TOKEN)
+		{
+			if (!m_hq_consumed && !m_fifo.empty())
+				m_fifo.pop_front();
+			m_hq_active = false;
+			continue;
+		}
+
+		if (BIT(w, 18, 6) == 0x36)
+		{
+			// GE dispatch: XS has one GE
+			m_hq_pc++;
+			ge_run(0, u16(w));
+			continue;
+		}
+
+		switch (cls)
+		{
+		case 0: case 1:
+			switch (BIT(w, 13, 3))
+			{
+			case 3: // jump
+				m_hq_pc = BIT(w, 0, 13);
+				break;
+			case 4: // call
+				m_hq_ret = m_hq_pc + 1;
+				m_hq_pc = BIT(w, 0, 13);
+				break;
+			case 5: // return
+				m_hq_pc = m_hq_ret;
+				break;
+			case 6: case 7: // wait while busy: never busy
+			default:
+				LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: flow 0x%06x\n", m_hq_pc, w);
+				m_hq_pc++;
+				break;
+			}
+			break;
+
+		case 2: case 3:
+			{
+				unsigned const src = BIT(w, 0, 5);
+				unsigned const dst = BIT(w, 5, 9);
+				u32 v = 0;
+				if (src == 0)
+				{
+					if (m_fifo.empty())
+						return; // wait for data
+					v = m_fifo.front().second;
+					m_fifo.pop_front();
+					m_hq_consumed = true;
+				}
+				else if (src == 4)
+					v = 0; // GE number
+				else
+					LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: move source %u\n", m_hq_pc, src);
+
+				if (dst < 128)
+					m_ram0[dst] = v;
+				else
+					LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: move to 0x%03x = 0x%08x\n", m_hq_pc, dst, v);
+				m_hq_pc++;
+			}
+			break;
+
+		case 4:
+			// control bits; the diagnostics' FINISH2 token sets finish flag 2
+			if (m_hq_token == 1)
+				m_hq[HQ_VERSION] |= STATUS_FIN2;
+			m_hq_pc++;
+			break;
+
+		default:
+			LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: word 0x%06x\n", m_hq_pc, w);
+			m_hq_pc++;
+			break;
+		}
+	}
+
+	logerror("hq runaway at 0x%04x\n", m_hq_pc);
+	m_hq_active = false;
+}
+
+/*
+ * GE7 sequencer: run from pc until an end of routine (or a return with an
+ * empty stack) and its trailing word have executed.
+ */
+void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
+{
+	std::vector<u16> stack;
+	int pending = -1;      // branch target after a delay slot, 0x10000 = end
+
+	for (unsigned n = 0; n < 1'000'000; n++)
+	{
+		u16 target = 0;
+		int const act = ge_step(ge, pc, stack, target);
+
+		if (pending >= 0)
+		{
+			// this word was a delay slot
+			if (pending == 0x10000)
+				return;
+			pc = u16(pending);
+			pending = -1;
+			continue;
+		}
+
+		switch (act)
+		{
+		case 0: pc++; break;                                 // next
+		case 1: pc = target; break;                          // branch now
+		case 2: pending = target; pc++; break;               // after the slot
+		case 3: pending = 0x10000; pc++; break;              // end after the slot
+		}
+	}
+
+	logerror("ge%u runaway at 0x%04x\n", ge, pc);
+}
+
+/*
+ * One GE7 microword. Returns 0 to continue, 1 to branch to target now, 2
+ * to branch after one delay slot, 3 to end after one trailing word.
+ *
+ * Timing: ALU and multiplier read their operands in the word that names
+ * them and present the result to the next word; conditions test the flags
+ * of the word two before; O captures a result that RAM, shared-RAM, GE-bus
+ * and RE3 writes see two words later. Operand source 4 is the internal
+ * bus as last read from shared RAM. A register write takes the previous
+ * word's ALU result, or with D72 its bus.
+ */
+int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &target)
+{
+	ge7_state &g = m_ge[ge];
+	u32 *const ram0 = &m_ram0[ge * 256];
+	u32 const *const d = &m_geucode[pc * 5];
+	u32 const s = d[4];
+
+	unsigned const ctl = BIT(s, 22, 4);
+	unsigned const mem = BIT(s, 16, 6);
+	u16 const addr = u16(s);
+
+	// shared RAM onto the internal bus
+	if (mem == 0x3f)
+		g.bus = m_shram[addr & (SHRAM_WORDS - 1)];
+	else if (mem & 0x20)
+		g.bus = m_shram[g.ptr & (SHRAM_WORDS - 1)];
+
+	unsigned const sort = dbits(d, D_SORT_HI, D_SORT_LO);
+	unsigned const ram0a = dbits(d, D_RAM0A_HI, D_RAM0A_LO);
+	unsigned const ram1a = dbits(d, D_RAM1A_HI, D_RAM1A_LO);
+	unsigned const ram2a = dbits(d, D_RAM2A_HI, D_RAM2A_LO);
+
+	auto src = [&](unsigned code, u32 regval, bool alu_a) -> u32
+	{
+		if (alu_a && code <= 2 && g.sort_mode == 2)
+		{
+			// triangle sort: vertex k is the one with rank k
+			unsigned const t0 = BIT(g.tsam, 0), t1 = BIT(g.tsam, 1), t2 = BIT(g.tsam, 2);
+			unsigned const rank[3] = { t1 + t2, (1 - t1) + t0, (1 - t2) + (1 - t0) };
+			for (unsigned k = 0; k < 3; k++)
+				if (rank[k] == code)
+				{
+					code = k;
+					break;
+				}
+		}
+		switch (code)
+		{
+		case 0: return ram0[(g.sort_mode == 1) ? (ram0a ^ (g.qsam << 5)) : ram0a];
+		case 1: return g.ram2[ram2a];
+		case 2: return g.ram1[ram1a];
+		case 3: return regval;
+		case 4: case 5: return g.bus;
+		case 6: return g.out;
+		default: return g.mout;
+		}
+	};
+
+	// ALU
+	unsigned const aop = dbits(d, D_ALUOP_HI, D_ALUOP_LO);
+	u32 const a = src(dbits(d, D_ALUA_HI, D_ALUA_LO), g.reg[dbits(d, D_ALUAR_HI, D_ALUAR_LO)], true);
+	u32 const b = src(dbits(d, D_ALUB_HI, D_ALUB_LO), g.reg[dbits(d, D_ALUBR_HI, D_ALUBR_LO)], false);
+	unsigned const sel = dbits(d, D_SEL_HI, D_SEL_LO);
+	u32 r = a;
+	int nin = -1;
+	bool p = false;
+	switch (aop)
+	{
+	case 3: case 8: case 9: // FADD, FSUB, FRSUB
+		if (f_special(a) || f_special(b))
+			r = 0x7fc00000;
+		else if (aop == 3)
+			r = f_result(f_value(a) + f_value(b));
+		else if (aop == 8)
+			r = f_result(f_value(a) - f_value(b));
+		else
+			r = f_result(f_value(b) - f_value(a));
+		break;
+	case 4: r = a; break;                                    // FPASSA
+	case 5: r = a ^ 0x80000000; nin = a >> 31; break;        // FNEGA
+	case 6: r = b; p = true; break;                          // FPASSB
+	case 7: r = b ^ 0x80000000; nin = b >> 31; p = true; break;
+	case 10: case 11: case 30: case 31:                      // FMIN, FMAX, FMINABS, FMAXABS
+		{
+			double qa = f_special(a) ? 0.0 : f_value(a);
+			double qb = f_special(b) ? 0.0 : f_value(b);
+			if (aop >= 30)
+			{
+				qa = std::fabs(qa);
+				qb = std::fabs(qb);
+			}
+			p = (aop == 10 || aop == 30) ? (qb < qa) : (qb > qa);
+			r = p ? b : a;
+		}
+		break;
+	case 12: r = f_result(double(s32(a))); break;            // FLOATA
+	case 13: r = f_result(double(s32(b))); p = true; break;  // FLOATB
+	case 14: case 15:                                        // FIXA, FIXB
+		{
+			double const q = f_special(aop == 14 ? a : b) ? 0.0 : f_value(aop == 14 ? a : b);
+			double const t = std::trunc(q);
+			s32 const v = (t >= 2147483647.0) ? 0x7fffffff : (t <= -2147483648.0) ? s32(0x80000000) : s32(t);
+			r = u32(v);
+			p = aop == 15;
+		}
+		break;
+	case 20: r = a & 0x7fffffff; nin = a >> 31; break;       // FABSA
+	case 22: r = b & 0x7fffffff; nin = b >> 31; p = true; break;
+	case 32: r = ~a; break;
+	case 33: r = a & b; break;
+	case 34: r = a | b; break;
+	case 35: r = a ^ b; break;
+	case 36: r = a & ~b; break;
+	case 37: r = ~a & b; break;
+	case 38: r = a | ~b; break;
+	case 39: r = ~a | b; break;
+	case 40: r = a + b; break;
+	case 41: r = a - b; break;
+	case 42: r = b - a; break;
+	case 44: r = a >> (b & 31); break;                       // SLRREG
+	case 45: r = u32(s32(a) >> (b & 31)); break;             // SARREG
+	case 46: r = a << (b & 31); break;                       // SLLREG
+	case 48: case 49: case 50: case 51:                      // IMIN, IMINABS, IMAX, IMAXABS
+		{
+			s64 va = s32(a), vb = s32(b);
+			if (aop == 49 || aop == 51)
+			{
+				va = std::abs(va);
+				vb = std::abs(vb);
+			}
+			p = (aop <= 49) ? (vb < va) : (vb > va);
+			r = p ? b : a;
+		}
+		break;
+	case 52: r = a; break;
+	case 53: r = u32(-s32(a)); nin = a >> 31; break;
+	case 54: r = u32(std::abs(s32(a))); nin = a >> 31; break;
+	case 55: r = b; p = true; break;
+	case 56: r = u32(-s32(b)); nin = b >> 31; p = true; break;
+	case 57: r = u32(std::abs(s32(b))); nin = b >> 31; p = true; break;
+	case 60: r = a >> BIT(sel, 0, 5); break;                 // SLRBR
+	case 61: r = u32(s32(a) >> BIT(sel, 0, 5)); break;       // SARBR
+	case 62: r = a << BIT(sel, 0, 5); break;                 // SLLBR
+	default:
+		LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: alu op %u\n", ge, pc, aop);
+		break;
+	}
+	bool const fz = (f_isfloat_op(aop)) ? !(r & 0x7fffffff) : !r;
+	bool const fn = (nin >= 0) ? nin : BIT(r, 31);
+
+	// multiplier; B sources 4 and 5 are the seed ROMs, indexed by the B
+	// register port
+	unsigned const mop = dbits(d, D_MPYOP_HI, D_MPYOP_LO);
+	u32 const ma = src(dbits(d, D_MPYA_HI, D_MPYA_LO), g.reg[dbits(d, D_MPYAR_HI, D_MPYAR_LO)], false);
+	unsigned const mbsel = dbits(d, D_MPYB_HI, D_MPYB_LO);
+	u32 const mreg = g.reg[dbits(d, D_MPYBR_HI, D_MPYBR_LO)];
+	u32 mb;
+	if (mbsel == 4)
+		mb = (mreg & 0x80000000) | (((253 - BIT(mreg, 23, 8)) & 0xff) << 23) | (u32(seed_rcp[BIT(mreg, 16, 7)]) << 16);
+	else if (mbsel == 5)
+		mb = (mreg & 0x80000000) | (((190 - (BIT(mreg, 23, 8) + 1) / 2) & 0xff) << 23) | (u32(seed_rsq[BIT(mreg, 17, 7)]) << 16);
+	else
+		mb = src(mbsel, mreg, false);
+	u32 m;
+	bool mz;
+	switch (mop)
+	{
+	case 0: m = u32(s32(ma) * s32(mb)); mz = !m; break;      // IMPY
+	case 1:                                                  // FMPY
+		m = (f_special(ma) || f_special(mb)) ? 0x7fc00000 : f_result(f_value(ma) * f_value(mb));
+		mz = !(m & 0x7fffffff);
+		break;
+	case 2: m = ma; mz = !m; break;                          // MPASSA
+	default: m = mb; mz = !m; break;                         // MPASSB
+	}
+	bool const mn = BIT(m, 31);
+
+	// conditions test the flags of the word two before
+	u8 const ft = g.flags[0];
+	bool const cond_ctl = (ctl >= 3 && ctl <= 4) || (ctl >= 7 && ctl <= 8);
+	bool take = false;
+	if (cond_ctl)
+	{
+		switch (sel)
+		{
+		case 0x60: take = ft & F_N; break;
+		case 0x61: take = ft & (F_N | F_Z); break;
+		case 0x62: take = ft & F_Z; break;
+		case 0x63: take = !(ft & F_N); break;
+		case 0x64: take = !(ft & F_Z); break;
+		case 0x65: take = !(ft & (F_N | F_Z)); break;
+		case 0x66: take = ft & F_MN; break;
+		case 0x67: take = ft & F_MZ; break;
+		case 0x68: take = !(ft & F_MN); break;
+		case 0x69: take = !(ft & F_MZ); break;
+		case 0x6a: take = ft & F_P; break;
+		case 0x6b: take = !(ft & F_P); break;
+		case 0x77: take = true; break;
+		default:
+			LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: condition 0x%02x\n", ge, pc, sel);
+			break;
+		}
+	}
+	else if (BIT(sel, 5, 2) == 3)
+	{
+		// sort hardware: latch the pass flag of the word two before
+		if (sel == 0x73)
+			g.qsam = (ft & F_P) ? 1 : 0;
+		else if (sel == 0x72)
+			g.tsam = ((g.tsam >> 1) | ((ft & F_P) ? 4 : 0)) & 7;
+	}
+	if (sort)
+		g.sort_mode = sort;
+
+	// writes, at the end of the word
+	u32 const ov = g.o;
+	u32 dv = 0;
+	switch (dbits(d, D_DRIVE_HI, D_DRIVE_LO))
+	{
+	case 1: dv = g.ram2[ram2a]; break;
+	case 2: dv = g.ram1[ram1a]; break;
+	case 3: dv = ov; break;
+	}
+	unsigned const regw = dbits(d, D_REGW_HI, D_REGW_LO);
+	switch (dbits(d, D_REGWE_HI, D_REGWE_LO))
+	{
+	case 2: g.reg[regw] = ov; break;
+	case 3: g.reg[regw] = BIT(d[2], D_REG_BUS - 64) ? g.prev_bus : g.out; break;
+	}
+	if (dbits(d, D_RAM0WE_HI, D_RAM0WE_LO) == 3)
+		ram0[ram0a] = ov;
+	switch (dbits(d, D_RAM2WE_HI, D_RAM2WE_LO))
+	{
+	case 1: g.ram2[ram2a] = ram0[ram0a]; break;
+	case 3: g.ram2[ram2a] = ov; break;
+	}
+	if (dbits(d, D_RAM1WE_HI, D_RAM1WE_LO) == 3)
+		g.ram1[ram1a] = ov;
+	// GE-bus receive: a lone GE hears what it drove two words before
+	if (BIT(d[2], D_GBUS_RX2 - 64))
+		g.ram2[ram2a] = g.gbus[0];
+	if (BIT(d[2], D_GBUS_RX1 - 64))
+		g.ram1[ram1a] = g.gbus[0];
+	g.gbus[0] = g.gbus[1];
+	g.gbus[1] = dv;
+
+	// shared-RAM write and pointer update
+	if (!(mem & 0x20))
+		m_shram[g.ptr & (SHRAM_WORDS - 1)] = ov;
+	if (mem != 0x3f)
+	{
+		switch (mem & 7)
+		{
+		case 7: g.ptr++; break;
+		case 6: break;
+		case 1: g.ptr = g.base + addr; break;
+		case 3: g.base = g.ptr = addr; break;
+		default:
+			LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: shared-RAM code 0x%02x\n", ge, pc, mem);
+			break;
+		}
+	}
+
+	if (BIT(d[2], D_RE3_STROBE - 64))
+		re3_write(dbits(d, D_RE3_GROUP_HI, D_RE3_GROUP_LO), dbits(d, D_RE3_REG_HI, D_RE3_REG_LO), ov);
+
+	// O pipeline
+	if (g.o_load)
+	{
+		g.o = g.o_next;
+		g.o_load = false;
+	}
+	if (BIT(d[2], D_OLOAD - 64))
+	{
+		g.o_next = BIT(d[2], D_OMPY - 64) ? m : r;
+		g.o_load = true;
+	}
+
+	g.flags[0] = g.flags[1];
+	g.flags[1] = (fn ? F_N : 0) | (fz ? F_Z : 0) | (p ? F_P : 0) | (mn ? F_MN : 0) | (mz ? F_MZ : 0);
+	g.out = r;
+	g.mout = m;
+	g.prev_bus = g.bus;
+
+	// sequencer
+	switch (ctl)
+	{
+	case 1: case 5:
+		target = addr;
+		return (ctl == 1) ? 2 : 1;
+	case 2: case 6:
+		stack.push_back(pc + ((ctl == 2) ? 2 : 1));
+		target = addr;
+		return (ctl == 2) ? 2 : 1;
+	case 3: case 7:
+		if (!take)
+			return 0;
+		target = addr;
+		return (ctl == 3) ? 2 : 1;
+	case 4: case 8:
+		if (!take)
+			return 0;
+		stack.push_back(pc + ((ctl == 4) ? 2 : 1));
+		target = addr;
+		return (ctl == 4) ? 2 : 1;
+	case 9: case 0xb:
+		if (stack.empty())
+			return 3;
+		target = stack.back();
+		stack.pop_back();
+		return 2;
+	case 0xa:
+		return 3;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * RE3, as far as the textport needs it. Registers known from the PROM's
+ * drawing routines:
+ *   group 1: 0 x start, 1 x end, 3/4 y start - 1, 5 y end (IEEE single)
+ *   group 2: 0 colour (colour index << 11), 0x1e pattern rows, 0x1f
+ *            command
+ *   group 3: 0 plane write mask, 7 mode, 0xf pattern colour
+ *   group 0: pattern data, one row per write, from y end downwards, the
+ *            leftmost pixel in bit 31
+ * A span command (group 2 register 0x1f) fills the span when its colour
+ * (group 2 register 0) follows.
+ */
+void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
+{
+	LOGMASKED(LOG_RE3, "re3 %u.%02x = 0x%08x\n", group, reg, data);
+
+	if (group == 0)
+	{
+		if (reg == 0)
+			re3_pattern(data);
+		else
+			LOGMASKED(LOG_UNKNOWN, "re3 %u.%02x = 0x%08x\n", group, reg, data);
+		return;
+	}
+
+	m_re3[group][reg] = data;
+
+	if (group == 2)
+	{
+		switch (reg)
+		{
+		case 0x1f:
+			m_re3_armed = data == 0;
+			if (BIT(data, 21))
+			{
+				// DMA span, direction from the mode register
+				m_dma_active = true;
+				m_dma_write = BIT(m_re3[3][7], 19);
+				m_dma_x = int(std::ceil(re3_coord(m_re3[1][0])));
+				m_dma_y = int(std::floor(re3_coord(m_re3[1][5])));
+				LOGMASKED(LOG_RE3, "re3 dma %s from %d,%d\n", m_dma_write ? "write" : "read", m_dma_x, m_dma_y);
+			}
+			break;
+		case 0x1e:
+			m_re3_armed = false;
+			m_re3_rows = int(data);
+			m_re3_y = int(std::floor(re3_coord(m_re3[1][5])));
+			break;
+		case 0x00:
+			if (m_re3_armed)
+				re3_fill(data >> 11);
+			m_re3_armed = false;
+			break;
+		}
+	}
+}
+
+void sgi_gr2_device::re3_fill(u32 color)
+{
+	int const x0 = std::max(0, int(std::ceil(re3_coord(m_re3[1][0]))));
+	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::floor(re3_coord(m_re3[1][1]))));
+	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[1][4]))) + 1);
+	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[1][5]))));
+	u32 const mask = m_re3[3][0];
+	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
+
+	for (int y = y0; y <= y1; y++)
+		for (int x = x0; x <= x1; x++)
+		{
+			u32 &px = m_fb[y * FB_WIDTH + x];
+			px = (px & ~mask) | (color & mask);
+		}
+}
+
+void sgi_gr2_device::re3_pattern(u32 bits)
+{
+	if (m_re3_rows <= 0)
+		return;
+	m_re3_rows--;
+
+	int const y = m_re3_y--;
+	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
+	int const x1 = int(std::floor(re3_coord(m_re3[1][1])));
+	int const w = x1 - x0 + 1;
+	if (y < 0 || y >= int(FB_HEIGHT) || w <= 0 || w > 32)
+		return;
+
+	u32 const color = m_re3[3][0xf];
+	u32 const mask = m_re3[3][0];
+	LOGMASKED(LOG_RE3, "re3 row %d-%d,%d bits 0x%08x colour %u\n", x0, x1, y, bits, color);
+	for (int i = 0; i < w; i++)
+	{
+		int const x = x0 + i;
+		if (x < 0 || x >= int(FB_WIDTH) || !BIT(bits, 31 - i))
+			continue;
+		u32 &px = m_fb[y * FB_WIDTH + x];
+		px = (px & ~mask) | (color & mask);
+	}
+}
+
+/*
+ * One DMA pixel, left to right and from the top row down; the span ends
+ * below y start, and finish flag 1 tells the host.
+ */
+u32 sgi_gr2_device::re3_dma(u32 data)
+{
+	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
+	int const x1 = int(std::floor(re3_coord(m_re3[1][1])));
+	int const ylim = int(std::floor(re3_coord(m_re3[1][4])));
+
+	u32 result = 0;
+	if (m_dma_x >= 0 && m_dma_x < int(FB_WIDTH) && m_dma_y >= 0 && m_dma_y < int(FB_HEIGHT))
+	{
+		u32 &px = m_fb[m_dma_y * FB_WIDTH + m_dma_x];
+		if (m_dma_write)
+		{
+			u32 const mask = m_re3[3][0];
+			px = (px & ~mask) | (data & mask);
+		}
+		else
+			result = px;
+	}
+
+	if (++m_dma_x > x1)
+	{
+		m_dma_x = x0;
+		if (--m_dma_y <= ylim)
+		{
+			m_dma_active = false;
+			m_hq[HQ_VERSION] |= STATUS_FIN1;
+			LOGMASKED(LOG_RE3, "re3 dma done\n");
+		}
+	}
+
+	return result;
 }

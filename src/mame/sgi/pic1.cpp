@@ -105,6 +105,7 @@ void sgi_pic1_device::device_start()
 	save_item(NAME(m_gdma_last));
 	save_item(NAME(m_gdma_addr));
 	save_item(NAME(m_gdma_count));
+	save_item(NAME(m_gdma_gio));
 
 	// the bus mapping follows the restored memory configuration
 	machine().save().register_postload(save_prepost_delegate(
@@ -155,6 +156,7 @@ void sgi_pic1_device::device_reset()
 	m_gdma_last = false;
 	m_gdma_addr = 0;
 	m_gdma_count = 0;
+	m_gdma_gio = 0;
 	m_gdma_int_cb(CLEAR_LINE);
 }
 
@@ -261,20 +263,36 @@ void sgi_pic1_device::gdma_next()
 		m_gdma_count = BIT(count, 30) ? 0x1000 : (count & 0xfff);
 		m_gdma_tomem = BIT(count, 13);
 		m_gdma_last = BIT(count, 15);
+		m_gdma_gio = m_bus->read_dword(desc + 0x08);
 		m_dabr = m_bus->read_dword(desc + 0x10);
 
-		LOGMASKED(LOG_GDMA, "graphics dma descriptor 0x%08x address 0x%08x count 0x%x %s%s\n",
-			desc, m_gdma_addr, m_gdma_count, m_gdma_tomem ? "to memory" : "from memory", m_gdma_last ? " last" : "");
+		LOGMASKED(LOG_GDMA, "graphics dma descriptor 0x%08x address 0x%08x count 0x%x %s%s graphics address 0x%08x\n",
+			desc, m_gdma_addr, m_gdma_count, m_gdma_tomem ? "to memory" : "from memory", m_gdma_last ? " last" : "", m_gdma_gio);
 
-		if ((count & ~0x4000'afffU) || m_bus->read_dword(desc + 0x08) || m_bus->read_dword(desc + 0x0c))
+		if ((count & ~0x4000'afffU) || m_bus->read_dword(desc + 0x0c))
 			logerror("graphics dma descriptor 0x%08x unsupported count 0x%08x operand 0x%08x stride/lines 0x%08x\n",
 				desc, count, m_bus->read_dword(desc + 0x08), m_bus->read_dword(desc + 0x0c));
 	}
 }
 
-// write words from memory to the graphics until it is full
+// write words from memory to the graphics until it is full; when the
+// descriptor names a graphics register (GR2's DMA register), move the
+// words through that register, in either direction
 void sgi_pic1_device::gdma_push()
 {
+	while (m_gdma_active && m_gdma_gio)
+	{
+		if (m_gdma_tomem)
+			m_bus->write_dword(m_gdma_addr, m_bus->read_dword(m_gdma_gio));
+		else
+			m_bus->write_dword(m_gdma_gio, m_bus->read_dword(m_gdma_addr));
+		m_gdma_addr += 4;
+		m_gdma_count = (m_gdma_count > 4) ? m_gdma_count - 4 : 0;
+
+		if (!m_gdma_count)
+			gdma_next();
+	}
+
 	while (m_gdma_active && !m_gdma_tomem)
 	{
 		if (m_gdma_full_cb())

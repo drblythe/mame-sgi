@@ -45,6 +45,24 @@ private:
 		BOARD_ELAN = 3,  // four GE7s, 24 bitplanes, Z buffer
 	};
 
+	// one GE7's internal state (RAM0 is in m_ram0, visible to the host)
+	struct ge7_state
+	{
+		u32 reg[16];
+		u32 ram1[32];
+		u32 ram2[32];
+		u32 base, ptr;     // shared-RAM base and pointer
+		u32 bus;           // internal bus (shared-RAM read data)
+		u32 prev_bus;      // the bus in the previous word
+		u32 out, mout;     // ALU and multiplier results of the previous word
+		u32 o;             // output register O
+		u32 o_next;        // O after the next word, when o_load
+		bool o_load;
+		u8 flags[2];       // N, Z, P, MN, MZ of the last two words
+		u32 gbus[2];       // GE-bus data driven in the last two words
+		u8 sort_mode, qsam, tsam;
+	};
+
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect);
 
 	// host access
@@ -57,8 +75,21 @@ private:
 	u32 hq_r(offs_t offset);
 	void hq_w(offs_t offset, u32 data, u32 mem_mask);
 	u32 bdvers_r(offs_t offset);
+	u32 dac_r(offs_t offset);
+	void dac_w(offs_t offset, u32 data, u32 mem_mask);
+	u32 xmap_r(offs_t offset);
+	void xmap_w(offs_t offset, u32 data, u32 mem_mask);
 	u32 misc_r(offs_t offset);
 	void misc_w(offs_t offset, u32 data, u32 mem_mask);
+
+	// HQ2 command engine, GE7s and RE3
+	void hq_run();
+	void ge_run(unsigned ge, u16 pc);
+	int ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &target);
+	void re3_write(unsigned group, unsigned reg, u32 data);
+	void re3_fill(u32 color);
+	void re3_pattern(u32 bits);
+	u32 re3_dma(u32 data);
 
 	unsigned ges() const { return m_board == BOARD_ELAN ? 4 : 1; }
 
@@ -79,7 +110,47 @@ private:
 
 	u32 m_hq[0x48];                   // HQ2 registers 0x6a000-0x6a11f
 	std::deque<std::pair<u16, u32>> m_fifo; // token, data
-	u32 m_misc[0x200];                // clock, DACs, XMAP5s, RE3: logged stubs
+
+	// command engine
+	bool m_hq_running;                // unstalled
+	bool m_hq_active;                 // inside a token routine
+	bool m_hq_consumed;               // the token's own data word was moved
+	u16 m_hq_pc;
+	u16 m_hq_token;
+	u16 m_hq_ret;
+
+	ge7_state m_ge[4];
+
+	// RE3
+	u32 m_re3[4][32];
+	std::unique_ptr<u32[]> m_fb;      // 1280x1024, 24 bitplanes
+	bool m_re3_armed;                 // a span command waits for its colour
+	int m_re3_rows;                   // pattern rows still to come
+	int m_re3_y;                      // next pattern row
+	bool m_dma_active;                // a DMA span is open
+	bool m_dma_write;                 // host to frame buffer
+	int m_dma_x, m_dma_y;             // next DMA pixel
+
+	// XMAP5s: identical copies (the board splits pixels among five)
+	struct xmap5_state
+	{
+		u16 addr;
+		u8 count;                     // byte within a CLUT entry or misc
+		u8 misc[5];
+		u32 mode[32];
+		u8 clut[0x2000][3];
+	} m_xmap[5];
+
+	// Bt457 DACs: red, green, blue
+	struct bt457_state
+	{
+		u8 addr;
+		u8 ctrl[4];                   // read mask, blink mask, command, test
+		u8 ram[256];
+		u8 ovl[4];
+	} m_dac[3];
+
+	u32 m_misc[0x200];                // clock and other unmodelled registers
 };
 
 DECLARE_DEVICE_TYPE(SGI_GR2, sgi_gr2_device)
