@@ -90,6 +90,9 @@ private:
 	void ge_w(offs_t offset, u32 data, u32 mem_mask);
 	u32 hq_r(offs_t offset);
 	void hq_w(offs_t offset, u32 data, u32 mem_mask);
+	u32 shram_r(offs_t offset);
+	void shram_w(offs_t offset, u32 data, u32 mem_mask);
+	void shram_log_flush();
 	u32 bdvers_r(offs_t offset);
 	u32 dac_r(offs_t offset);
 	void dac_w(offs_t offset, u32 data, u32 mem_mask);
@@ -170,6 +173,13 @@ private:
 	} m_dac[3];
 
 	u32 m_misc[0x200];                // clock and other unmodelled registers
+
+	// host shared-RAM read logging: repeated identical reads (polls) are
+	// counted and logged once
+	offs_t m_shlog_offset;
+	u32 m_shlog_data;
+	std::string m_shlog_context;
+	unsigned m_shlog_count;
 };
 
 DECLARE_DEVICE_TYPE(SGI_GR2, sgi_gr2_device)

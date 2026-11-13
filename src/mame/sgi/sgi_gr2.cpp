@@ -58,8 +58,9 @@
 #define LOG_CE      (1U << 6)
 #define LOG_RE3     (1U << 7)
 #define LOG_UNKNOWN (1U << 8)
+#define LOG_SHRAM   (1U << 9)
 
-#define VERBOSE (LOG_GENERAL | LOG_FIFO | LOG_HQ | LOG_MISC | LOG_RE3 | LOG_UNKNOWN)
+#define VERBOSE (LOG_GENERAL | LOG_FIFO | LOG_HQ | LOG_MISC | LOG_UNKNOWN | LOG_SHRAM)
 #include "logmacro.h"
 
 DEFINE_DEVICE_TYPE(SGI_GR2, sgi_gr2_device, "sgi_gr2", "SGI GR2 Express graphics")
@@ -347,6 +348,8 @@ void sgi_gr2_device::device_reset()
 	m_hq[HQ_VERSION] = 0;
 	m_hq[HQ_MYSTERY] = 0xdeadbeef;
 
+	m_shlog_count = 0;
+
 	m_hq_running = false;
 	m_hq_active = false;
 	m_hq_consumed = false;
@@ -385,9 +388,7 @@ void sgi_gr2_device::device_reset()
 
 void sgi_gr2_device::map(address_map &map)
 {
-	map(0x00000, 0x1ffff).lrw32(
-		NAME([this](offs_t offset) { return m_shram[offset]; }),
-		NAME([this](offs_t offset, u32 data, u32 mem_mask) { COMBINE_DATA(&m_shram[offset]); }));
+	map(0x00000, 0x1ffff).rw(FUNC(sgi_gr2_device::shram_r), FUNC(sgi_gr2_device::shram_w));
 	map(0x40000, 0x5ffff).rw(FUNC(sgi_gr2_device::fifo_r), FUNC(sgi_gr2_device::fifo_w));
 	map(0x60000, 0x67fff).rw(FUNC(sgi_gr2_device::hqucode_r), FUNC(sgi_gr2_device::hqucode_w));
 	map(0x68000, 0x69fff).rw(FUNC(sgi_gr2_device::ge_r), FUNC(sgi_gr2_device::ge_w));
@@ -448,6 +449,50 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 	return 0;
 }
 
+/*
+ * Host shared-RAM access. With LOG_SHRAM, every write and every changed
+ * read is logged (a poll that reads the same word repeatedly is logged once
+ * with its count), so command/flag/result exchanges show up in the log.
+ */
+void sgi_gr2_device::shram_log_flush()
+{
+	if (m_shlog_count)
+		LOGMASKED(LOG_SHRAM, "sh_r [0x%04x] 0x%08x x%u %s\n", m_shlog_offset, m_shlog_data, m_shlog_count, m_shlog_context);
+	m_shlog_count = 0;
+}
+
+u32 sgi_gr2_device::shram_r(offs_t offset)
+{
+	u32 const data = m_shram[offset];
+
+	if ((VERBOSE & LOG_SHRAM) && !machine().side_effects_disabled())
+	{
+		std::string const context = machine().describe_context();
+		if (m_shlog_count && (offset != m_shlog_offset || data != m_shlog_data || context != m_shlog_context))
+			shram_log_flush();
+		if (!m_shlog_count)
+		{
+			m_shlog_offset = offset;
+			m_shlog_data = data;
+			m_shlog_context = context;
+		}
+		m_shlog_count++;
+	}
+
+	return data;
+}
+
+void sgi_gr2_device::shram_w(offs_t offset, u32 data, u32 mem_mask)
+{
+	if (VERBOSE & LOG_SHRAM)
+	{
+		shram_log_flush();
+		LOGMASKED(LOG_SHRAM, "sh_w [0x%04x] 0x%08x %s\n", offset, data, machine().describe_context());
+	}
+
+	COMBINE_DATA(&m_shram[offset]);
+}
+
 u32 sgi_gr2_device::fifo_r(offs_t offset)
 {
 	if (!machine().side_effects_disabled())
@@ -458,6 +503,8 @@ u32 sgi_gr2_device::fifo_r(offs_t offset)
 
 void sgi_gr2_device::fifo_w(offs_t offset, u32 data)
 {
+	if (VERBOSE & LOG_SHRAM)
+		shram_log_flush();
 	LOGMASKED(LOG_FIFO, "fifo token 0x%03x data 0x%08x (%s)\n", offset, data, machine().describe_context());
 
 	m_fifo.emplace_back(u16(offset), data);
