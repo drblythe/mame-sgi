@@ -59,8 +59,9 @@
 #define LOG_RE3     (1U << 7)
 #define LOG_UNKNOWN (1U << 8)
 #define LOG_SHRAM   (1U << 9)
+#define LOG_XMAP    (1U << 10)
 
-#define VERBOSE (LOG_GENERAL | LOG_FIFO | LOG_HQ | LOG_MISC | LOG_UNKNOWN | LOG_SHRAM)
+#define VERBOSE (LOG_GENERAL | LOG_FIFO | LOG_HQ | LOG_MISC | LOG_UNKNOWN | LOG_SHRAM | LOG_XMAP)
 #include "logmacro.h"
 
 DEFINE_DEVICE_TYPE(SGI_GR2, sgi_gr2_device, "sgi_gr2", "SGI GR2 Express graphics")
@@ -446,6 +447,21 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 		pens[i] = rgb_t(m_dac[0].ram[e[0]], m_dac[1].ram[e[1]], m_dac[2].ram[e[2]]);
 	}
 
+	if ((VERBOSE & LOG_XMAP) && !(screen.frame_number() % 300) && cliprect.min_y == 0)
+	{
+		unsigned hist[4] = { 0, 0, 0, 0 };
+		u32 last = 0;
+		for (unsigned i = 0; i < FB_WIDTH * FB_HEIGHT; i++)
+		{
+			u32 const p = m_fb[i] & 0xff;
+			hist[p == 0 ? 0 : p < 16 ? 1 : p < 128 ? 2 : 3]++;
+			if (p)
+				last = p;
+		}
+		LOGMASKED(LOG_XMAP, "frame %u: pixels 0: %u, 1-15: %u, 16-127: %u, 128-255: %u (last nonzero %u); xmap0 mode[0] 0x%08x\n",
+			unsigned(screen.frame_number()), hist[0], hist[1], hist[2], hist[3], last, m_xmap[0].mode[0]);
+	}
+
 	for (int y = cliprect.min_y; y <= cliprect.max_y; y++)
 	{
 		// frame buffer rows count up from the bottom of the screen
@@ -750,8 +766,14 @@ void sgi_gr2_device::dac_w(offs_t offset, u32 data, u32 mem_mask)
  * byte count (+0x18), FIFO status (+0x1c, active low: 0x06 idle). The
  * address (13 bits) selects the colour-map entry or mode register; colour
  * entries take three bytes (red, green, blue), then the address advances;
- * the misc register takes five bytes. Writing the address restarts the
- * byte count. Byte registers use bits 31-24; mode is a whole word.
+ * mode registers are one word per window ID at address 4 * WID (the
+ * address advances by 4); the misc register takes five bytes. Writing the
+ * address restarts the byte count. Byte registers use bits 31-24.
+ * Mode word: [31:27] pixel page, [26:24] pixel mode (0/1 4-bit buffer 0/1,
+ * 2/3 8-bit, 4/5 12-bit, 6 16-bit, 7 24-bit), [23:20] overlay enables,
+ * [19:18] alternate video, [17:16] PD mode (0 CI, 1 RGB, 2 CI multimap, 3
+ * blackout), [15] pop-up pixel, [14] pop-up over, [13:9] aux page, [8]
+ * underlay enable.
  */
 u32 sgi_gr2_device::xmap_r(offs_t offset)
 {
@@ -771,7 +793,12 @@ u32 sgi_gr2_device::xmap_r(offs_t offset)
 			return u32(v) << 24;
 		}
 	case 1:
-		return x.mode[x.addr & 0x1f];
+		{
+			u32 const v = x.mode[(x.addr >> 2) & 0x1f];
+			if (se)
+				x.addr = (x.addr + 4) & 0x1fff;
+			return v;
+		}
 	case 2:
 		{
 			u8 const v = x.clut[x.addr & 0x1fff][x.count % 3];
@@ -796,6 +823,20 @@ void sgi_gr2_device::xmap_w(offs_t offset, u32 data, u32 mem_mask)
 	unsigned const last = (n >= 5) ? 4 : n;
 	u8 const v = data >> 24;
 
+	if (VERBOSE & LOG_XMAP)
+	{
+		xmap5_state const &x = m_xmap[first];
+		switch (offset & 7)
+		{
+		case 0: LOGMASKED(LOG_XMAP, "xmap%s misc[%u] = 0x%02x\n", (n >= 5) ? "all" : "", x.count % 5, v); break;
+		case 1: LOGMASKED(LOG_XMAP, "xmap%s mode[wid %u] = 0x%08x (%s)\n", (n >= 5) ? "all" : "", (x.addr >> 2) & 0x1f, data, machine().describe_context()); break;
+		case 2:
+			if (x.count == 2)
+				LOGMASKED(LOG_XMAP, "xmap%s clut[0x%04x] = %02x %02x %02x\n", (n >= 5) ? "all" : "", x.addr & 0x1fff, x.clut[x.addr & 0x1fff][0], x.clut[x.addr & 0x1fff][1], v);
+			break;
+		}
+	}
+
 	for (unsigned i = first; i <= last; i++)
 	{
 		xmap5_state &x = m_xmap[i];
@@ -806,7 +847,10 @@ void sgi_gr2_device::xmap_w(offs_t offset, u32 data, u32 mem_mask)
 			x.count = (x.count + 1) % 5;
 			break;
 		case 1:
-			x.mode[x.addr & 0x1f] = data;
+			// one mode register per window ID, at address 4 * WID; the
+			// address advances by 4
+			x.mode[(x.addr >> 2) & 0x1f] = data;
+			x.addr = (x.addr + 4) & 0x1fff;
 			break;
 		case 2:
 			x.clut[x.addr & 0x1fff][x.count % 3] = v;
