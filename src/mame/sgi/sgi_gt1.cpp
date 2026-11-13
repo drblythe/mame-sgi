@@ -967,11 +967,16 @@ template <unsigned N> u32 sgi_gt1_device::turn_r()
 		}
 	}
 
-	// the turn comes once every command before has finished (the read
-	// completes; the DSP waits after it)
+	/*
+	 * The turn comes once every command before has finished. Until then
+	 * the read waits and is run again: the program reads and writes the
+	 * turn register in delay slots of one branch, and the write must not
+	 * follow a read that hasn't got the turn.
+	 */
 	if (m_started[N] >= 0 && m_open[N] == m_started[N] && !preds_done(m_open[N]))
 	{
 		m_turn_wait[N] = true;
+		m_dsp[N]->set_state_int(TMS320C3X_PC, m_dsp[N]->state_int(TMS320C3X_PC) - 1);
 		if (m_running == int(N))
 			m_dsp[N]->stop_run();
 	}
