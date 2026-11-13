@@ -296,6 +296,9 @@ void sgi_gr2_device::device_start()
 	m_ram0 = std::make_unique<u32[]>(GE_WINDOWS * 256);
 	m_geucode = std::make_unique<u32[]>(GE_UCODE_WORDS * 5);
 	m_fb = std::make_unique<u32[]>(FB_WIDTH * FB_HEIGHT);
+	m_gedecode = std::make_unique<ge7_word[]>(GE_UCODE_WORDS);
+	for (unsigned pc = 0; pc < GE_UCODE_WORDS; pc++)
+		ge_decode(pc);
 
 	save_pointer(NAME(m_shram), SHRAM_WORDS);
 	save_pointer(NAME(m_hqucode), 0x2000);
@@ -311,6 +314,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
 	save_item(NAME(m_hq_ret));
+	save_item(NAME(m_hq_ram));
 	save_item(NAME(m_re3));
 	save_item(NAME(m_re3_armed));
 	save_item(NAME(m_re3_rows));
@@ -319,6 +323,12 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_dma_write));
 	save_item(NAME(m_dma_x));
 	save_item(NAME(m_dma_y));
+}
+
+void sgi_gr2_device::device_post_load()
+{
+	for (unsigned pc = 0; pc < GE_UCODE_WORDS; pc++)
+		ge_decode(pc);
 }
 
 void sgi_gr2_device::device_reset()
@@ -339,6 +349,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_pc = 0;
 	m_hq_token = 0;
 	m_hq_ret = 0;
+	std::fill(std::begin(m_hq_ram), std::end(m_hq_ram), 0);
 
 	for (ge7_state &g : m_ge)
 	{
@@ -546,6 +557,7 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 				m_geucode[pc * 5 + i] = m_ram0[RAM0_UCODE + i];
 			m_geucode[pc * 5 + 3] &= 0x7fU;
 			m_geucode[pc * 5 + 4] = data & 0x3ffffffU;
+			ge_decode(pc);
 			LOGMASKED(LOG_UCODE, "geucode[0x%04x] = %02x %08x %08x %08x / %07x\n", pc,
 				m_geucode[pc * 5 + 3], m_geucode[pc * 5 + 2], m_geucode[pc * 5 + 1], m_geucode[pc * 5 + 0], m_geucode[pc * 5 + 4]);
 		}
@@ -777,6 +789,13 @@ void sgi_gr2_device::hq_run()
 				return;
 			m_hq_token = m_fifo.front().first & 0x1ff;
 			m_hq_pc = m_hq_token;
+			if (!m_hqucode[m_hq_pc])
+			{
+				// no routine for this token: taken as a no-op with its data
+				LOGMASKED(LOG_UNKNOWN, "hq token 0x%03x has no routine\n", m_hq_token);
+				m_fifo.pop_front();
+				continue;
+			}
 			m_hq_active = true;
 			m_hq_consumed = false;
 			LOGMASKED(LOG_CE, "token 0x%03x\n", m_hq_token);
@@ -840,19 +859,20 @@ void sgi_gr2_device::hq_run()
 				else if (src == 4)
 					v = 0; // GE number
 				else
-					LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: move source %u\n", m_hq_pc, src);
+					LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: move source %u to 0x%03x\n", m_hq_pc, src, dst);
 
 				if (dst < 128)
 					m_ram0[dst] = v;
 				else
-					LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: move to 0x%03x = 0x%08x\n", m_hq_pc, dst, v);
+					m_hq_ram[dst] = v;
 				m_hq_pc++;
 			}
 			break;
 
 		case 4:
-			// control bits; the diagnostics' FINISH2 token sets finish flag 2
-			if (m_hq_token == 1)
+			// control bits: bit 0 sets finish flag 2 (the routines the host
+			// waits for end with one: 0x601, 0x41f)
+			if (BIT(w, 0))
 				m_hq[HQ_VERSION] |= STATUS_FIN2;
 			m_hq_pc++;
 			break;
@@ -866,6 +886,48 @@ void sgi_gr2_device::hq_run()
 
 	logerror("hq runaway at 0x%04x\n", m_hq_pc);
 	m_hq_active = false;
+}
+
+// extract the fields of the microword at pc
+void sgi_gr2_device::ge_decode(unsigned pc)
+{
+	u32 const *const d = &m_geucode[pc * 5];
+	u32 const s = d[4];
+	ge7_word &w = m_gedecode[pc];
+
+	w.addr = u16(s);
+	w.ctl = BIT(s, 22, 4);
+	w.mem = BIT(s, 16, 6);
+	w.aluop = dbits(d, D_ALUOP_HI, D_ALUOP_LO);
+	w.alua = dbits(d, D_ALUA_HI, D_ALUA_LO);
+	w.alub = dbits(d, D_ALUB_HI, D_ALUB_LO);
+	w.alua_reg = dbits(d, D_ALUAR_HI, D_ALUAR_LO);
+	w.alub_reg = dbits(d, D_ALUBR_HI, D_ALUBR_LO);
+	w.mpyop = dbits(d, D_MPYOP_HI, D_MPYOP_LO);
+	w.mpya = dbits(d, D_MPYA_HI, D_MPYA_LO);
+	w.mpyb = dbits(d, D_MPYB_HI, D_MPYB_LO);
+	w.mpya_reg = dbits(d, D_MPYAR_HI, D_MPYAR_LO);
+	w.mpyb_reg = dbits(d, D_MPYBR_HI, D_MPYBR_LO);
+	w.sel = dbits(d, D_SEL_HI, D_SEL_LO);
+	w.sort = dbits(d, D_SORT_HI, D_SORT_LO);
+	w.ram0a = dbits(d, D_RAM0A_HI, D_RAM0A_LO);
+	w.ram1a = dbits(d, D_RAM1A_HI, D_RAM1A_LO);
+	w.ram2a = dbits(d, D_RAM2A_HI, D_RAM2A_LO);
+	w.regwe = dbits(d, D_REGWE_HI, D_REGWE_LO);
+	w.regw = dbits(d, D_REGW_HI, D_REGW_LO);
+	w.drive = dbits(d, D_DRIVE_HI, D_DRIVE_LO);
+	w.ram0we = dbits(d, D_RAM0WE_HI, D_RAM0WE_LO);
+	w.ram1we = dbits(d, D_RAM1WE_HI, D_RAM1WE_LO);
+	w.ram2we = dbits(d, D_RAM2WE_HI, D_RAM2WE_LO);
+	w.re3_group = dbits(d, D_RE3_GROUP_HI, D_RE3_GROUP_LO);
+	w.re3_reg = dbits(d, D_RE3_REG_HI, D_RE3_REG_LO);
+	w.flags =
+		(BIT(d[2], D_GBUS_RX1 - 64) ? ge7_word::RX1 : 0) |
+		(BIT(d[2], D_GBUS_RX2 - 64) ? ge7_word::RX2 : 0) |
+		(BIT(d[2], D_OLOAD - 64) ? ge7_word::OLOAD : 0) |
+		(BIT(d[2], D_OMPY - 64) ? ge7_word::OMPY : 0) |
+		(BIT(d[2], D_REG_BUS - 64) ? ge7_word::REGBUS : 0) |
+		(BIT(d[2], D_RE3_STROBE - 64) ? ge7_word::RE3 : 0);
 }
 
 /*
@@ -919,12 +981,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 {
 	ge7_state &g = m_ge[ge];
 	u32 *const ram0 = &m_ram0[ge * 256];
-	u32 const *const d = &m_geucode[pc * 5];
-	u32 const s = d[4];
+	ge7_word const &w = m_gedecode[pc];
 
-	unsigned const ctl = BIT(s, 22, 4);
-	unsigned const mem = BIT(s, 16, 6);
-	u16 const addr = u16(s);
+	unsigned const ctl = w.ctl;
+	unsigned const mem = w.mem;
+	u16 const addr = w.addr;
 
 	// shared RAM onto the internal bus
 	if (mem == 0x3f)
@@ -932,10 +993,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	else if (mem & 0x20)
 		g.bus = m_shram[g.ptr & (SHRAM_WORDS - 1)];
 
-	unsigned const sort = dbits(d, D_SORT_HI, D_SORT_LO);
-	unsigned const ram0a = dbits(d, D_RAM0A_HI, D_RAM0A_LO);
-	unsigned const ram1a = dbits(d, D_RAM1A_HI, D_RAM1A_LO);
-	unsigned const ram2a = dbits(d, D_RAM2A_HI, D_RAM2A_LO);
+	unsigned const sort = w.sort;
+	unsigned const ram0a = w.ram0a;
+	unsigned const ram1a = w.ram1a;
+	unsigned const ram2a = w.ram2a;
 
 	auto src = [&](unsigned code, u32 regval, bool alu_a) -> u32
 	{
@@ -964,10 +1025,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	};
 
 	// ALU
-	unsigned const aop = dbits(d, D_ALUOP_HI, D_ALUOP_LO);
-	u32 const a = src(dbits(d, D_ALUA_HI, D_ALUA_LO), g.reg[dbits(d, D_ALUAR_HI, D_ALUAR_LO)], true);
-	u32 const b = src(dbits(d, D_ALUB_HI, D_ALUB_LO), g.reg[dbits(d, D_ALUBR_HI, D_ALUBR_LO)], false);
-	unsigned const sel = dbits(d, D_SEL_HI, D_SEL_LO);
+	unsigned const aop = w.aluop;
+	u32 const a = src(w.alua, g.reg[w.alua_reg], true);
+	u32 const b = src(w.alub, g.reg[w.alub_reg], false);
+	unsigned const sel = w.sel;
 	u32 r = a;
 	int nin = -1;
 	bool p = false;
@@ -1057,10 +1118,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 
 	// multiplier; B sources 4 and 5 are the seed ROMs, indexed by the B
 	// register port
-	unsigned const mop = dbits(d, D_MPYOP_HI, D_MPYOP_LO);
-	u32 const ma = src(dbits(d, D_MPYA_HI, D_MPYA_LO), g.reg[dbits(d, D_MPYAR_HI, D_MPYAR_LO)], false);
-	unsigned const mbsel = dbits(d, D_MPYB_HI, D_MPYB_LO);
-	u32 const mreg = g.reg[dbits(d, D_MPYBR_HI, D_MPYBR_LO)];
+	unsigned const mop = w.mpyop;
+	u32 const ma = src(w.mpya, g.reg[w.mpya_reg], false);
+	unsigned const mbsel = w.mpyb;
+	u32 const mreg = g.reg[w.mpyb_reg];
 	u32 mb;
 	if (mbsel == 4)
 		mb = (mreg & 0x80000000) | (((253 - BIT(mreg, 23, 8)) & 0xff) << 23) | (u32(seed_rcp[BIT(mreg, 16, 7)]) << 16);
@@ -1122,31 +1183,30 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// writes, at the end of the word
 	u32 const ov = g.o;
 	u32 dv = 0;
-	switch (dbits(d, D_DRIVE_HI, D_DRIVE_LO))
+	switch (w.drive)
 	{
 	case 1: dv = g.ram2[ram2a]; break;
 	case 2: dv = g.ram1[ram1a]; break;
 	case 3: dv = ov; break;
 	}
-	unsigned const regw = dbits(d, D_REGW_HI, D_REGW_LO);
-	switch (dbits(d, D_REGWE_HI, D_REGWE_LO))
+	switch (w.regwe)
 	{
-	case 2: g.reg[regw] = ov; break;
-	case 3: g.reg[regw] = BIT(d[2], D_REG_BUS - 64) ? g.prev_bus : g.out; break;
+	case 2: g.reg[w.regw] = ov; break;
+	case 3: g.reg[w.regw] = (w.flags & ge7_word::REGBUS) ? g.prev_bus : g.out; break;
 	}
-	if (dbits(d, D_RAM0WE_HI, D_RAM0WE_LO) == 3)
+	if (w.ram0we == 3)
 		ram0[ram0a] = ov;
-	switch (dbits(d, D_RAM2WE_HI, D_RAM2WE_LO))
+	switch (w.ram2we)
 	{
 	case 1: g.ram2[ram2a] = ram0[ram0a]; break;
 	case 3: g.ram2[ram2a] = ov; break;
 	}
-	if (dbits(d, D_RAM1WE_HI, D_RAM1WE_LO) == 3)
+	if (w.ram1we == 3)
 		g.ram1[ram1a] = ov;
 	// GE-bus receive: a lone GE hears what it drove two words before
-	if (BIT(d[2], D_GBUS_RX2 - 64))
+	if (w.flags & ge7_word::RX2)
 		g.ram2[ram2a] = g.gbus[0];
-	if (BIT(d[2], D_GBUS_RX1 - 64))
+	if (w.flags & ge7_word::RX1)
 		g.ram1[ram1a] = g.gbus[0];
 	g.gbus[0] = g.gbus[1];
 	g.gbus[1] = dv;
@@ -1168,8 +1228,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		}
 	}
 
-	if (BIT(d[2], D_RE3_STROBE - 64))
-		re3_write(dbits(d, D_RE3_GROUP_HI, D_RE3_GROUP_LO), dbits(d, D_RE3_REG_HI, D_RE3_REG_LO), ov);
+	if (w.flags & ge7_word::RE3)
+		re3_write(w.re3_group, w.re3_reg, ov);
 
 	// O pipeline
 	if (g.o_load)
@@ -1177,9 +1237,9 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		g.o = g.o_next;
 		g.o_load = false;
 	}
-	if (BIT(d[2], D_OLOAD - 64))
+	if (w.flags & ge7_word::OLOAD)
 	{
-		g.o_next = BIT(d[2], D_OMPY - 64) ? m : r;
+		g.o_next = (w.flags & ge7_word::OMPY) ? m : r;
 		g.o_load = true;
 	}
 

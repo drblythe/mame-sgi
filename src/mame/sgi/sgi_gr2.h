@@ -34,6 +34,7 @@ protected:
 	virtual ioport_constructor device_input_ports() const override ATTR_COLD;
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
+	virtual void device_post_load() override ATTR_COLD;
 
 private:
 	// the board options, as Machine Configuration offers them
@@ -63,6 +64,21 @@ private:
 		u8 sort_mode, qsam, tsam;
 	};
 
+	// a GE7 microword with its fields extracted
+	struct ge7_word
+	{
+		enum : u8 { RX1 = 1, RX2 = 2, OLOAD = 4, OMPY = 8, REGBUS = 16, RE3 = 32 };
+
+		u16 addr;
+		u8 ctl, mem;
+		u8 aluop, alua, alub, alua_reg, alub_reg;
+		u8 mpyop, mpya, mpyb, mpya_reg, mpyb_reg;
+		u8 sel, sort, ram0a, ram1a, ram2a;
+		u8 regwe, regw, drive, ram0we, ram1we, ram2we;
+		u8 re3_group, re3_reg;
+		u8 flags;
+	};
+
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect);
 
 	// host access
@@ -84,6 +100,7 @@ private:
 
 	// HQ2 command engine, GE7s and RE3
 	void hq_run();
+	void ge_decode(unsigned pc);
 	void ge_run(unsigned ge, u16 pc);
 	int ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &target);
 	void re3_write(unsigned group, unsigned reg, u32 data);
@@ -107,6 +124,7 @@ private:
 	// words (as RAM0 0xf8-0xfb present it, low word first) and the
 	// sequencer part S[25:0] that HQ2 keeps
 	std::unique_ptr<u32[]> m_geucode;
+	std::unique_ptr<ge7_word[]> m_gedecode;
 
 	u32 m_hq[0x48];                   // HQ2 registers 0x6a000-0x6a11f
 	std::deque<std::pair<u16, u32>> m_fifo; // token, data
@@ -118,6 +136,7 @@ private:
 	u16 m_hq_pc;
 	u16 m_hq_token;
 	u16 m_hq_ret;
+	u32 m_hq_ram[0x200];              // MOVE destinations 0x80-0x1ff: HQ2 state
 
 	ge7_state m_ge[4];
 
