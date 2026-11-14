@@ -722,6 +722,7 @@ void sgi_gr2_device::fifo_w(offs_t offset, u32 data)
 		shram_log_flush();
 	LOGMASKED(LOG_FIFO, "fifo token 0x%03x data 0x%08x (%s)\n", offset, data, machine().describe_context());
 
+	if ((offset & 0x1ff) == 0x1f0) m_tt_left = 20000; // TEMP context swap trace
 	if (m_tt_left > 0) { m_tt_left--; logerror("TT fifo %03x %08x\n", offset & 0x1ff, data); } // TEMP
 	m_fifo.emplace_back(u16(offset), data);
 	hq_run();
@@ -1758,6 +1759,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			}
 		}
 	}
+	else if (mem == 0x02)
+	{
+		// the base from the stored value (0x01 sets the pointer from the
+		// bus): the IRIX context swap (token 0x1f0) moves the base to the
+		// new context's shared-RAM slot
+		g.base = sv & 0xffff;
+	}
 	else if (mem >= 0x06 && mem <= 0x10)
 	{
 		// tile funnel parameters (see funnel_tile)
@@ -1777,9 +1785,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	else if (!(mem & 0x20))
 	{
 		if ((g.ptr & 0xffff) >= 0x6450 && (g.ptr & 0xffff) <= 0x6453) { static unsigned n; if (n++ < 60) logerror("TEMPORG sh[%x] = %08x token %03x pc %04x mem %02x\n", g.ptr, sv, m_hq_token, pc, mem); } // TEMP
+		if ((g.ptr & 0xffff) == 0x6427) logerror("TEMP6427 = %08x token %03x pc %04x mem %02x base %x\n", sv, m_hq_token, pc, mem, g.base); // TEMP
 		ge_mem(g.ptr) = sv;
 	}
-	if (mem != 0x3f && mem != 0x01 && !(mem >= 0x03 && mem <= 0x10) && mem != 0x34 && mem != 0x35)
+	if (mem != 0x3f && mem != 0x01 && !(mem >= 0x02 && mem <= 0x10) && mem != 0x34 && mem != 0x35)
 	{
 		switch (mem & 7)
 		{
@@ -1804,7 +1813,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		re3_write(w.re3_group, w.re3_reg, ov);
 
 	if (tmp_tile()) m_tt_left--; // TEMP
-	if (tmp_tile() && ((mem != 0x36 && mem != 0x3f) || (w.flags & ge7_word::RE3))) logerror("TT %03x pc %04x mem %02x imm %04x O %08x out %08x ptr %x base %x\n", m_hq_token, pc, mem, addr, g.o, g.out, g.ptr, g.base); // TEMP
+	if (tmp_tile() && m_hq_token == 0x1f0 && ((pc >= 0x2b14 && pc <= 0x2b24) || (pc >= 0x2bf0 && pc <= 0x2c0f) || (pc >= 0x2b90 && pc <= 0x2b9a))) logerror("TTR pc %04x sv %08x bus %08x r0-f %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n", pc, sv, g.bus, g.reg[0], g.reg[1], g.reg[2], g.reg[3], g.reg[4], g.reg[5], g.reg[6], g.reg[7], g.reg[8], g.reg[9], g.reg[10], g.reg[11], g.reg[12], g.reg[13], g.reg[14], g.reg[15]); // TEMP
+	if (tmp_tile() && (m_hq_token == 0x1f0 || (mem != 0x36 && mem != 0x3f) || (w.flags & ge7_word::RE3))) logerror("TT %03x pc %04x mem %02x imm %04x O %08x out %08x ptr %x base %x\n", m_hq_token, pc, mem, addr, g.o, g.out, g.ptr, g.base); // TEMP
 	// O pipeline
 	if (g.o_load)
 	{
