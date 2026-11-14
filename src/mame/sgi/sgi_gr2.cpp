@@ -149,8 +149,9 @@ constexpr u32 HQ_END_TOKEN = 0x202000;
  *            of routine (both with one trailing word)
  *   S[21:16] shared-RAM access: bit 5 direction (1 read, 0 write),
  *            bit 3 absolute address S[15:0], bits 2-0 the pointer update
- *            after the access (7 increment, 6 none, 1 pointer = base +
- *            S[15:0], 3 base = pointer = S[15:0]); addresses 0x8000 up are
+ *            after the access (7 increment, 0 decrement, 6 none, 1 pointer
+ *            = base + S[15:0], 3 base = pointer = S[15:0]); addresses
+ *            0x8000 up are
  *            a separate tile memory. A write stores O, or with D88 the
  *            register D[19:16]. Except: 0x01 pointer = the internal bus (the
  *            last shared-RAM word read; with D88 the register); the data
@@ -285,8 +286,9 @@ inline bool f_isfloat_op(unsigned op)
  *              row, 1.04 bottom edge, 2.1f = 0, then 2.1e = word count and
  *              the words: four 8-bit pixels each, the first in bits 31-24,
  *              each row starting at the phase byte of a new word
- *   line span  1.00 x, 1.01 row, 0.00/0.08 x/row step (0x8000 = 1),
- *              2.1f = 2, then 1.02 the end on the major axis
+ *   span       1.00 x, 1.01 row, 0.00/0.08 x/row step (0x8000 = 1), 1.02
+ *              the end on the major axis, 2.1f = 2; the first write to
+ *              1.00 or 1.02 after the command starts it (lines, span lists)
  *   tile       a DMA span (2.1f = 0x200000) fed by the GE's tile funnel
  */
 inline bool re3_is_fixed(u32 v)
@@ -1727,6 +1729,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		{
 		case 7: g.ptr++; break;
 		case 6: break;
+		case 0: // after a read the pointer steps back (IRIX spans read the
+			// context's y origin, then the x origin below it)
+			if (mem & 0x20)
+				g.ptr--;
+			else
+				LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: shared-RAM code 0x%02x\n", ge, pc, mem);
+			break;
 		case 1: g.ptr = g.base + addr; break;
 		case 3: if (g.base != addr) logerror("TEMPBASE %x -> %x token %03x pc %04x\n", g.base, addr, m_hq_token, pc); g.base = g.ptr = addr; break; // TEMP
 		default:
@@ -1827,8 +1836,10 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 
 	m_re3[group][reg] = data;
 
-	// an IRIX line span: the command (2.1f = 2) comes before its end (1.02)
-	if (group == 1 && reg == 2 && m_re3_line)
+	// an IRIX span: the first write to x start (1.00) or the end (1.02)
+	// after the command (2.1f = 2) starts it (lines write 1.02 last, the
+	// span list 1.00)
+	if (group == 1 && (reg == 0 || reg == 2) && m_re3_line)
 	{
 		re3_line_fixed();
 		m_re3_line = false;
