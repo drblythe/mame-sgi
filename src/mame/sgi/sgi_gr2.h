@@ -62,6 +62,8 @@ private:
 		u8 flags[2];       // N, Z, P, MN, MZ of the last two words
 		u32 gbus[2];       // GE-bus data driven in the last two words
 		u8 sort_mode, qsam, tsam;
+		u8 vswap, vbase;            // triangle sort: RAM0 slot pair toggle, slot the compares read
+		u8 ra0h[2];                 // RAM0 addresses of the last two words
 		int ram0_wa = -1;  // RAM0 write in the pipeline: address, value
 		u32 ram0_wv = 0;
 	};
@@ -76,6 +78,7 @@ private:
 		u8 aluop, alua, alub, alua_reg, alub_reg;
 		u8 mpyop, mpya, mpyb, mpya_reg, mpyb_reg;
 		u8 sel, sort, ram0a, ram1a, ram2a;
+		u8 d58;
 		u8 regwe, regw, drive, ram0we, ram1we, ram2we;
 		u8 re3_group, re3_reg, store_reg;
 		u8 flags;
@@ -113,6 +116,7 @@ private:
 	void re3_fill(u32 color);
 	void re3_fill_fixed(u32 color);
 	void re3_triangle();
+	void hq_slot(u32 w);
 	u32 re3_colour() const;
 	bool tmp_tile() const { return m_tt_left > 0; } // TEMP
 	mutable int m_tt_left = 0; // TEMP
@@ -170,6 +174,10 @@ private:
 	bool m_hq_consumed;               // the token's own data word was moved
 	u8 m_hq_rel;                      // GE RAM0 word of MOVE destination 0x120
 	unsigned m_hq_vc = 0;              // vertices in the vertex buffer (0-4)
+	bool m_hq_attr_run = false;        // in the attribute sequence
+	u32 m_hq_attr_left = 0;            // active attributes still to run
+	u16 m_hq_attr_ret = 0;             // where the sequence goes on
+	u32 m_hq_attr_ctl = 0;             // the control word that started it
 	u16 m_hq_vlatch = 0;               // routine for USEV vertices (the last LOADV token)
 	u16 m_fifo_vtok = 0;               // token of the vertex being converted
 	u32 m_hq_ctl;                     // the last control word's bits

@@ -371,6 +371,10 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_consumed));
 	save_item(NAME(m_hq_rel));
 	save_item(NAME(m_hq_vc));
+	save_item(NAME(m_hq_attr_run));
+	save_item(NAME(m_hq_attr_left));
+	save_item(NAME(m_hq_attr_ret));
+	save_item(NAME(m_hq_attr_ctl));
 	save_item(NAME(m_hq_vlatch));
 	save_item(NAME(m_fifo_vtok));
 	save_item(NAME(m_hq_ctl));
@@ -432,6 +436,8 @@ void sgi_gr2_device::device_reset()
 	m_hq_rel = 0;
 	m_hq_vc = 0;
 	m_hq_vlatch = 0;
+	m_hq_attr_run = false;
+	m_hq_attr_left = 0;
 	m_hq_ctl = 0;
 	m_hq_disp = 0;
 	m_hq_moved = false;
@@ -1314,6 +1320,17 @@ void sgi_gr2_device::hq_run()
 		switch (cls)
 		{
 		case 0: case 1:
+			if (BIT(w, 16, 5) >= 2 && BIT(w, 16, 5) <= 7)
+			{
+				// a status bit test: condition c, bit k (the kind field),
+				// is HQ register 0x180 + 8c + k (0x180-0x18f the active
+				// attributes, 0x190 attribute state, 0x1a0-0x1af the vertex
+				// flags: 0x1a1 a vertex sent, 0x1a8 buffer full); the word
+				// jumps when it is set (IDE active attribute test, the
+				// IRIX polygon vertex routines)
+				m_hq_pc = m_hq_ram[0x180 + 8 * BIT(w, 16, 5) + BIT(w, 13, 3)] ? BIT(w, 0, 13) : m_hq_pc + 1;
+				break;
+			}
 			switch (BIT(w, 13, 3))
 			{
 			case 3: // jump
@@ -1401,11 +1418,8 @@ void sgi_gr2_device::hq_run()
 				}
 				else if (src == 3)
 				{
-					// the current state (colour, normal: the attribute
-					// registers) into the vertex slot dst & 0x60 of RAM0
-					for (unsigned i = 0; i < 16; i++)
-						m_ram0[(dst & 0x60) + i] = m_hq_ram[0x140 + i];
-					m_hq_moved = true;
+					// unknown (IRIX, after each vertex's attributes, to
+					// 0x80/0xa0/0xc0/0xe0 by slot); taken as no effect
 					m_hq_pc++;
 					break;
 				}
@@ -1446,47 +1460,7 @@ void sgi_gr2_device::hq_run()
 			break;
 
 		case 4:
-			// control bits: bit 7 without bit 4 moves the relative vector
-			// to RAM0 word 0x20, bit 4 back to word 0 (IRIX: 0x80/0xa0 before
-			// operands its GE routines read from RAM0 0x20 up; 0x90, 0x04
-			// before ones read from 0)
 			m_hq_ctl = BIT(w, 0, 21);
-			{
-				// the vertex buffer: four 0x20-word slots in RAM0 (the
-				// relative vector); bits 7 and 4 together step to the next
-				// slot (after each vertex), bits 4 and 2 empty it (begin
-				// polygon 0x1c, X lines 0x74), bit 4 alone (0x611 after a
-				// dispatch) or bit 2 select slot 0, bit 7 alone slot 1;
-				// 0x100100 loads at the next free slot
-				unsigned const count = m_hq_vc;
-				if ((w & 0x90) == 0x90)
-				{
-					m_hq_vc = std::min(m_hq_vc + 1, 4U);
-					m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
-				}
-				else if ((w & 0x14) == 0x14)
-					m_hq_vc = m_hq_rel = 0;
-				else if (BIT(w, 4))
-					m_hq_rel = 0;
-				else if (BIT(w, 7))
-					m_hq_rel = 0x20;
-				else if (BIT(w, 2))
-					m_hq_rel = 0;
-				if ((w & 0x100100) == 0x100100)
-					m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
-				// bit 15 branches on the number of vertices buffered,
-				// 8 words a case (end polygon: nothing, point, line,
-				// triangle, quad; a vertex: its slot's state copy)
-				if (BIT(w, 15))
-				{
-					if (BIT(w, 0))
-						m_hq[HQ_VERSION] |= STATUS_FIN2;
-					if (BIT(w, 1))
-						m_hq[HQ_VERSION] |= STATUS_FIN3;
-					m_hq_pc += 1 + 8 * count;
-					break;
-				}
-			}
 			// control bits: bit 0 sets finish flag 2 (the routines the host
 			// waits for end with one: 0x601, 0x41f), bit 1 finish flag 3
 			// (0x603, which X waits for after loading a colour map)
@@ -1494,6 +1468,41 @@ void sgi_gr2_device::hq_run()
 				m_hq[HQ_VERSION] |= STATUS_FIN2;
 			if (BIT(w, 1))
 				m_hq[HQ_VERSION] |= STATUS_FIN3;
+			if (BIT(w, 15) && !m_hq_attr_run)
+			{
+				// the attribute sequence: the routine of every active
+				// attribute (HQ register 0x180 + k), from attribute jump
+				// register k, each ending with control bit 16; then on 8
+				// words a vertex slot past this word, and this word's
+				// vertex-buffer control applies after the attributes went
+				// into the current slot
+				m_hq_attr_run = true;
+				m_hq_attr_left = 0;
+				for (unsigned k = 0; k < 16; k++)
+					if (m_hq_ram[0x180 + k])
+						m_hq_attr_left |= 1U << k;
+				m_hq_attr_ret = m_hq_pc + 1 + 8 * m_hq_vc;
+				m_hq_attr_ctl = w;
+			}
+			if (m_hq_attr_run && (BIT(w, 15) || BIT(w, 16)))
+			{
+				if (m_hq_attr_left)
+				{
+					unsigned k = 0;
+					while (!BIT(m_hq_attr_left, k))
+						k++;
+					m_hq_attr_left &= ~(1U << k);
+					m_hq_pc = m_hq[HQ_ATTRJMP + k] & 0x1fff;
+				}
+				else
+				{
+					m_hq_attr_run = false;
+					hq_slot(m_hq_attr_ctl);
+					m_hq_pc = m_hq_attr_ret;
+				}
+				break;
+			}
+			hq_slot(w);
 			m_hq_pc++;
 			break;
 
@@ -1506,6 +1515,33 @@ void sgi_gr2_device::hq_run()
 
 	logerror("hq runaway at 0x%04x\n", m_hq_pc);
 	m_hq_active = false;
+}
+
+/*
+ * The HQ's vertex buffer control (CTL bits): four 0x20-word vertex slots
+ * in GE RAM0, reached through the relative vector. Bits 7 and 4 together
+ * step to the next slot (after each vertex), bits 4 and 2 empty the
+ * buffer (begin polygon 0x1c, X lines 0x74), bit 4 alone (0x611 after a
+ * dispatch) or bit 2 select slot 0, bit 7 alone slot 1; 0x100100 loads at
+ * the next free slot.
+ */
+void sgi_gr2_device::hq_slot(u32 w)
+{
+	if ((w & 0x90) == 0x90)
+	{
+		m_hq_vc = std::min(m_hq_vc + 1, 4U);
+		m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
+	}
+	else if ((w & 0x14) == 0x14)
+		m_hq_vc = m_hq_rel = 0;
+	else if (BIT(w, 4))
+		m_hq_rel = 0;
+	else if (BIT(w, 7))
+		m_hq_rel = 0x20;
+	else if (BIT(w, 2))
+		m_hq_rel = 0;
+	if ((w & 0x100100) == 0x100100)
+		m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
 }
 
 // extract the fields of the microword at pc
@@ -1529,6 +1565,7 @@ void sgi_gr2_device::ge_decode(unsigned pc)
 	w.mpya_reg = dbits(d, D_MPYAR_HI, D_MPYAR_LO);
 	w.mpyb_reg = dbits(d, D_MPYBR_HI, D_MPYBR_LO);
 	w.sel = dbits(d, D_SEL_HI, D_SEL_LO);
+	w.d58 = dbits(d, 58, 58);
 	w.sort = dbits(d, D_SORT_HI, D_SORT_LO);
 	w.ram0a = dbits(d, D_RAM0A_HI, D_RAM0A_LO);
 	w.ram1a = dbits(d, D_RAM1A_HI, D_RAM1A_LO);
@@ -1558,6 +1595,8 @@ void sgi_gr2_device::ge_decode(unsigned pc)
  */
 void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 {
+	// the vertex sort mode lasts for the routine
+	m_ge[ge].sort_mode = 0;
 	std::vector<u16> stack;
 	int pending = -1;      // branch target after a delay slot, 0x10000 = end
 
@@ -1637,17 +1676,26 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 
 	auto src = [&](unsigned code, u32 regval, bool alu_a) -> u32
 	{
-		if (alu_a && code <= 2 && g.sort_mode == 2)
+		if (code <= 2 && g.sort_mode == 2)
 		{
-			// triangle sort: vertex k is the one with rank k
+			// triangle sort (every operand): the three vertex sources
+			// (RAM0, RAM2, RAM1) are read in order of the latched compares;
+			// a vertex moved to another source is read there at the same
+			// offset, RAM0 at the slot the compares read
 			unsigned const t0 = BIT(g.tsam, 0), t1 = BIT(g.tsam, 1), t2 = BIT(g.tsam, 2);
 			unsigned const rank[3] = { t1 + t2, (1 - t1) + t0, (1 - t2) + (1 - t0) };
+			unsigned v = code;
 			for (unsigned k = 0; k < 3; k++)
 				if (rank[k] == code)
 				{
-					code = k;
+					v = k;
 					break;
 				}
+			unsigned const off = ((code == 0) ? ram0a : (code == 1) ? ram2a : ram1a) & 0x1f;
+			if (v != code)
+				return (v == 0) ? ram0[off | g.vbase] : (v == 1) ? g.ram2[off] : g.ram1[off];
+			if (v == 0)
+				return ram0[(ram0a & 0x1f) | ((ram0a & 0x60) ^ g.vswap)];
 		}
 		switch (code)
 		{
@@ -1831,11 +1879,21 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	else if (BIT(sel, 5, 2) == 3)
 	{
 		// sort hardware: latch the pass flag of the word two before
+		// (the triangle latch keeps the RAM0 slot that compare read, with
+		// the pair toggle in effect); 0x6b with D58 toggles the RAM0 slot
+		// pair (slot 1 <-> 3) for the next triangle of a quad
 		if (sel == 0x73)
 			g.qsam = (ft & F_P) ? 1 : 0;
 		else if (sel == 0x72)
+		{
 			g.tsam = ((g.tsam >> 1) | ((ft & F_P) ? 4 : 0)) & 7;
+			g.vbase = (g.ra0h[0] & 0x60) ^ g.vswap;
+		}
+		else if (sel == 0x6b && w.d58)
+			g.vswap ^= 0x40;
 	}
+	g.ra0h[0] = g.ra0h[1];
+	g.ra0h[1] = ram0a;
 	if (sort)
 		g.sort_mode = sort;
 
@@ -2102,9 +2160,10 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	// GL y top (1.05); not in the one-bit pattern mode (3.07 bits 4-3 = 3)
 	if (group == 1)
 		m_re3_coords |= 1U << reg;
-	if (group == 1 && (m_re3_coords & RE3_RECT) == RE3_RECT && m_re3_armed && BIT(m_re3[3][7], 3, 2) != 3 && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
+	if (group == 1 && reg != 2 && (m_re3_coords & RE3_RECT) == RE3_RECT && m_re3_armed && BIT(m_re3[3][7], 3, 2) != 3 && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 	{
 		m_re3_coords = 0;
+		m_re3_tri = false;
 		re3_fill_fixed(re3_colour());
 		m_re3_armed = false;
 	}
@@ -2123,7 +2182,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			}
 			break;
 		case 0x1f:
-			m_re3_tri = data == 1 && m_hq[HQ_ATTRJMP] == 0x304; // TEMP gate
+			m_re3_tri = data <= 1 && m_hq[HQ_ATTRJMP] == 0x304; // TEMP gate
 			if (data != 0)
 				m_re3_coords = 0;
 			m_re3_count_next = true;
@@ -2207,25 +2266,26 @@ u32 sgi_gr2_device::re3_colour() const
 }
 
 /*
- * The IRIX GL triangle (2.1f = 1): rows from y top (1.05) down to y bottom
- * (1.04), y middle (1.03) where the short side changes edge. Each edge is an
- * x and a change per row down (0x8000 = 1.0): the long edge 1.00 / 0.08 from
- * the top, the upper short edge 1.01 / 0.00 from the top, the lower one
- * 1.02 / 0.10 from the middle. Pixel centres (x + 0.5, row + 0.5) inside
- * [left, right) and (bottom, top] are drawn, in the flat colour.
+ * The IRIX polygon (2.1f = 0 or 1, the side of the long edge): rows from y
+ * top (1.05) down to y bottom (1.03), y middle (1.04) where the short side
+ * changes edge. Each edge is an x and a change per row down (0x8000 =
+ * 1.0): the long edge 1.00 / 0.00 and the upper short edge 1.01 / 0.08
+ * from the top, the lower short edge 1.02 / 0.10 from the middle. Pixel
+ * centres (x + 0.5, row + 0.5) inside [left, right) and (bottom, top] are
+ * drawn, in the flat colour.
  */
 void sgi_gr2_device::re3_triangle()
 {
-	double const ytop = re3_coord(m_re3[1][5]), ybot = re3_coord(m_re3[1][4]), ymid = re3_coord(m_re3[1][3]);
-	double const xa = re3_coord(m_re3[1][0]), sa = s32(m_re3[0][8]) / 32768.0;
-	double const xb = re3_coord(m_re3[1][1]), sb = s32(m_re3[0][0]) / 32768.0;
+	double const ytop = re3_coord(m_re3[1][5]), ymid = re3_coord(m_re3[1][4]), ybot = re3_coord(m_re3[1][3]);
+	double const xa = re3_coord(m_re3[1][0]), sa = s32(m_re3[0][0]) / 32768.0;
+	double const xb = re3_coord(m_re3[1][1]), sb = s32(m_re3[0][8]) / 32768.0;
 	double const xc = re3_coord(m_re3[1][2]), sc = s32(m_re3[0][0x10]) / 32768.0;
 	u32 const color = re3_colour();
 	if (std::isnan(ytop) || std::isnan(ybot) || ytop - ybot > FB_HEIGHT)
 		return;
 	int const rtop = std::min(int(FB_HEIGHT) - 1, int(std::floor(ytop - 0.5)));
 	int const rbot = std::max(0, int(std::floor(ybot - 0.5)) + 1);
-	LOGMASKED(LOG_RE3, "re3 triangle rows %d-%d colour %x\n", rbot, rtop, color);
+	LOGMASKED(LOG_RE3, "re3 polygon rows %d-%d colour %x\n", rbot, rtop, color);
 	for (int r = rtop; r >= rbot; r--)
 	{
 		double const yc = r + 0.5;
