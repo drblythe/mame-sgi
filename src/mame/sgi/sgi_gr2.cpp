@@ -137,8 +137,8 @@ constexpr unsigned FB_HEIGHT = 1024;
  *            puts the relative vector at RAM0 word 0x20, bit 4 at word 0;
  *            0x60 steps to the next GE
  *   dispatch: H[15:0] GE microcode address
- *   0x202000 ends the token routine; 0xa00100 discards the token's own
- *   data word, 0x200000 too unless a MOVE has taken it.
+ *   0x202000 and 0x100000 end the token routine; 0xa00100 discards the
+ *   token's own data word, 0x200000 too unless a MOVE has taken it.
  */
 constexpr u32 HQ_END_TOKEN = 0x202000;
 
@@ -374,6 +374,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
 	save_item(NAME(m_hq_ret));
+	save_item(NAME(m_hq_sp));
 	save_item(NAME(m_hq_ram));
 	save_item(NAME(m_re3));
 	save_item(NAME(m_re3_armed));
@@ -421,7 +422,8 @@ void sgi_gr2_device::device_reset()
 	m_hq_moved = false;
 	m_hq_pc = 0;
 	m_hq_token = 0;
-	m_hq_ret = 0;
+	std::fill(std::begin(m_hq_ret), std::end(m_hq_ret), 0);
+	m_hq_sp = 0;
 	std::fill(std::begin(m_hq_ram), std::end(m_hq_ram), 0);
 
 	for (ge7_state &g : m_ge)
@@ -1106,6 +1108,7 @@ void sgi_gr2_device::hq_run()
 			m_hq_consumed = false;
 			m_hq_rel = 0;
 			m_hq_ctl = 0;
+			m_hq_sp = 0;
 			m_hq_disp = 0;
 			m_hq_moved = false;
 			LOGMASKED(LOG_CE, "token 0x%03x\n", m_hq_token);
@@ -1114,7 +1117,9 @@ void sgi_gr2_device::hq_run()
 		u32 const w = m_hqucode[m_hq_pc & 0x1fff];
 		unsigned const cls = BIT(w, 21, 3);
 
-		if (w == HQ_END_TOKEN)
+		// 0x100000 also ends the routine: in IRIX and the IDE it sits just
+		// before another token's entry point (0x641, 0x705; IDE 0x50b)
+		if (w == HQ_END_TOKEN || w == 0x100000)
 		{
 			if (!m_hq_consumed && !m_fifo.empty())
 				m_fifo.pop_front();
@@ -1193,13 +1198,23 @@ void sgi_gr2_device::hq_run()
 				m_hq_pc = BIT(w, 0, 13);
 				break;
 			case 4: // call
-				m_hq_ret = m_hq_pc + 1;
+				// calls nest (IRIX: a token routine calls 0x257, which calls
+				// 0x26a and 0x285)
+				m_hq_ret[m_hq_sp++ & 7] = m_hq_pc + 1;
 				m_hq_pc = BIT(w, 0, 13);
 				break;
 			case 5: // return (condition 0); with a condition, a conditional
 				// jump, not taken like the other unmodelled conditions
 				if (BIT(w, 16, 5) == 0)
-					m_hq_pc = m_hq_ret;
+				{
+					if (m_hq_sp)
+						m_hq_pc = m_hq_ret[--m_hq_sp & 7];
+					else
+					{
+						LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: return with no call\n", m_hq_pc);
+						m_hq_pc++;
+					}
+				}
 				else
 				{
 					LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: flow 0x%06x\n", m_hq_pc, w);

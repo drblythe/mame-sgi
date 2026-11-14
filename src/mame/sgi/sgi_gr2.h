@@ -155,7 +155,8 @@ private:
 	bool m_hq_moved;                  // a MOVE since the last dispatch
 	u16 m_hq_pc;
 	u16 m_hq_token;
-	u16 m_hq_ret;
+	u16 m_hq_ret[8];                  // HQ2 call stack
+	u8 m_hq_sp;
 	u32 m_hq_ram[0x200];              // MOVE destinations 0x80-0x1ff: HQ2 state
 
 	ge7_state m_ge[4];
