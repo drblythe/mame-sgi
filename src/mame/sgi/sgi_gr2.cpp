@@ -1121,8 +1121,15 @@ void sgi_gr2_device::hq_run()
 				m_hq_ret = m_hq_pc + 1;
 				m_hq_pc = BIT(w, 0, 13);
 				break;
-			case 5: // return
-				m_hq_pc = m_hq_ret;
+			case 5: // return (condition 0); with a condition, a conditional
+				// jump, not taken like the other unmodelled conditions
+				if (BIT(w, 16, 5) == 0)
+					m_hq_pc = m_hq_ret;
+				else
+				{
+					LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: flow 0x%06x\n", m_hq_pc, w);
+					m_hq_pc++;
+				}
 				break;
 			case 6: case 7: // wait while busy: never busy
 			default:
@@ -1553,7 +1560,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	{
 		// S[1] the shared-RAM funnel (S[0] is the host's, through gedma)
 		if (BIT(addr, 1))
+		{
 			m_funnel_armed = BIT(addr, 3) ? 1 : 0;
+			m_funnel_tile = BIT(addr, 6);
+		}
 	}
 	else if (mem == 0x34)
 	{
@@ -1562,19 +1572,26 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		{
 			bool const to_re3 = m_funnel_armed;
 			m_funnel_armed = -1;
-			LOGMASKED(LOG_RE3, "funnel %s shram 0x%04x count %u\n", to_re3 ? "to RE3 from" : "from RE3 to", m_funnel_addr, m_funnel_count + 1);
-			for (u32 i = 0; i <= m_funnel_count && m_dma_active; i++)
+			if (to_re3 && m_funnel_tile)
+				funnel_tile();
+			else
 			{
-				u32 &word = ge_mem(m_funnel_addr + i);
-				if (to_re3)
-					re3_dma(word);
-				else
-					word = re3_dma(0);
+				LOGMASKED(LOG_RE3, "funnel %s shram 0x%04x count %u\n", to_re3 ? "to RE3 from" : "from RE3 to", m_funnel_addr, m_funnel_count + 1);
+				for (u32 i = 0; i <= m_funnel_count && m_dma_active; i++)
+				{
+					u32 &word = ge_mem(m_funnel_addr + i);
+					if (to_re3)
+						re3_dma(word);
+					else
+						word = re3_dma(0);
+				}
 			}
 		}
 	}
-	else if (mem >= 0x06 && mem < 0x10)
+	else if (mem >= 0x06 && mem <= 0x10)
 	{
+		// tile funnel parameters (see funnel_tile)
+		m_funnel_param[mem] = ov;
 		// other codes below 0x10 (the IRIX tile routines use 0x06, 0x08,
 		// 0x0b, 0x0e) are not shared-RAM accesses: they leave shared RAM
 		// and the pointer/base alone
@@ -1582,20 +1599,24 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	}
 	else if (mem == 0x01)
 	{
-		// the pointer from the previous word's ALU result (the IRIX tile
-		// loads point it at the tile memory they allocate)
-		g.ptr = g.out & 0xffff;
+		// the pointer from the internal bus, the last shared-RAM word read
+		// (the IRIX tile loads read the tile's address, then store the tile
+		// there)
+		g.ptr = g.bus & 0xffff;
 	}
 	else if (!(mem & 0x20))
+	{
+		if ((g.ptr & 0xffff) >= 0x6450 && (g.ptr & 0xffff) <= 0x6453) { static unsigned n; if (n++ < 60) logerror("TEMPORG sh[%x] = %08x token %03x pc %04x mem %02x\n", g.ptr, ov, m_hq_token, pc, mem); } // TEMP
 		ge_mem(g.ptr) = ov;
-	if (mem != 0x3f && mem != 0x01 && !(mem >= 0x03 && mem < 0x10) && mem != 0x34 && mem != 0x35)
+	}
+	if (mem != 0x3f && mem != 0x01 && !(mem >= 0x03 && mem <= 0x10) && mem != 0x34 && mem != 0x35)
 	{
 		switch (mem & 7)
 		{
 		case 7: g.ptr++; break;
 		case 6: break;
 		case 1: g.ptr = g.base + addr; break;
-		case 3: g.base = g.ptr = addr; break;
+		case 3: if (g.base != addr) logerror("TEMPBASE %x -> %x token %03x pc %04x\n", g.base, addr, m_hq_token, pc); g.base = g.ptr = addr; break; // TEMP
 		default:
 			LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: shared-RAM code 0x%02x\n", ge, pc, mem);
 			break;
@@ -1605,6 +1626,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	if (w.flags & ge7_word::RE3)
 		re3_write(w.re3_group, w.re3_reg, ov);
 
+	if (tmp_tile() && ((mem != 0x36 && mem != 0x3f) || (w.flags & ge7_word::RE3))) logerror("TT %03x pc %04x mem %02x imm %04x O %08x out %08x ptr %x base %x\n", m_hq_token, pc, mem, addr, g.o, g.out, g.ptr, g.base); // TEMP
 	// O pipeline
 	if (g.o_load)
 	{
@@ -1671,6 +1693,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
  */
 void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 {
+	if (group == 3 && reg != 0x0d && reg != 0x07) { static unsigned n; if (n++ < 300) logerror("TEMPG3 %03x 3.%02x = %08x\n", m_hq_token, reg, data); } // TEMP
+	if (tmp_tile()) logerror("TT %03x re3 %u.%02x = %08x\n", m_hq_token, group, reg, data); // TEMP
 	LOGMASKED(LOG_RE3, "re3 %u.%02x = 0x%08x\n", group, reg, data);
 
 	if (group == 0)
@@ -1686,7 +1710,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 
 	// the IRIX rectangle fill: the command (2.1f = 0) comes first, x start
 	// (1.00) last, and that write starts it
-	if (group == 1 && reg == 0 && m_re3_armed && re3_is_fixed(m_re3[1][5]) && (m_re3[1][5] & 0xff800000))
+	if (group == 1 && reg == 0 && m_re3_armed && re3_is_fixed(m_re3[1][5]) && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 	{
 		re3_fill_fixed(m_re3[2][0] >> 11);
 		m_re3_armed = false;
@@ -1712,7 +1736,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			break;
 		case 0x1e:
 			m_re3_armed = false;
-			if (re3_is_fixed(m_re3[1][5]) && (m_re3[1][5] & 0xff800000))
+			if (re3_is_fixed(m_re3[1][5]) && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 			{
 				// IRIX: the row count (the first write after a command), then
 				// the rows themselves, top down; the microcode writes a fixed
@@ -1769,6 +1793,7 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[1][4]))) + int(FB_HEIGHT));
 	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[1][5]))) + int(FB_HEIGHT) - 1);
 	u32 const mask = m_re3[3][0];
+	{ static unsigned n; if (n++ < 300) logerror("TEMPFILL %d-%d,%d-%d colour %u raw %08x %08x %08x %08x %08x ctx %x: %08x %08x %08x %08x\n", x0, x1, y0, y1, color, m_re3[1][0], m_re3[1][1], m_re3[1][3], m_re3[1][4], m_re3[1][5], m_ge[0].base, ge_mem(m_ge[0].base + 0x2e), ge_mem(m_ge[0].base + 0x2f), ge_mem(m_ge[0].base + 0x30), ge_mem(m_ge[0].base + 0x31)); } // TEMP
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
 
 	for (int y = y0; y <= y1; y++)
@@ -1833,6 +1858,53 @@ void sgi_gr2_device::re3_pattern(u32 bits)
  * One DMA pixel, left to right and from the top row down; the span ends
  * below y start, and finish flag 1 tells the host.
  */
+/*
+ * The tile funnel (funnel start bit 6, the IRIX tile fill 0x141): a DMA
+ * span filled from a tile in the GE's tile memory, four 8-bit pixels a
+ * word, the leftmost in the high byte. Parameters by memory code:
+ * 0x04 the first word (start row, word of the start x), 0x08 the start
+ * row, 0x09 words per tile row - 1, 0x0b tile rows left before the tile
+ * wraps, 0x0d the first row's word for the start x, 0x0a span rows - 1;
+ * RE3 3.07 bits 11:10 the first pixel within the first word.
+ */
+void sgi_gr2_device::funnel_tile()
+{
+	u32 const wpr = m_funnel_param[0x09] + 1;
+	u32 const xoff = m_funnel_addr - m_funnel_param[0x08];
+	u32 const row0 = m_funnel_param[0x0d] - xoff;
+	u32 rowstart = m_funnel_param[0x08];
+	u32 const height = (rowstart - row0) / wpr + m_funnel_param[0x0b] + 1;
+	u32 rowsleft = m_funnel_param[0x0b];
+	unsigned const phase = BIT(m_re3[3][7], 10, 2);
+	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
+	int const x1 = int(std::floor(re3_coord(m_re3[1][1])));
+	int const width = x1 - x0 + 1;
+	LOGMASKED(LOG_RE3, "funnel tile from 0x%04x, %u words a row, %u rows, phase %u\n", m_funnel_addr, wpr, height, phase);
+	{ static unsigned n; if (n++ < 40) logerror("TEMPFT addr %x p08 %x p09 %x p0b %x p0d %x p0a %x wpr %u h %u ph %u x %d-%d dma %d,%d words %08x %08x %08x %08x\n", m_funnel_addr, m_funnel_param[8], m_funnel_param[9], m_funnel_param[0xb], m_funnel_param[0xd], m_funnel_param[0xa], wpr, height, phase, x0, x1, m_dma_x, m_dma_y, ge_mem(row0), ge_mem(row0+1), ge_mem(row0+2), ge_mem(row0+3)); } // TEMP
+
+	for (unsigned rows = 0; m_dma_active && width > 0 && rows < 4096; rows++)
+	{
+		u32 w = rowstart + xoff;
+		unsigned b = phase;
+		for (int i = 0; i < width && m_dma_active; i++)
+		{
+			re3_dma(BIT(ge_mem(w), 24 - 8 * b, 8));
+			if (++b == 4)
+			{
+				b = 0;
+				w = (w - rowstart == wpr - 1) ? rowstart : w + 1;
+			}
+		}
+		if (rowsleft-- == 0)
+		{
+			rowstart = row0;
+			rowsleft = height - 1;
+		}
+		else
+			rowstart += wpr;
+	}
+}
+
 u32 sgi_gr2_device::re3_dma(u32 data)
 {
 	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));

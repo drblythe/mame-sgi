@@ -112,6 +112,7 @@ private:
 	void re3_write(unsigned group, unsigned reg, u32 data);
 	void re3_fill(u32 color);
 	void re3_fill_fixed(u32 color);
+	bool tmp_tile() const { return m_hq_token == 0x13a || m_hq_token == 0x13e || m_hq_token == 0x140 || m_hq_token == 0x141; } // TEMP
 	void ge_flush(unsigned ge);
 	void re3_pattern_fixed(u32 bits);
 	void re3_pattern(u32 bits);
@@ -167,6 +168,9 @@ private:
 	u32 m_funnel_count;               // words - 1
 	u32 m_funnel_addr;                // shared-RAM address
 	int m_funnel_armed;               // -1 idle, 0 RE3 to shram, 1 shram to RE3
+	bool m_funnel_tile = false;       // tile mode (start bit 6)
+	u32 m_funnel_param[0x11] = {};    // tile parameters by memory code
+	void funnel_tile();
 
 	// XMAP5s: identical copies (the board splits pixels among five)
 	struct xmap5_state
