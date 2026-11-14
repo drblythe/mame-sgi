@@ -69,7 +69,7 @@ private:
 	// a GE7 microword with its fields extracted
 	struct ge7_word
 	{
-		enum : u8 { RX1 = 1, RX2 = 2, OLOAD = 4, OMPY = 8, REGBUS = 16, RE3 = 32 };
+		enum : u8 { RX1 = 1, RX2 = 2, OLOAD = 4, OMPY = 8, REGBUS = 16, RE3 = 32, REGST = 64 };
 
 		u16 addr;
 		u8 ctl, mem;
@@ -77,7 +77,7 @@ private:
 		u8 mpyop, mpya, mpyb, mpya_reg, mpyb_reg;
 		u8 sel, sort, ram0a, ram1a, ram2a;
 		u8 regwe, regw, drive, ram0we, ram1we, ram2we;
-		u8 re3_group, re3_reg;
+		u8 re3_group, re3_reg, store_reg;
 		u8 flags;
 	};
 

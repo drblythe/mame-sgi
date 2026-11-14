@@ -161,6 +161,7 @@ enum : unsigned
 	D_RE3_REG_HI = 99, D_RE3_REG_LO = 95,
 	D_RE3_STROBE = 94,
 	D_SORT_HI = 93, D_SORT_LO = 90,
+	D_REGSTORE = 88,
 	D_REGWE_HI = 87, D_REGWE_LO = 86,
 	D_DRIVE_HI = 85, D_DRIVE_LO = 84,
 	D_GBUS_RX1 = 82,
@@ -182,6 +183,7 @@ enum : unsigned
 	D_RAM2A_HI = 35, D_RAM2A_LO = 31,
 	D_RAM0A_HI = 30, D_RAM0A_LO = 24,
 	D_REGW_HI = 23, D_REGW_LO = 20,
+	D_STREG_HI = 19, D_STREG_LO = 16,
 	D_ALUBR_HI = 15, D_ALUBR_LO = 12,
 	D_ALUAR_HI = 11, D_ALUAR_LO = 8,
 	D_MPYBR_HI = 7, D_MPYBR_LO = 4,
@@ -1235,13 +1237,15 @@ void sgi_gr2_device::ge_decode(unsigned pc)
 	w.ram2we = dbits(d, D_RAM2WE_HI, D_RAM2WE_LO);
 	w.re3_group = dbits(d, D_RE3_GROUP_HI, D_RE3_GROUP_LO);
 	w.re3_reg = dbits(d, D_RE3_REG_HI, D_RE3_REG_LO);
+	w.store_reg = dbits(d, D_STREG_HI, D_STREG_LO);
 	w.flags =
 		(BIT(d[2], D_GBUS_RX1 - 64) ? ge7_word::RX1 : 0) |
 		(BIT(d[2], D_GBUS_RX2 - 64) ? ge7_word::RX2 : 0) |
 		(BIT(d[2], D_OLOAD - 64) ? ge7_word::OLOAD : 0) |
 		(BIT(d[2], D_OMPY - 64) ? ge7_word::OMPY : 0) |
 		(BIT(d[2], D_REG_BUS - 64) ? ge7_word::REGBUS : 0) |
-		(BIT(d[2], D_RE3_STROBE - 64) ? ge7_word::RE3 : 0);
+		(BIT(d[2], D_RE3_STROBE - 64) ? ge7_word::RE3 : 0) |
+		(BIT(d[2], D_REGSTORE - 64) ? ge7_word::REGST : 0);
 }
 
 /*
@@ -1511,6 +1515,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 
 	// writes, at the end of the word
 	u32 const ov = g.o;
+	// shared-RAM store data: O, or with D88 the register D[19:16]
+	u32 const sv = (w.flags & ge7_word::REGST) ? g.reg[w.store_reg] : ov;
 	u32 dv = 0;
 	switch (w.drive)
 	{
@@ -1553,9 +1559,9 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// shared-RAM write and pointer update; codes 0x03-0x05 and 0x34/0x35
 	// drive the shared-RAM <-> RE3 data funnel instead
 	if (mem == 0x05)
-		m_funnel_count = ov;
+		m_funnel_count = sv;
 	else if (mem == 0x03 || mem == 0x04)
-		m_funnel_addr = ov;
+		m_funnel_addr = sv;
 	else if (mem == 0x35)
 	{
 		// S[1] the shared-RAM funnel (S[0] is the host's, through gedma)
@@ -1591,7 +1597,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	else if (mem >= 0x06 && mem <= 0x10)
 	{
 		// tile funnel parameters (see funnel_tile)
-		m_funnel_param[mem] = ov;
+		m_funnel_param[mem] = sv;
 		// other codes below 0x10 (the IRIX tile routines use 0x06, 0x08,
 		// 0x0b, 0x0e) are not shared-RAM accesses: they leave shared RAM
 		// and the pointer/base alone
@@ -1602,12 +1608,12 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// the pointer from the internal bus, the last shared-RAM word read
 		// (the IRIX tile loads read the tile's address, then store the tile
 		// there)
-		g.ptr = g.bus & 0xffff;
+		g.ptr = ((w.flags & ge7_word::REGST) ? sv : g.bus) & 0xffff;
 	}
 	else if (!(mem & 0x20))
 	{
-		if ((g.ptr & 0xffff) >= 0x6450 && (g.ptr & 0xffff) <= 0x6453) { static unsigned n; if (n++ < 60) logerror("TEMPORG sh[%x] = %08x token %03x pc %04x mem %02x\n", g.ptr, ov, m_hq_token, pc, mem); } // TEMP
-		ge_mem(g.ptr) = ov;
+		if ((g.ptr & 0xffff) >= 0x6450 && (g.ptr & 0xffff) <= 0x6453) { static unsigned n; if (n++ < 60) logerror("TEMPORG sh[%x] = %08x token %03x pc %04x mem %02x\n", g.ptr, sv, m_hq_token, pc, mem); } // TEMP
+		ge_mem(g.ptr) = sv;
 	}
 	if (mem != 0x3f && mem != 0x01 && !(mem >= 0x03 && mem <= 0x10) && mem != 0x34 && mem != 0x35)
 	{
@@ -1745,7 +1751,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 				{
 					m_re3_count_next = false;
 					m_re3_rows = int(data);
-					m_re3_y = int(std::floor(re3_coord(m_re3[1][5]))) + int(FB_HEIGHT) - 1;
+					m_re3_y = int(std::floor(re3_coord(m_re3[1][5])));
 				}
 				else if (m_re3_rows > 0)
 					re3_pattern_fixed(data);
@@ -1790,8 +1796,8 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 {
 	int const x0 = std::max(0, int(std::ceil(re3_coord(m_re3[1][0]))));
 	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::floor(re3_coord(m_re3[1][1]))));
-	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[1][4]))) + int(FB_HEIGHT));
-	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[1][5]))) + int(FB_HEIGHT) - 1);
+	int const y0 = std::max(0, int(std::ceil(re3_coord(m_re3[1][4]))));
+	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[1][5]))));
 	u32 const mask = m_re3[3][0];
 	{ static unsigned n; if (n++ < 300) logerror("TEMPFILL %d-%d,%d-%d colour %u raw %08x %08x %08x %08x %08x ctx %x: %08x %08x %08x %08x\n", x0, x1, y0, y1, color, m_re3[1][0], m_re3[1][1], m_re3[1][3], m_re3[1][4], m_re3[1][5], m_ge[0].base, ge_mem(m_ge[0].base + 0x2e), ge_mem(m_ge[0].base + 0x2f), ge_mem(m_ge[0].base + 0x30), ge_mem(m_ge[0].base + 0x31)); } // TEMP
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
