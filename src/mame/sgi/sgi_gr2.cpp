@@ -252,12 +252,22 @@ inline bool f_isfloat_op(unsigned op)
 }
 
 /*
- * RE3 coordinates: IEEE single from the drawing routines, or 12.11 fixed
- * point biased by 2048 (exponent field 0) from the DMA routines.
+ * RE3 coordinates: IEEE single (the PROM's drawing routines), or 12.11
+ * fixed point biased by 2048 in the low 23 bits (DMA routines, and the
+ * IRIX microcode's (v ^ 0x800) * 0x800, whose upper bits are left over).
+ * A value that isn't a plausible coordinate as a float is fixed point.
  */
-inline double re3_coord(u32 v)
+inline bool re3_is_fixed(u32 v)
 {
 	if (!(v & 0x7f800000))
+		return true;
+	float const f = std::fabs(u2f(v));
+	return !(f < 8192.0f && (f == 0.0f || f >= 0.25f));
+}
+
+inline double re3_coord(u32 v)
+{
+	if (re3_is_fixed(v))
 		return double(v & 0x7fffff) / 2048.0 - 2048.0;
 	return double(u2f(v));
 }
@@ -1269,7 +1279,7 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
  * of the word two before; O captures a result that RAM, shared-RAM, GE-bus
  * and RE3 writes see two words later. Operand source 4 is the internal
  * bus as last read from shared RAM. A register write takes the previous
- * word's ALU result, or with D72 its bus.
+ * word's ALU result, or with D72 its multiplier result.
  */
 int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &target)
 {
@@ -1486,7 +1496,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	switch (w.regwe)
 	{
 	case 2: g.reg[w.regw] = ov; break;
-	case 3: g.reg[w.regw] = (w.flags & ge7_word::REGBUS) ? g.prev_bus : g.out; break;
+	case 3: g.reg[w.regw] = (w.flags & ge7_word::REGBUS) ? g.mout : g.out; break;
 	}
 	if (w.ram0we == 3)
 		ram0[ram0a] = ov;
@@ -1535,9 +1545,16 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			}
 		}
 	}
+	else if (mem >= 0x06 && mem < 0x10)
+	{
+		// other codes below 0x10 (the IRIX tile routines use 0x06, 0x08,
+		// 0x0b, 0x0e) are not shared-RAM accesses: they leave shared RAM
+		// and the pointer/base alone
+		LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: memory code 0x%02x\n", ge, pc, mem);
+	}
 	else if (!(mem & 0x20))
 		m_shram[g.ptr & (SHRAM_WORDS - 1)] = ov;
-	if (mem != 0x3f && !(mem >= 0x03 && mem <= 0x05) && mem != 0x34 && mem != 0x35)
+	if (mem != 0x3f && !(mem >= 0x03 && mem < 0x10) && mem != 0x34 && mem != 0x35)
 	{
 		switch (mem & 7)
 		{
@@ -1633,6 +1650,14 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 
 	m_re3[group][reg] = data;
 
+	// the IRIX rectangle fill: the command (2.1f = 0) comes first, x start
+	// (1.00) last, and that write starts it
+	if (group == 1 && reg == 0 && m_re3_armed && re3_is_fixed(m_re3[1][5]) && (m_re3[1][5] & 0xff800000))
+	{
+		re3_fill_fixed(m_re3[2][0] >> 11);
+		m_re3_armed = false;
+	}
+
 	if (group == 2)
 	{
 		switch (reg)
@@ -1669,6 +1694,29 @@ void sgi_gr2_device::re3_fill(u32 color)
 	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::floor(re3_coord(m_re3[1][1]))));
 	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[1][4]))) + 1);
 	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[1][5]))));
+	u32 const mask = m_re3[3][0];
+	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
+
+	for (int y = y0; y <= y1; y++)
+		for (int x = x0; x <= x1; x++)
+		{
+			u32 &px = m_fb[y * FB_WIDTH + x];
+			px = (px & ~mask) | (color & mask);
+		}
+}
+
+/*
+ * The IRIX microcode's rectangle (token 0x130, GE routine 0x8102): fixed
+ * point, x start 1.00 and end 1.01; y negated, -y end in 1.03/1.04 and
+ * -y start in 1.05, plus the window origin from the GE's context. Frame
+ * buffer rows count up from the bottom, so row = 1023 + the RE3 y.
+ */
+void sgi_gr2_device::re3_fill_fixed(u32 color)
+{
+	int const x0 = std::max(0, int(std::ceil(re3_coord(m_re3[1][0]))));
+	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::floor(re3_coord(m_re3[1][1]))));
+	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[1][4]))) + int(FB_HEIGHT));
+	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[1][5]))) + int(FB_HEIGHT) - 1);
 	u32 const mask = m_re3[3][0];
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
 
