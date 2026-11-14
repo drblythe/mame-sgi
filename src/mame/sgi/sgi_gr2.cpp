@@ -1108,6 +1108,7 @@ void sgi_gr2_device::hq_run()
 			m_hq_consumed = false;
 			m_hq_rel = 0;
 			m_hq_ctl = 0;
+			m_funnel_armed = -1;
 			m_hq_sp = 0;
 			m_hq_disp = 0;
 			m_hq_moved = false;
@@ -1693,6 +1694,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			m_funnel_armed = BIT(addr, 3) ? 1 : 0;
 			m_funnel_tile = BIT(addr, 6);
 		}
+		else
+			m_funnel_armed = -1; // the host's funnel replaces it
 	}
 	else if (mem == 0x34)
 	{
@@ -1700,11 +1703,14 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		if (m_funnel_armed >= 0)
 		{
 			bool const to_re3 = m_funnel_armed;
-			m_funnel_armed = -1;
 			if (to_re3 && m_funnel_tile)
+			{
+				m_funnel_armed = -1;
 				funnel_tile();
+			}
 			else
 			{
+				m_funnel_armed = -1;
 				LOGMASKED(LOG_RE3, "funnel %s shram 0x%04x count %u\n", to_re3 ? "to RE3 from" : "from RE3 to", m_funnel_addr, m_funnel_count + 1);
 				for (u32 i = 0; i <= m_funnel_count && m_dma_active; i++)
 				{
@@ -1832,7 +1838,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 {
 	if (group == 3 && reg != 0x0d && reg != 0x07) { static unsigned n; if (n++ < 300) logerror("TEMPG3 %03x 3.%02x = %08x\n", m_hq_token, reg, data); } // TEMP
 	if (tmp_tile()) logerror("TT %03x re3 %u.%02x = %08x\n", m_hq_token, group, reg, data); // TEMP
-	if (group == 1 && reg == 5 && m_hq_token != 0x130 && m_hq[HQ_ATTRJMP] == 0x304) { static bool once; double const cx = re3_coord(m_re3[1][0]), cy = 1023 - re3_coord(data); if (!once && cx >= 350 && cx <= 420 && cy >= 230 && cy <= 300) { once = true; m_tt_left = 30000; logerror("TEMPHEAD token %03x x %g y %g\n", m_hq_token, cx, cy); } } // TEMP
+	if (group == 1 && reg == 5 && m_hq_token != 0x130 && m_hq[HQ_ATTRJMP] == 0x304) { static bool once; double const cx = re3_coord(m_re3[1][0]), cy = 1023 - re3_coord(data); if (!once && cx >= 128 && cx <= 220 && cy >= 12 && cy <= 88) { once = true; m_tt_left = 30000; logerror("TEMPHEAD token %03x x %g y %g\n", m_hq_token, cx, cy); } } // TEMP
 	LOGMASKED(LOG_RE3, "re3 %u.%02x = 0x%08x\n", group, reg, data);
 
 	if (group == 0)
@@ -2104,7 +2110,7 @@ void sgi_gr2_device::funnel_tile()
 	int const x1 = int(std::floor(re3_coord(m_re3[1][1])));
 	int const width = x1 - x0 + 1;
 	LOGMASKED(LOG_RE3, "funnel tile from 0x%04x, %u words a row, %u rows, phase %u\n", m_funnel_addr, wpr, height, phase);
-	{ static unsigned n; if (n++ < 40) logerror("TEMPFT addr %x p08 %x p09 %x p0b %x p0d %x p0a %x wpr %u h %u ph %u x %d-%d dma %d,%d words %08x %08x %08x %08x\n", m_funnel_addr, m_funnel_param[8], m_funnel_param[9], m_funnel_param[0xb], m_funnel_param[0xd], m_funnel_param[0xa], wpr, height, phase, x0, x1, m_dma_x, m_dma_y, ge_mem(row0), ge_mem(row0+1), ge_mem(row0+2), ge_mem(row0+3)); } // TEMP
+	{ static unsigned n; if (n++ < 40 || m_hq_token == 0x142) logerror("TEMPFT addr %x p08 %x p09 %x p0b %x p0d %x p0a %x wpr %u h %u ph %u x %d-%d dma %d,%d words %08x %08x %08x %08x\n", m_funnel_addr, m_funnel_param[8], m_funnel_param[9], m_funnel_param[0xb], m_funnel_param[0xd], m_funnel_param[0xa], wpr, height, phase, x0, x1, m_dma_x, m_dma_y, ge_mem(row0), ge_mem(row0+1), ge_mem(row0+2), ge_mem(row0+3)); } // TEMP
 
 	for (unsigned rows = 0; m_dma_active && width > 0 && rows < 4096; rows++)
 	{
@@ -2143,7 +2149,7 @@ u32 sgi_gr2_device::re3_dma(u32 data)
 		{
 			u32 const mask = m_re3[3][0];
 			px = (px & ~mask) | (data & mask);
-			if (m_dma_x == 370 && m_dma_y >= 1023 - 262 && m_dma_y <= 1023 - 240) logerror("TEMPCOL dma %d = %02x token %03x\n", 1023 - m_dma_y, data, m_hq_token); // TEMP
+			if (m_dma_x == 170 && m_dma_y >= 1023 - 80 && m_dma_y <= 1023 - 20) { static unsigned n; if (n++ < 400) logerror("TEMPCOL dma %d = %08x token %03x 3.07 %08x\n", 1023 - m_dma_y, data, m_hq_token, m_re3[3][7]); } // TEMP
 		}
 		else
 			result = px;
