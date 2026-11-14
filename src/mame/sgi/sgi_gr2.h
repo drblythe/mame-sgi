@@ -112,9 +112,11 @@ private:
 	void re3_write(unsigned group, unsigned reg, u32 data);
 	void re3_fill(u32 color);
 	void re3_fill_fixed(u32 color);
-	bool tmp_tile() const { return m_hq_token == 0x13a || m_hq_token == 0x13e || m_hq_token == 0x140 || m_hq_token == 0x141; } // TEMP
+	bool tmp_tile() const { return m_tt_left > 0; } // TEMP
+	mutable int m_tt_left = 0; // TEMP
 	void ge_flush(unsigned ge);
 	void re3_pattern_fixed(u32 bits);
+	void re3_image_fixed(u32 pixels);
 	void re3_pattern(u32 bits);
 	u32 re3_dma(u32 data);
 
@@ -159,6 +161,8 @@ private:
 	bool m_re3_armed;                 // a span command waits for its colour
 	int m_re3_rows;                   // pattern rows still to come
 	int m_re3_y;                      // next pattern row
+	bool m_re3_image;                 // the words are 8-bit image pixels
+	int m_re3_x;                      // next image column
 	bool m_re3_count_next = false;    // the next 2.1e is a row count (IRIX)
 	bool m_dma_active;                // a DMA span is open
 	bool m_dma_write;                 // host to frame buffer

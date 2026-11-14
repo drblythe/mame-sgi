@@ -343,6 +343,8 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_re3));
 	save_item(NAME(m_re3_armed));
 	save_item(NAME(m_re3_rows));
+	save_item(NAME(m_re3_image));
+	save_item(NAME(m_re3_x));
 	save_item(NAME(m_re3_y));
 	save_item(NAME(m_dma_active));
 	save_item(NAME(m_dma_write));
@@ -390,6 +392,8 @@ void sgi_gr2_device::device_reset()
 	std::fill(&m_re3[0][0], &m_re3[0][0] + 4 * 32, 0);
 	m_re3_armed = false;
 	m_re3_rows = 0;
+	m_re3_image = false;
+	m_re3_x = 0;
 	m_re3_y = 0;
 	m_dma_active = false;
 	m_dma_write = false;
@@ -661,6 +665,7 @@ void sgi_gr2_device::fifo_w(offs_t offset, u32 data)
 		shram_log_flush();
 	LOGMASKED(LOG_FIFO, "fifo token 0x%03x data 0x%08x (%s)\n", offset, data, machine().describe_context());
 
+	if (m_tt_left > 0) { m_tt_left--; logerror("TT fifo %03x %08x\n", offset & 0x1ff, data); } // TEMP
 	m_fifo.emplace_back(u16(offset), data);
 	hq_run();
 }
@@ -1632,6 +1637,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	if (w.flags & ge7_word::RE3)
 		re3_write(w.re3_group, w.re3_reg, ov);
 
+	if (tmp_tile()) m_tt_left--; // TEMP
 	if (tmp_tile() && ((mem != 0x36 && mem != 0x3f) || (w.flags & ge7_word::RE3))) logerror("TT %03x pc %04x mem %02x imm %04x O %08x out %08x ptr %x base %x\n", m_hq_token, pc, mem, addr, g.o, g.out, g.ptr, g.base); // TEMP
 	// O pipeline
 	if (g.o_load)
@@ -1752,9 +1758,18 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 					m_re3_count_next = false;
 					m_re3_rows = int(data);
 					m_re3_y = int(std::floor(re3_coord(m_re3[1][5])));
+					// an 8-bit image (host to frame buffer, no pattern bits):
+					// the count is in words, each row padded to whole words
+					m_re3_image = (m_re3[3][7] & 0x180000) == 0x180000 && !(m_re3[3][7] & 0x7c08);
+					m_re3_x = int(std::ceil(re3_coord(m_re3[1][0])));
 				}
 				else if (m_re3_rows > 0)
-					re3_pattern_fixed(data);
+				{
+					if (m_re3_image)
+						re3_image_fixed(data);
+					else
+						re3_pattern_fixed(data);
+				}
 				break;
 			}
 			m_re3_rows = int(data);
@@ -1795,12 +1810,13 @@ void sgi_gr2_device::re3_fill(u32 color)
 void sgi_gr2_device::re3_fill_fixed(u32 color)
 {
 	int const x0 = std::max(0, int(std::ceil(re3_coord(m_re3[1][0]))));
-	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::floor(re3_coord(m_re3[1][1]))));
-	int const y0 = std::max(0, int(std::ceil(re3_coord(m_re3[1][4]))));
+	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::ceil(re3_coord(m_re3[1][1]))) - 1);
+	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[1][4]))) + 1);
 	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[1][5]))));
 	u32 const mask = m_re3[3][0];
 	{ static unsigned n; if (n++ < 300) logerror("TEMPFILL %d-%d,%d-%d colour %u raw %08x %08x %08x %08x %08x ctx %x: %08x %08x %08x %08x\n", x0, x1, y0, y1, color, m_re3[1][0], m_re3[1][1], m_re3[1][3], m_re3[1][4], m_re3[1][5], m_ge[0].base, ge_mem(m_ge[0].base + 0x2e), ge_mem(m_ge[0].base + 0x2f), ge_mem(m_ge[0].base + 0x30), ge_mem(m_ge[0].base + 0x31)); } // TEMP
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
+	if (color == 0x77 && x0 == 0) m_tt_left = 20000; // TEMP marker
 
 	for (int y = y0; y <= y1; y++)
 		for (int x = x0; x <= x1; x++)
@@ -1810,6 +1826,31 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 		}
 }
 
+// an IRIX image word: four 8-bit pixels, the leftmost in bits 31-24; a row
+// ends at x end and the next starts on the next word, one row down
+void sgi_gr2_device::re3_image_fixed(u32 pixels)
+{
+	m_re3_rows--;
+	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
+	int const x1 = int(std::ceil(re3_coord(m_re3[1][1]))) - 1;
+	u32 const mask = m_re3[3][0];
+	for (int i = 0; i < 4 && m_re3_x <= x1; i++, m_re3_x++)
+	{
+		int const x = m_re3_x;
+		int const y = m_re3_y;
+		if (x < 0 || x >= int(FB_WIDTH) || y < 0 || y >= int(FB_HEIGHT))
+			continue;
+		u32 &px = m_fb[y * FB_WIDTH + x];
+		px = (px & ~mask) | (BIT(pixels, 24 - 8 * i, 8) & mask);
+		if (tmp_tile()) logerror("TEMPIMG %d,%d = %02x\n", x, 1023 - y, BIT(pixels, 24 - 8 * i, 8)); // TEMP
+	}
+	if (m_re3_x > x1)
+	{
+		m_re3_x = x0;
+		m_re3_y--;
+	}
+}
+
 // an IRIX pattern row (mono image, text): the current colour where a bit
 // is set, the leftmost pixel in bit 31
 void sgi_gr2_device::re3_pattern_fixed(u32 bits)
@@ -1817,7 +1858,7 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 	m_re3_rows--;
 	int const y = m_re3_y--;
 	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
-	int const x1 = int(std::floor(re3_coord(m_re3[1][1])));
+	int const x1 = int(std::ceil(re3_coord(m_re3[1][1]))) - 1;
 	int const w = std::min(x1 - x0 + 1, 32);
 	if (y < 0 || y >= int(FB_HEIGHT) || w <= 0)
 		return;
@@ -1842,7 +1883,7 @@ void sgi_gr2_device::re3_pattern(u32 bits)
 
 	int const y = m_re3_y--;
 	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
-	int const x1 = int(std::floor(re3_coord(m_re3[1][1])));
+	int const x1 = int(std::ceil(re3_coord(m_re3[1][1]))) - 1;
 	int const w = x1 - x0 + 1;
 	if (y < 0 || y >= int(FB_HEIGHT) || w <= 0 || w > 32)
 		return;
