@@ -60,6 +60,7 @@
 #define LOG_UNKNOWN (1U << 8)
 #define LOG_SHRAM   (1U << 9)
 #define LOG_XMAP    (1U << 10)
+#define LOG_VC1     (1U << 11)
 
 #define VERBOSE (LOG_GENERAL | LOG_FIFO | LOG_HQ | LOG_MISC | LOG_UNKNOWN | LOG_SHRAM | LOG_XMAP)
 #include "logmacro.h"
@@ -410,12 +411,13 @@ void sgi_gr2_device::map(address_map &map)
 	map(0x6c000, 0x6c7ff).rw(FUNC(sgi_gr2_device::misc_r), FUNC(sgi_gr2_device::misc_w));
 	map(0x6c000, 0x6c00f).r(FUNC(sgi_gr2_device::bdvers_r));
 	// byte registers, one per word, in the word's first byte (bits 31-24
-	// on this big-endian bus); the SRAM port (+8) takes 16 bits, two bytes
-	// of the VC1's RAM, in bits 31-16
+	// on this big-endian bus); the command, xmap mode and SRAM ports (+0,
+	// +4, +8) also take 16 bits in bits 31-16, two bytes in sequence (the
+	// firmware loads 16-bit register pairs and SRAM words this way)
 	map(0x6c040, 0x6c05b).lrw32(
 		NAME([this](offs_t offset, u32 mem_mask)
 		{
-			if (offset == 2 && ACCESSING_BITS_16_23)
+			if (offset <= 2 && ACCESSING_BITS_16_23)
 			{
 				u32 const hi = m_vc1->read(offset);
 				return (hi << 24) | (u32(m_vc1->read(offset)) << 16);
@@ -424,9 +426,10 @@ void sgi_gr2_device::map(address_map &map)
 		}),
 		NAME([this](offs_t offset, u32 data, u32 mem_mask)
 		{
+			LOGMASKED(LOG_VC1, "vc1_w %u [0x%02x%02x] 0x%08x & 0x%08x (%s)\n", offset, m_vc1->read(5), m_vc1->read(4), data, mem_mask, machine().describe_context());
 			if (ACCESSING_BITS_24_31)
 				m_vc1->write(offset, u8(data >> 24));
-			if (offset == 2 && ACCESSING_BITS_16_23)
+			if (offset <= 2 && ACCESSING_BITS_16_23)
 				m_vc1->write(offset, u8(data >> 16));
 		}));
 	map(0x6c0a0, 0x6c0ff).rw(FUNC(sgi_gr2_device::dac_r), FUNC(sgi_gr2_device::dac_w));
@@ -434,41 +437,122 @@ void sgi_gr2_device::map(address_map &map)
 }
 
 /*
- * Display: 8-bit colour index through the XMAP5 colour map (entries from
- * 4096) and the DACs' gamma tables.
+ * Display. The VC1's display-ID tables give each pixel of a scan line its
+ * window ID (runs of IDs from a start x); the XMAP5 mode register of that ID
+ * says how to show the pixel: its mode (4-, 8-, 12-bit buffer 0 or 1, 16-
+ * or 24-bit), colour index through colour-map page PIX_PG (256 entries a
+ * page) or RGB, then the DACs' gamma tables. Without display-ID tables the
+ * whole screen uses ID 0.
  */
+rgb_t sgi_gr2_device::xmap_pixel(u32 mode, u32 p, rgb_t const *ci) const
+{
+	unsigned const pix_mode = BIT(mode, 24, 3);
+	unsigned const pd_mode = BIT(mode, 16, 2);
+	unsigned const page = BIT(mode, 27, 5) << 8;
+	unsigned r, g, b;
+
+	switch (pix_mode)
+	{
+	case 0: case 1: // 4-bit, buffer 0 low nibble, buffer 1 high
+		p = BIT(p, (pix_mode & 1) * 4, 4);
+		if (pd_mode == 1)
+			return rgb_t(m_dac[0].ram[BIT(p, 0, 1) * 0xff], m_dac[1].ram[BIT(p, 1, 2) * 0x55], m_dac[2].ram[BIT(p, 3, 1) * 0xff]);
+		break;
+	case 2: case 3: // 8-bit
+		p = BIT(p, (pix_mode & 1) * 8, 8);
+		if (pd_mode == 1)
+		{
+			r = BIT(p, 0, 3); g = BIT(p, 3, 3); b = BIT(p, 6, 2);
+			return rgb_t(m_dac[0].ram[(r << 5) | (r << 2) | (r >> 1)], m_dac[1].ram[(g << 5) | (g << 2) | (g >> 1)], m_dac[2].ram[b * 0x55]);
+		}
+		break;
+	case 4: case 5: // 12-bit
+		p = BIT(p, (pix_mode & 1) * 12, 12);
+		if (pd_mode == 1)
+			return rgb_t(m_dac[0].ram[BIT(p, 0, 4) * 0x11], m_dac[1].ram[BIT(p, 4, 4) * 0x11], m_dac[2].ram[BIT(p, 8, 4) * 0x11]);
+		break;
+	case 6: // 16-bit
+		p &= 0xffff;
+		break;
+	case 7: // 24-bit
+		if (pd_mode == 1)
+			return rgb_t(m_dac[0].ram[BIT(p, 0, 8)], m_dac[1].ram[BIT(p, 8, 8)], m_dac[2].ram[BIT(p, 16, 8)]);
+		p &= 0xffffff;
+		break;
+	}
+	if (pd_mode == 3)
+		return rgb_t(m_dac[0].ram[m_xmap[0].misc[0]], m_dac[1].ram[m_xmap[0].misc[1]], m_dac[2].ram[m_xmap[0].misc[2]]);
+	return ci[(page + p) & 0x1fff];
+}
+
 u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect)
 {
+	// the colour map through the DACs
 	xmap5_state const &x = m_xmap[0];
-	rgb_t pens[256];
-	for (unsigned i = 0; i < 256; i++)
+	for (unsigned i = 0; i < 0x2000; i++)
 	{
-		u8 const *e = x.clut[4096 + i];
-		pens[i] = rgb_t(m_dac[0].ram[e[0]], m_dac[1].ram[e[1]], m_dac[2].ram[e[2]]);
+		u8 const *e = x.clut[i];
+		m_ci_pens[i] = rgb_t(m_dac[0].ram[e[0]], m_dac[1].ram[e[1]], m_dac[2].ram[e[2]]);
 	}
 
+	// every 300 frames: the planes in use and the display-ID runs of every
+	// 64th line, with each run's mode
 	if ((VERBOSE & LOG_XMAP) && !(screen.frame_number() % 300) && cliprect.min_y == 0)
 	{
-		unsigned hist[4] = { 0, 0, 0, 0 };
-		u32 last = 0;
+		u32 any = 0;
 		for (unsigned i = 0; i < FB_WIDTH * FB_HEIGHT; i++)
+			any |= m_fb[i];
+		LOGMASKED(LOG_XMAP, "frame %u: planes 0x%08x, vc1 sysctl 0x%02x did_ep 0x%04x\n",
+			unsigned(screen.frame_number()), any, m_vc1->sysctl(), m_vc1->did_ep());
+		for (unsigned line = 0; line < FB_HEIGHT; line += 64)
 		{
-			u32 const p = m_fb[i] & 0xff;
-			hist[p == 0 ? 0 : p < 16 ? 1 : p < 128 ? 2 : 3]++;
-			if (p)
-				last = p;
+			u16 rx[16];
+			u8 rmode[16], rid[16];
+			unsigned const n = m_vc1->line_runs(line, rx, rmode, 16, rid);
+			std::string s;
+			for (unsigned r = 0; r < n; r++)
+				s += util::string_format(" %u:%u(0x%08x)", rx[r], rid[r], x.mode[rid[r]]);
+			LOGMASKED(LOG_XMAP, "did line %u:%s\n", line, s);
 		}
-		LOGMASKED(LOG_XMAP, "frame %u: pixels 0: %u, 1-15: %u, 16-127: %u, 128-255: %u (last nonzero %u); xmap0 mode[0] 0x%08x\n",
-			unsigned(screen.frame_number()), hist[0], hist[1], hist[2], hist[3], last, m_xmap[0].mode[0]);
 	}
 
+	bool const did = m_vc1->sysctl() & 0x08;
 	for (int y = cliprect.min_y; y <= cliprect.max_y; y++)
 	{
 		// frame buffer rows count up from the bottom of the screen
 		u32 const *src = &m_fb[(FB_HEIGHT - 1 - y) * FB_WIDTH];
 		u32 *dst = &bitmap.pix(y);
-		for (int px = cliprect.min_x; px <= cliprect.max_x; px++)
-			dst[px] = pens[src[px] & 0xff];
+
+		u16 rx[MAX_RUNS + 1];
+		u8 rmode[MAX_RUNS + 1], rid[MAX_RUNS + 1];
+		unsigned runs = did ? m_vc1->line_runs(y, rx, rmode, MAX_RUNS, rid) : 0;
+		if (!runs || rx[0] > cliprect.min_x)
+		{
+			// ID 0 before the first run
+			std::copy_backward(rx, rx + runs, rx + runs + 1);
+			std::copy_backward(rid, rid + runs, rid + runs + 1);
+			rx[0] = 0;
+			rid[0] = 0;
+			runs = std::min<unsigned>(runs + 1, MAX_RUNS);
+		}
+		rx[runs] = cliprect.max_x + 1;
+
+		for (unsigned r = 0; r < runs; r++)
+		{
+			int const x0 = std::max<int>(rx[r], cliprect.min_x);
+			int const x1 = std::min<int>(rx[r + 1] - 1, cliprect.max_x);
+			u32 const mode = x.mode[rid[r]];
+			if ((mode & 0x07010000) == 0x02000000)
+			{
+				// 8-bit colour index (also multimap), buffer 0
+				rgb_t const *const page = &m_ci_pens[BIT(mode, 27, 5) << 8];
+				for (int px = x0; px <= x1; px++)
+					dst[px] = page[src[px] & 0xff];
+			}
+			else
+				for (int px = x0; px <= x1; px++)
+					dst[px] = xmap_pixel(mode, src[px], m_ci_pens);
+		}
 	}
 
 	return 0;
@@ -831,7 +915,7 @@ void sgi_gr2_device::xmap_w(offs_t offset, u32 data, u32 mem_mask)
 		case 0: LOGMASKED(LOG_XMAP, "xmap%s misc[%u] = 0x%02x\n", (n >= 5) ? "all" : "", x.count % 5, v); break;
 		case 1: LOGMASKED(LOG_XMAP, "xmap%s mode[wid %u] = 0x%08x (%s)\n", (n >= 5) ? "all" : "", (x.addr >> 2) & 0x1f, data, machine().describe_context()); break;
 		case 2:
-			if (x.count == 2)
+			if (x.count == 2 && mem_mask == 0xff000000)
 				LOGMASKED(LOG_XMAP, "xmap%s clut[0x%04x] = %02x %02x %02x\n", (n >= 5) ? "all" : "", x.addr & 0x1fff, x.clut[x.addr & 0x1fff][0], x.clut[x.addr & 0x1fff][1], v);
 			break;
 		}
@@ -853,11 +937,18 @@ void sgi_gr2_device::xmap_w(offs_t offset, u32 data, u32 mem_mask)
 			x.addr = (x.addr + 4) & 0x1fff;
 			break;
 		case 2:
-			x.clut[x.addr & 0x1fff][x.count % 3] = v;
-			if (++x.count >= 3)
+			// a byte stream of R, G, B: a word store gives up to four bytes,
+			// high byte first (the X server loads the map four bytes a store)
+			for (int shift = 24; shift >= 0; shift -= 8)
 			{
-				x.count = 0;
-				x.addr = (x.addr + 1) & 0x1fff;
+				if (!BIT(mem_mask, shift, 8))
+					continue;
+				x.clut[x.addr & 0x1fff][x.count % 3] = u8(data >> shift);
+				if (++x.count >= 3)
+				{
+					x.count = 0;
+					x.addr = (x.addr + 1) & 0x1fff;
+				}
 			}
 			break;
 		case 4: x.addr = (x.addr & 0x1f00) | v; x.count = 0; break;

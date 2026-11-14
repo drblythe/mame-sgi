@@ -80,6 +80,7 @@ private:
 	};
 
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect);
+	rgb_t xmap_pixel(u32 mode, u32 p, rgb_t const *ci) const;
 
 	// host access
 	u32 fifo_r(offs_t offset);
@@ -167,6 +168,8 @@ private:
 		u32 mode[32];
 		u8 clut[0x2000][3];
 	} m_xmap[5];
+	rgb_t m_ci_pens[0x2000];          // the colour map through the DACs, per frame
+	static constexpr unsigned MAX_RUNS = 64; // display-ID runs a line
 
 	// Bt457 DACs: red, green, blue
 	struct bt457_state
