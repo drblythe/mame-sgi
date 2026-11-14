@@ -106,6 +106,9 @@ void sgi_pic1_device::device_start()
 	save_item(NAME(m_gdma_addr));
 	save_item(NAME(m_gdma_count));
 	save_item(NAME(m_gdma_gio));
+	save_item(NAME(m_gdma_width));
+	save_item(NAME(m_gdma_lines));
+	save_item(NAME(m_gdma_stride));
 
 	// the bus mapping follows the restored memory configuration
 	machine().save().register_postload(save_prepost_delegate(
@@ -157,6 +160,9 @@ void sgi_pic1_device::device_reset()
 	m_gdma_addr = 0;
 	m_gdma_count = 0;
 	m_gdma_gio = 0;
+	m_gdma_width = 0;
+	m_gdma_lines = 0;
+	m_gdma_stride = 0;
 	m_gdma_int_cb(CLEAR_LINE);
 }
 
@@ -208,7 +214,9 @@ void sgi_pic1_device::map(address_map &map)
  *   0x04  byte count (bits 11-0; bit 30 is a full 4096 byte page), graphics
  *         to memory (bit 13), last descriptor of the transfer (bit 15)
  *   0x08  graphics operand address
- *   0x0c  stride/line count
+ *   0x0c  stride (bits 31-16: bytes from the end of one line to the start
+ *         of the next) and line count (bits 15-0: lines - 1); each line is
+ *         the byte count long
  *   0x10  next descriptor physical address
  *
  * The descriptor array base register holds the address of the next
@@ -264,14 +272,31 @@ void sgi_pic1_device::gdma_next()
 		m_gdma_tomem = BIT(count, 13);
 		m_gdma_last = BIT(count, 15);
 		m_gdma_gio = m_bus->read_dword(desc + 0x08);
+		u32 const lines = m_bus->read_dword(desc + 0x0c);
+		m_gdma_width = m_gdma_count;
+		m_gdma_lines = lines & 0xffff;
+		m_gdma_stride = s16(lines >> 16);
 		m_dabr = m_bus->read_dword(desc + 0x10);
 
 		LOGMASKED(LOG_GDMA, "graphics dma descriptor 0x%08x address 0x%08x count 0x%x %s%s graphics address 0x%08x\n",
 			desc, m_gdma_addr, m_gdma_count, m_gdma_tomem ? "to memory" : "from memory", m_gdma_last ? " last" : "", m_gdma_gio);
 
-		if ((count & ~0x4000'afffU) || m_bus->read_dword(desc + 0x0c))
+		if (count & ~0x4000'afffU)
 			logerror("graphics dma descriptor 0x%08x unsupported count 0x%08x operand 0x%08x stride/lines 0x%08x\n",
-				desc, count, m_bus->read_dword(desc + 0x08), m_bus->read_dword(desc + 0x0c));
+				desc, count, m_bus->read_dword(desc + 0x08), lines);
+	}
+}
+
+// one word moved: the next address, and the next line at the line's end
+void sgi_pic1_device::gdma_step()
+{
+	m_gdma_addr += 4;
+	m_gdma_count = (m_gdma_count > 4) ? m_gdma_count - 4 : 0;
+	if (!m_gdma_count && m_gdma_lines)
+	{
+		m_gdma_lines--;
+		m_gdma_addr += m_gdma_stride;
+		m_gdma_count = m_gdma_width;
 	}
 }
 
@@ -286,8 +311,7 @@ void sgi_pic1_device::gdma_push()
 			m_bus->write_dword(m_gdma_addr, m_bus->read_dword(m_gdma_gio));
 		else
 			m_bus->write_dword(m_gdma_gio, m_bus->read_dword(m_gdma_addr));
-		m_gdma_addr += 4;
-		m_gdma_count = (m_gdma_count > 4) ? m_gdma_count - 4 : 0;
+		gdma_step();
 
 		if (!m_gdma_count)
 			gdma_next();
@@ -299,8 +323,7 @@ void sgi_pic1_device::gdma_push()
 			return;
 
 		m_gdma_out_cb(m_bus->read_dword(m_gdma_addr));
-		m_gdma_addr += 4;
-		m_gdma_count = (m_gdma_count > 4) ? m_gdma_count - 4 : 0;
+		gdma_step();
 
 		if (!m_gdma_count)
 			gdma_next();
@@ -317,8 +340,7 @@ void sgi_pic1_device::gdma_w(u32 data)
 	}
 
 	m_bus->write_dword(m_gdma_addr, data);
-	m_gdma_addr += 4;
-	m_gdma_count = (m_gdma_count > 4) ? m_gdma_count - 4 : 0;
+	gdma_step();
 
 	if (!m_gdma_count)
 	{

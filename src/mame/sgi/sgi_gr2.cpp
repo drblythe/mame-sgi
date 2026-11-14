@@ -794,7 +794,7 @@ u32 sgi_gr2_device::hq_r(offs_t offset)
 	case HQ_GEDMA:
 		// DMA from the frame buffer
 		if (!machine().side_effects_disabled() && m_dma_active && !m_dma_write)
-			return m_dma_packed ? re3_dma_packed() : re3_dma(0);
+			return m_dma_packed ? re3_dma_packed(0) : re3_dma(0);
 		break;
 
 	default:
@@ -846,7 +846,10 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 		// DMA to the frame buffer
 		if (m_dma_active && m_dma_write)
 		{
-			re3_dma(data);
+			if (m_dma_packed)
+				re3_dma_packed(data);
+			else
+				re3_dma(data);
 			return;
 		}
 		break;
@@ -1732,10 +1735,12 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 				for (u32 i = 0; i <= m_funnel_count && m_dma_active; i++)
 				{
 					u32 &word = ge_mem(m_funnel_addr + i);
-					if (to_re3)
+					if (to_re3 && m_dma_packed)
+						re3_dma_packed(word);
+					else if (to_re3)
 						re3_dma(word);
 					else if (m_dma_packed)
-						word = re3_dma_packed();
+						word = re3_dma_packed(0);
 					else
 						word = re3_dma(0);
 				}
@@ -2191,17 +2196,18 @@ void sgi_gr2_device::re3_put(u32 &px, u32 src)
 }
 
 /*
- * A packed 8-bit DMA read (RE3 3.07 bits 4-3 = 2 at the span's start, as
- * in the image writes): four pixels a word, the leftmost in bits 31-24; each row
- * starts a new word at the pixel phase (3.07 bits 11-10).
+ * A packed 8-bit DMA word (RE3 3.07 bits 4-3 = 2 at the span's start, as
+ * in the image writes): four pixels a word, the leftmost in bits 31-24; each
+ * row starts a new word at the pixel phase (3.07 bits 11-10). A write span
+ * takes the pixels from data, a read span returns them.
  */
-u32 sgi_gr2_device::re3_dma_packed()
+u32 sgi_gr2_device::re3_dma_packed(u32 data)
 {
 	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
 	u32 word = 0;
 	for (unsigned b = (m_dma_x == x0) ? m_dma_phase : 0; b < 4 && m_dma_active; b++)
 	{
-		word |= (re3_dma(0) & 0xff) << (24 - 8 * b);
+		word |= (re3_dma(BIT(data, 24 - 8 * b, 8)) & 0xff) << (24 - 8 * b);
 		if (m_dma_x == x0)
 			break;
 	}

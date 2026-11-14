@@ -120,7 +120,7 @@ private:
 	void re3_line_fixed();
 	void re3_pattern(u32 bits);
 	void re3_put(u32 &px, u32 src);
-	u32 re3_dma_packed();
+	u32 re3_dma_packed(u32 data);
 	u32 re3_dma(u32 data);
 
 	unsigned ges() const { return m_board == BOARD_ELAN ? 4 : 1; }
