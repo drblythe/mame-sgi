@@ -1966,14 +1966,13 @@ void sgi_gr2_device::re3_fill(u32 color)
 	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::floor(re3_coord(m_re3[1][1]))));
 	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[1][4]))) + 1);
 	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[1][5]))));
-	u32 const mask = m_re3[3][0];
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
 
 	for (int y = y0; y <= y1; y++)
 		for (int x = x0; x <= x1; x++)
 		{
 			u32 &px = m_fb[y * FB_WIDTH + x];
-			px = (px & ~mask) | (color & mask);
+			re3_put(px, color);
 		}
 }
 
@@ -1989,7 +1988,6 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::ceil(re3_coord(m_re3[1][1]))) - 1);
 	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[1][4]))) + 1);
 	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[1][5]))));
-	u32 const mask = m_re3[3][0];
 	{ static unsigned n; if (n++ < 300) logerror("TEMPFILL %d-%d,%d-%d colour %u raw %08x %08x %08x %08x %08x ctx %x: %08x %08x %08x %08x\n", x0, x1, y0, y1, color, m_re3[1][0], m_re3[1][1], m_re3[1][3], m_re3[1][4], m_re3[1][5], m_ge[0].base, ge_mem(m_ge[0].base + 0x2e), ge_mem(m_ge[0].base + 0x2f), ge_mem(m_ge[0].base + 0x30), ge_mem(m_ge[0].base + 0x31)); } // TEMP
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
 	if (color == 0x77 && x0 == 0) m_tt_left = 20000; // TEMP marker
@@ -1999,7 +1997,7 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 		for (int x = x0; x <= x1; x++)
 		{
 			u32 &px = m_fb[y * FB_WIDTH + x];
-			px = (px & ~mask) | (color & mask);
+			re3_put(px, color);
 		}
 }
 
@@ -2013,8 +2011,7 @@ void sgi_gr2_device::re3_line_fixed()
 	int const dx = s32(m_re3[0][0]) / 0x8000;
 	int const dy = s32(m_re3[0][8]) / 0x8000;
 	u32 const color = m_re3[2][0] >> 11;
-	u32 const mask = m_re3[3][0];
-	logerror("TEMPLINE %d,%d step %d,%d to %d colour %x mask %x token %03x\n", x, y, dx, dy, end, color, mask, m_hq_token); // TEMP
+	logerror("TEMPLINE %d,%d step %d,%d to %d colour %x mask %x token %03x\n", x, y, dx, dy, end, color, m_re3[3][0], m_hq_token); // TEMP
 	if (!dx && !dy)
 		return;
 	for (int n = 0; n < 4096; n++)
@@ -2022,7 +2019,7 @@ void sgi_gr2_device::re3_line_fixed()
 		if (x >= 0 && x < int(FB_WIDTH) && y >= 0 && y < int(FB_HEIGHT))
 		{
 			u32 &px = m_fb[y * FB_WIDTH + x];
-			px = (px & ~mask) | (color & mask);
+			re3_put(px, color);
 		}
 		if (dx ? (x == end) : (y == end))
 			break;
@@ -2039,7 +2036,6 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 	m_re3_rows--;
 	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
 	int const x1 = int(std::ceil(re3_coord(m_re3[1][1]))) - 1;
-	u32 const mask = m_re3[3][0];
 	for (int i = m_re3_byte; i < 4 && m_re3_x <= x1; i++, m_re3_x++)
 	{
 		int const x = m_re3_x;
@@ -2047,7 +2043,7 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 		if (x < 0 || x >= int(FB_WIDTH) || y < 0 || y >= int(FB_HEIGHT))
 			continue;
 		u32 &px = m_fb[y * FB_WIDTH + x];
-		px = (px & ~mask) | (BIT(pixels, 24 - 8 * i, 8) & mask);
+		re3_put(px, BIT(pixels, 24 - 8 * i, 8));
 		if (tmp_tile() || (x == 370 && y >= 1023 - 262 && y <= 1023 - 240)) logerror("TEMPIMG %d,%d = %02x token %03x 3.07 %08x\n", x, 1023 - y, BIT(pixels, 24 - 8 * i, 8), m_hq_token, m_re3[3][7]); // TEMP
 	}
 	m_re3_byte = 0;
@@ -2072,7 +2068,6 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 		return;
 
 	u32 const color = m_re3[2][0] >> 11;
-	u32 const mask = m_re3[3][0];
 	for (int i = 0; i < w; i++)
 	{
 		int const x = x0 + i;
@@ -2080,7 +2075,7 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 			continue;
 		if (x == 370 && y >= 1023 - 262 && y <= 1023 - 240) logerror("TEMPCOL pattern %d colour %x token %03x\n", 1023 - y, color, m_hq_token); // TEMP
 		u32 &px = m_fb[y * FB_WIDTH + x];
-		px = (px & ~mask) | (color & mask);
+		re3_put(px, color);
 	}
 }
 
@@ -2098,7 +2093,6 @@ void sgi_gr2_device::re3_pattern(u32 bits)
 		return;
 
 	u32 const color = m_re3[3][0xf];
-	u32 const mask = m_re3[3][0];
 	LOGMASKED(LOG_RE3, "re3 row %d-%d,%d bits 0x%08x colour %u\n", x0, x1, y, bits, color);
 	for (int i = 0; i < w; i++)
 	{
@@ -2106,7 +2100,7 @@ void sgi_gr2_device::re3_pattern(u32 bits)
 		if (x < 0 || x >= int(FB_WIDTH) || !BIT(bits, 31 - i))
 			continue;
 		u32 &px = m_fb[y * FB_WIDTH + x];
-		px = (px & ~mask) | (color & mask);
+		re3_put(px, color);
 	}
 }
 
@@ -2162,6 +2156,41 @@ void sgi_gr2_device::funnel_tile()
 }
 
 /*
+ * One pixel write: RE3 3.03 bits 3-0 the logic op, as X's GC functions
+ * (0 clear, 3 copy, 6 xor, 15 set), when bit 4 is set (the IRIX
+ * microcode sets it, 0x40a410 + op); then the write mask 3.00.
+ */
+void sgi_gr2_device::re3_put(u32 &px, u32 src)
+{
+	u32 const mask = m_re3[3][0];
+	u32 v = src;
+	if (BIT(m_re3[3][3], 4))
+	{
+		u32 const d = px;
+		switch (m_re3[3][3] & 0xf)
+		{
+		case 0x0: v = 0; break;
+		case 0x1: v = src & d; break;
+		case 0x2: v = src & ~d; break;
+		case 0x3: v = src; break;
+		case 0x4: v = ~src & d; break;
+		case 0x5: v = d; break;
+		case 0x6: v = src ^ d; break;
+		case 0x7: v = src | d; break;
+		case 0x8: v = ~(src | d); break;
+		case 0x9: v = ~(src ^ d); break;
+		case 0xa: v = ~d; break;
+		case 0xb: v = src | ~d; break;
+		case 0xc: v = ~src; break;
+		case 0xd: v = ~src | d; break;
+		case 0xe: v = ~(src & d); break;
+		case 0xf: v = ~0U; break;
+		}
+	}
+	px = (px & ~mask) | (v & mask);
+}
+
+/*
  * A packed 8-bit DMA read (RE3 3.07 bits 4-3 = 2 at the span's start, as
  * in the image writes): four pixels a word, the leftmost in bits 31-24; each row
  * starts a new word at the pixel phase (3.07 bits 11-10).
@@ -2191,8 +2220,7 @@ u32 sgi_gr2_device::re3_dma(u32 data)
 		u32 &px = m_fb[m_dma_y * FB_WIDTH + m_dma_x];
 		if (m_dma_write)
 		{
-			u32 const mask = m_re3[3][0];
-			px = (px & ~mask) | (data & mask);
+			re3_put(px, data);
 			if (m_dma_x == 170 && m_dma_y >= 1023 - 80 && m_dma_y <= 1023 - 20) { static unsigned n; if (n++ < 400) logerror("TEMPCOL dma %d = %08x token %03x 3.07 %08x\n", 1023 - m_dma_y, data, m_hq_token, m_re3[3][7]); } // TEMP
 		}
 		else
