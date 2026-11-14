@@ -169,6 +169,7 @@ private:
 		u8 clut[0x2000][3];
 	} m_xmap[5];
 	rgb_t m_ci_pens[0x2000];          // the colour map through the DACs, per frame
+	static constexpr u16 DATA_TOKEN = 0x1df; // the IRIX microcode's data token
 	static constexpr unsigned MAX_RUNS = 64; // display-ID runs a line
 	// VC1 cursor position of the screen's top left pixel
 	static constexpr int CURSOR_X_OFFSET = 250; // the kernel's values for the 1280x1024 monitors

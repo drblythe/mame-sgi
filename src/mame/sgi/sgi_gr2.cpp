@@ -860,17 +860,23 @@ u32 sgi_gr2_device::dac_r(offs_t offset)
 void sgi_gr2_device::dac_w(offs_t offset, u32 data, u32 mem_mask)
 {
 	unsigned const n = offset >> 3;
-	if (n >= 3 || (offset & 4) || !ACCESSING_BITS_24_31)
+	if (n >= 3 || (offset & 4))
 		return;
 
+	// a word store gives up to four bytes in sequence, high byte first
 	bt457_state &d = m_dac[n];
-	u8 const v = data >> 24;
-	switch (offset & 3)
+	for (int shift = 24; shift >= 0; shift -= 8)
 	{
-	case 0: d.addr = v; break;
-	case 1: d.ram[d.addr++] = v; break;
-	case 2: if (d.addr >= 4 && d.addr <= 7) d.ctrl[d.addr - 4] = v; break;
-	case 3: d.ovl[d.addr & 3] = v; d.addr++; break;
+		if (!BIT(mem_mask, shift, 8))
+			continue;
+		u8 const v = data >> shift;
+		switch (offset & 3)
+		{
+		case 0: d.addr = v; break;
+		case 1: d.ram[d.addr++] = v; break;
+		case 2: if (d.addr >= 4 && d.addr <= 7) d.ctrl[d.addr - 4] = v; break;
+		case 3: d.ovl[d.addr & 3] = v; d.addr++; break;
+		}
 	}
 }
 
@@ -1055,6 +1061,33 @@ void sgi_gr2_device::hq_run()
 			continue;
 		}
 
+		if (w == 0xa00100)
+		{
+			// drops the token's own data word: the routines with it (IRIX
+			// rectangles and other multi-word primitives) take their
+			// operands from the data words that follow
+			if (m_fifo.empty())
+				return;
+			m_fifo.pop_front();
+			m_hq_consumed = true;
+			m_hq_pc++;
+			continue;
+		}
+
+		if (BIT(w, 13, 3) == 0 && BIT(w, 16, 5) == 1 && cls < 2)
+		{
+			// loop while the next FIFO word is data (the IRIX data token):
+			// a primitive token takes any number of operand sets, and X
+			// ends the run with another token
+			if (m_fifo.empty())
+				return;
+			if ((m_fifo.front().first & 0x1ff) == DATA_TOKEN)
+				m_hq_pc = BIT(w, 0, 13);
+			else
+				m_hq_pc++;
+			continue;
+		}
+
 		if (BIT(w, 18, 6) == 0x36)
 		{
 			// GE dispatch: XS has one GE
@@ -1117,7 +1150,12 @@ void sgi_gr2_device::hq_run()
 				if (dst < 128)
 					m_ram0[dst] = v;
 				else
+				{
 					m_hq_ram[dst] = v;
+					// 0x120-0x13f also reach the GE's RAM0 (relative vector)
+					if (dst >= 0x120 && dst < 0x140)
+						m_ram0[dst - 0x120] = v;
+				}
 				m_hq_pc++;
 			}
 			break;
