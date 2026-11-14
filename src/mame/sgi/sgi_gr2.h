@@ -121,7 +121,7 @@ private:
 	void re3_pattern(u32 bits);
 	void re3_put(u32 &px, u32 src);
 	u32 re3_dma_packed(u32 data);
-	u32 re3_dma(u32 data);
+	u32 re3_dma(u32 data, bool write = true);
 
 	unsigned ges() const { return m_board == BOARD_ELAN ? 4 : 1; }
 
@@ -178,6 +178,7 @@ private:
 	bool m_dma_write;                 // host to frame buffer
 	bool m_dma_packed;                // four 8-bit pixels a word
 	unsigned m_dma_phase;             // a packed row's first pixel in its word
+	bool m_dma_mono;                  // one bit a pixel (stipple tiles)
 	int m_dma_x, m_dma_y;             // next DMA pixel
 
 	// shared-RAM <-> RE3 data funnel

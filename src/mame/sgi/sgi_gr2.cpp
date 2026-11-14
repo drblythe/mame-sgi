@@ -132,7 +132,8 @@ constexpr unsigned FB_HEIGHT = 1024;
  *            GE index has wrapped), H[12:0] target
  *   MOVE:    H[13:5] destination (< 128: RAM0 word of the GE; above: HQ2
  *            state, where 0x120-0x13f also reach RAM0 through the relative
- *            vector), H[4:0] source (0 FIFO data, 1 0xffff, 2 0, 4 GE
+ *            vector, and 0x160-0x17f reach it and attribute register
+ *            dst - 0x20), H[4:0] source (0 FIFO data, 1 0xffff, 2 0, 4 GE
  *            number, 5 NUMGE, 16-31 attribute registers 0x140-0x14f)
  *   control: bit 0 finish flag 2, bit 1 finish flag 3; bit 7 without bit 4
  *            puts the relative vector at RAM0 word 0x20, bit 4 at word 0;
@@ -389,6 +390,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_dma_write));
 	save_item(NAME(m_dma_packed));
 	save_item(NAME(m_dma_phase));
+	save_item(NAME(m_dma_mono));
 	save_item(NAME(m_dma_x));
 	save_item(NAME(m_dma_y));
 	save_item(NAME(m_funnel_count));
@@ -447,6 +449,7 @@ void sgi_gr2_device::device_reset()
 	m_dma_write = false;
 	m_dma_packed = false;
 	m_dma_phase = 0;
+	m_dma_mono = false;
 	m_dma_x = m_dma_y = 0;
 	m_funnel_count = 0;
 	m_funnel_addr = 0;
@@ -1280,6 +1283,14 @@ void sgi_gr2_device::hq_run()
 				m_hq_moved = true;
 				if (dst < 128)
 					m_ram0[dst] = v;
+				else if (dst >= 0x160 && dst < 0x180)
+				{
+					// attribute register dst - 0x20 and the relative vector:
+					// the IRIX polyline loop (token 0x12e) moves each point
+					// here, the GE's line end and the next line's start
+					m_hq_ram[dst - 0x20] = v;
+					m_ram0[(m_hq_rel + dst - 0x160) & 0x7f] = v;
+				}
 				else
 				{
 					m_hq_ram[dst] = v;
@@ -1891,8 +1902,10 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	}
 
 	// the IRIX rectangle fill: the command (2.1f = 0) comes first, x start
-	// (1.00) last, and that write starts it
-	if (group == 1 && reg == 0 && m_re3_armed && re3_is_fixed(m_re3[1][5]) && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
+	// (1.00) last, and that write starts it; not in the one-bit pattern mode
+	// (3.07 bits 4-3 = 3), where a mono image chunk (0x145) writes its x
+	// start first while 2.1f = 0 is left from the chunk before
+	if (group == 1 && reg == 0 && m_re3_armed && BIT(m_re3[3][7], 3, 2) != 3 && re3_is_fixed(m_re3[1][5]) && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 	{
 		re3_fill_fixed(m_re3[2][0] >> 11);
 		m_re3_armed = false;
@@ -1918,7 +1931,8 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 				// IRIX host readback (token 0x152) resets the mode before
 				// the host reads
 				m_dma_packed = BIT(m_re3[3][7], 3, 2) == 2;
-				m_dma_phase = BIT(m_re3[3][7], 10, 2);
+				m_dma_mono = BIT(m_re3[3][7], 3, 2) == 3;
+				m_dma_phase = BIT(m_re3[3][7], 10, m_dma_mono ? 5 : 2);
 				m_dma_x = int(std::ceil(re3_coord(m_re3[1][0])));
 				m_dma_y = int(std::floor(re3_coord(m_re3[1][5])));
 				LOGMASKED(LOG_RE3, "re3 dma %s from %d,%d\n", m_dma_write ? "write" : "read", m_dma_x, m_dma_y);
@@ -2060,27 +2074,38 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 	}
 }
 
-// an IRIX pattern row (mono image, text): the current colour where a bit
-// is set, the leftmost pixel in bit 31
+// an IRIX pattern word (mono image, text, stippled spans): 32 pixels, the
+// leftmost in bit 31, the current colour where a bit is set; a row wider
+// than 32 pixels takes several words, and the next word after the row's end
+// starts the row below
 void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 {
 	m_re3_rows--;
-	int const y = m_re3_y--;
-	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
+	int const y = m_re3_y;
+	int const x0 = m_re3_x;
 	int const x1 = int(std::ceil(re3_coord(m_re3[1][1]))) - 1;
 	int const w = std::min(x1 - x0 + 1, 32);
+	m_re3_x += 32;
+	if (m_re3_x > x1)
+	{
+		m_re3_x = int(std::ceil(re3_coord(m_re3[1][0])));
+		m_re3_y--;
+	}
 	if (y < 0 || y >= int(FB_HEIGHT) || w <= 0)
 		return;
 
+	// clear bits are left alone, or with 3.03 bit 14 (opaque: X image text,
+	// opaque stipples, CopyPlane) take the background colour 3.0e
 	u32 const color = m_re3[2][0] >> 11;
+	bool const opaque = BIT(m_re3[3][3], 14);
 	for (int i = 0; i < w; i++)
 	{
 		int const x = x0 + i;
-		if (x < 0 || x >= int(FB_WIDTH) || !BIT(bits, 31 - i))
+		if (x < 0 || x >= int(FB_WIDTH) || (!opaque && !BIT(bits, 31 - i)))
 			continue;
 		if (x == 370 && y >= 1023 - 262 && y <= 1023 - 240) logerror("TEMPCOL pattern %d colour %x token %03x\n", 1023 - y, color, m_hq_token); // TEMP
 		u32 &px = m_fb[y * FB_WIDTH + x];
-		re3_put(px, color);
+		re3_put(px, BIT(bits, 31 - i) ? color : m_re3[3][0xe]);
 	}
 }
 
@@ -2110,10 +2135,6 @@ void sgi_gr2_device::re3_pattern(u32 bits)
 }
 
 /*
- * One DMA pixel, left to right and from the top row down; the span ends
- * below y start, and finish flag 1 tells the host.
- */
-/*
  * The tile funnel (funnel start bit 6, the IRIX tile fill 0x141): a DMA
  * span filled from a tile in the GE's tile memory, four 8-bit pixels a
  * word, the leftmost in the high byte. Parameters by memory code:
@@ -2137,17 +2158,40 @@ void sgi_gr2_device::funnel_tile()
 	LOGMASKED(LOG_RE3, "funnel tile from 0x%04x, %u words a row, %u rows, phase %u\n", m_funnel_addr, wpr, height, phase);
 	{ static unsigned n; if (n++ < 40 || m_hq_token == 0x142) logerror("TEMPFT addr %x p08 %x p09 %x p0b %x p0d %x p0a %x wpr %u h %u ph %u x %d-%d dma %d,%d words %08x %08x %08x %08x\n", m_funnel_addr, m_funnel_param[8], m_funnel_param[9], m_funnel_param[0xb], m_funnel_param[0xd], m_funnel_param[0xa], wpr, height, phase, x0, x1, m_dma_x, m_dma_y, ge_mem(row0), ge_mem(row0+1), ge_mem(row0+2), ge_mem(row0+3)); } // TEMP
 
+	// one-bit tiles (stipples, 3.07 bits 4-3 = 3): 32 pixels a word, the
+	// first at bit 3.07 bits 14-10 counting down; set bits take the colour
+	// (2.00), clear ones are left alone or, opaque (3.03 bit 14), take the
+	// background colour 3.0e
+	u32 const color = m_re3[2][0] >> 11;
+	bool const opaque = BIT(m_re3[3][3], 14);
 	for (unsigned rows = 0; m_dma_active && width > 0 && rows < 4096; rows++)
 	{
 		u32 w = rowstart + xoff;
-		unsigned b = phase;
-		for (int i = 0; i < width && m_dma_active; i++)
+		if (m_dma_mono)
 		{
-			re3_dma(BIT(ge_mem(w), 24 - 8 * b, 8));
-			if (++b == 4)
+			unsigned b = m_dma_phase;
+			for (int i = 0; i < width && m_dma_active; i++)
 			{
-				b = 0;
-				w = (w - rowstart == wpr - 1) ? rowstart : w + 1;
+				bool const set = BIT(ge_mem(w), b);
+				re3_dma(set ? color : m_re3[3][0xe], set || opaque);
+				if (b-- == 0)
+				{
+					b = 31;
+					w = (w - rowstart == wpr - 1) ? rowstart : w + 1;
+				}
+			}
+		}
+		else
+		{
+			unsigned b = phase;
+			for (int i = 0; i < width && m_dma_active; i++)
+			{
+				re3_dma(BIT(ge_mem(w), 24 - 8 * b, 8));
+				if (++b == 4)
+				{
+					b = 0;
+					w = (w - rowstart == wpr - 1) ? rowstart : w + 1;
+				}
 			}
 		}
 		if (rowsleft-- == 0)
@@ -2214,7 +2258,12 @@ u32 sgi_gr2_device::re3_dma_packed(u32 data)
 	return word;
 }
 
-u32 sgi_gr2_device::re3_dma(u32 data)
+/*
+ * One DMA pixel, left to right and from the top row down; the span ends
+ * below y start, and finish flag 1 tells the host. Without write a write
+ * span skips the pixel (a clear stipple bit).
+ */
+u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 {
 	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
 	int const x1 = int(std::floor(re3_coord(m_re3[1][1])));
@@ -2224,7 +2273,7 @@ u32 sgi_gr2_device::re3_dma(u32 data)
 	if (m_dma_x >= 0 && m_dma_x < int(FB_WIDTH) && m_dma_y >= 0 && m_dma_y < int(FB_HEIGHT))
 	{
 		u32 &px = m_fb[m_dma_y * FB_WIDTH + m_dma_x];
-		if (m_dma_write)
+		if (m_dma_write && write)
 		{
 			re3_put(px, data);
 			if (m_dma_x == 170 && m_dma_y >= 1023 - 80 && m_dma_y <= 1023 - 20) { static unsigned n; if (n++ < 400) logerror("TEMPCOL dma %d = %08x token %03x 3.07 %08x\n", 1023 - m_dma_y, data, m_hq_token, m_re3[3][7]); } // TEMP
