@@ -112,6 +112,7 @@ private:
 	void re3_write(unsigned group, unsigned reg, u32 data);
 	void re3_fill(u32 color);
 	void re3_fill_fixed(u32 color);
+	u32 re3_colour() const;
 	bool tmp_tile() const { return m_tt_left > 0; } // TEMP
 	mutable int m_tt_left = 0; // TEMP
 	void ge_flush(unsigned ge);
@@ -183,6 +184,8 @@ private:
 	std::unique_ptr<u32[]> m_fb;      // 1280x1024, 24 bitplanes
 	bool m_re3_armed;                 // a span command waits for its colour
 	bool m_re3_line;                  // a line span command waits for its end (1.02)
+	u32 m_re3_coords;                 // group 1 registers written since the last operation
+	static constexpr u32 RE3_RECT = 0x3b; // 1.00, 1.01, 1.03, 1.04, 1.05
 	int m_re3_rows;                   // pattern rows still to come
 	int m_re3_y;                      // next pattern row
 	bool m_re3_image;                 // the words are 8-bit image pixels

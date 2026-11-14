@@ -380,6 +380,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_ram));
 	save_item(NAME(m_re3));
 	save_item(NAME(m_re3_armed));
+	save_item(NAME(m_re3_coords));
 	save_item(NAME(m_re3_line));
 	save_item(NAME(m_re3_rows));
 	save_item(NAME(m_re3_image));
@@ -442,6 +443,7 @@ void sgi_gr2_device::device_reset()
 
 	std::fill(&m_re3[0][0], &m_re3[0][0] + 4 * 32, 0);
 	m_re3_armed = false;
+	m_re3_coords = 0;
 	m_re3_rows = 0;
 	m_re3_image = false;
 	m_re3_line = false;
@@ -1886,12 +1888,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		{
 		case 7: g.ptr++; break;
 		case 6: break;
-		case 0: // after a read the pointer steps back (IRIX spans read the
-			// context's y origin, then the x origin below it)
-			if (mem & 0x20)
-				g.ptr--;
-			else
-				LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: shared-RAM code 0x%02x\n", ge, pc, mem);
+		case 0: // the pointer steps back after the access (IRIX spans read
+			// the context's y origin, then the x origin below it; GL's
+			// colour mode stores two context words downwards)
+			g.ptr--;
 			break;
 		case 1: g.ptr = g.base + addr; break;
 		case 3: if (g.base != addr) logerror("TEMPBASE %x -> %x token %03x pc %04x\n", g.base, addr, m_hq_token, pc); g.base = g.ptr = addr; break; // TEMP
@@ -2003,13 +2003,16 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 		m_re3_line = false;
 	}
 
-	// the IRIX rectangle fill: the command (2.1f = 0) comes first, x start
-	// (1.00) last, and that write starts it; not in the one-bit pattern mode
-	// (3.07 bits 4-3 = 3), where a mono image chunk (0x145) writes its x
-	// start first while 2.1f = 0 is left from the chunk before
-	if (group == 1 && reg == 0 && m_re3_armed && BIT(m_re3[3][7], 3, 2) != 3 && re3_is_fixed(m_re3[1][5]) && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
+	// the IRIX rectangle fill: armed by the command (2.1f = 0), started by
+	// the write that completes the rectangle (1.00, 1.01, 1.03, 1.04, 1.05)
+	// since the last operation; X writes x start (1.00) after the command,
+	// GL y top (1.05); not in the one-bit pattern mode (3.07 bits 4-3 = 3)
+	if (group == 1)
+		m_re3_coords |= 1U << reg;
+	if (group == 1 && (m_re3_coords & RE3_RECT) == RE3_RECT && m_re3_armed && BIT(m_re3[3][7], 3, 2) != 3 && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 	{
-		re3_fill_fixed(m_re3[2][0] >> 11);
+		m_re3_coords = 0;
+		re3_fill_fixed(re3_colour());
 		m_re3_armed = false;
 	}
 
@@ -2018,6 +2021,8 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 		switch (reg)
 		{
 		case 0x1f:
+			if (data != 0)
+				m_re3_coords = 0;
 			m_re3_count_next = true;
 			m_re3_rows = 0;
 			m_re3_armed = data == 0;
@@ -2042,6 +2047,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			break;
 		case 0x1e:
 			m_re3_armed = false;
+			m_re3_coords = 0;
 			if (re3_is_fixed(m_re3[1][5]) && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 			{
 				// IRIX: the row count (the first write after a command), then
@@ -2079,6 +2085,22 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			break;
 		}
 	}
+}
+
+/*
+ * The IRIX drawing colour: 2.00-2.02 hold 8.11 fixed point (GL writes
+ * c + 16.0 as a float, whose low mantissa bits are that format). In colour
+ * index modes (3.03 bit 13 set; X uses mode 9 in bits 13-10) the index is
+ * 2.00; in RGB (GL's mode 1 on the 8-bit board) the components are packed
+ * into the 8-bit RGB pixel, red in bits 7-5, blue 4-3, green 2-0 (the
+ * layout of the X server's 8-bit TrueColor visual).
+ */
+u32 sgi_gr2_device::re3_colour() const
+{
+	if (BIT(m_re3[3][3], 13))
+		return m_re3[2][0] >> 11;
+	u32 const r = BIT(m_re3[2][0], 11, 8), g = BIT(m_re3[2][1], 11, 8), b = BIT(m_re3[2][2], 11, 8);
+	return (r & 0xe0) | ((b >> 3) & 0x18) | (g >> 5);
 }
 
 void sgi_gr2_device::re3_fill(u32 color)
@@ -2131,7 +2153,7 @@ void sgi_gr2_device::re3_line_fixed()
 	int const end = int(std::floor(re3_coord(m_re3[1][2])));
 	int const dx = s32(m_re3[0][0]) / 0x8000;
 	int const dy = s32(m_re3[0][8]) / 0x8000;
-	u32 const color = m_re3[2][0] >> 11;
+	u32 const color = re3_colour();
 	logerror("TEMPLINE %d,%d step %d,%d to %d colour %x mask %x token %03x\n", x, y, dx, dy, end, color, m_re3[3][0], m_hq_token); // TEMP
 	if (!dx && !dy)
 		return;
@@ -2198,7 +2220,7 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 
 	// clear bits are left alone, or with 3.03 bit 14 (opaque: X image text,
 	// opaque stipples, CopyPlane) take the background colour 3.0e
-	u32 const color = m_re3[2][0] >> 11;
+	u32 const color = re3_colour();
 	bool const opaque = BIT(m_re3[3][3], 14);
 	for (int i = 0; i < w; i++)
 	{
@@ -2264,7 +2286,7 @@ void sgi_gr2_device::funnel_tile()
 	// first at bit 3.07 bits 14-10 counting down; set bits take the colour
 	// (2.00), clear ones are left alone or, opaque (3.03 bit 14), take the
 	// background colour 3.0e
-	u32 const color = m_re3[2][0] >> 11;
+	u32 const color = re3_colour();
 	bool const opaque = BIT(m_re3[3][3], 14);
 	for (unsigned rows = 0; m_dma_active && width > 0 && rows < 4096; rows++)
 	{
