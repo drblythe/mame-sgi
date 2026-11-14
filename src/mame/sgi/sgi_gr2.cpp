@@ -392,6 +392,8 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_dma_phase));
 	save_item(NAME(m_dma_mono));
 	save_item(NAME(m_ctx_base));
+	save_item(NAME(m_fifo_conv));
+	save_item(NAME(m_fifo_conv_kind));
 	save_item(NAME(m_dma_x));
 	save_item(NAME(m_dma_y));
 	save_item(NAME(m_funnel_count));
@@ -452,6 +454,7 @@ void sgi_gr2_device::device_reset()
 	m_dma_phase = 0;
 	m_dma_mono = false;
 	m_ctx_base = CTX_WINDOW;
+	m_fifo_conv = m_fifo_conv_kind = 0;
 	m_dma_x = m_dma_y = 0;
 	m_funnel_count = 0;
 	m_funnel_addr = 0;
@@ -724,10 +727,91 @@ void sgi_gr2_device::fifo_w(offs_t offset, u32 data)
 		shram_log_flush();
 	LOGMASKED(LOG_FIFO, "fifo token 0x%03x data 0x%08x (%s)\n", offset, data, machine().describe_context());
 
-	if ((offset & 0x1ff) == 0x1f0) m_tt_left = 20000; // TEMP context swap trace
 	if (m_tt_left > 0) { m_tt_left--; logerror("TT fifo %03x %08x\n", offset & 0x1ff, data); } // TEMP
-	m_fifo.emplace_back(u16(offset), data);
+	fifo_convert(u16(offset), data);
 	hq_run();
+}
+
+/*
+ * The FIFO's input conversions, from the token's high bits: bit 14 int to
+ * float, bits 13-11 the element kind, counted per element (the words of
+ * one vertex or colour carry the same bits):
+ *   1 V3 x y z, w = 1.0 added       2 V2 x y, z = 0 and w = 1.0 added
+ *   3 C3 r g b, alpha 255/256 added 4 C4 r g b a
+ *   5 CP one packed word, r g b a from bits 7-0 up
+ *   6 C1 a colour index
+ * Colours are normalised: integers (and packed bytes) / 256, clamped to
+ * 255/256; C1 integers or floats / 4096, clamped to 4095/4096; float
+ * C3/C4 components are only clamped. Vertex integers become floats.
+ */
+void sgi_gr2_device::fifo_convert(u16 token, u32 data)
+{
+	unsigned const kind = BIT(token, 11, 3);
+	bool const itof = BIT(token, 14);
+	if (!kind)
+	{
+		if (itof)
+			data = f2u(float(s32(data)));
+		m_fifo_conv = 0;
+		m_fifo.emplace_back(token, data);
+		return;
+	}
+	if (kind != m_fifo_conv_kind)
+	{
+		m_fifo_conv_kind = kind;
+		m_fifo_conv = 0;
+	}
+
+	auto colour = [itof] (u32 v, float scale, float max) -> u32
+	{
+		float f = itof ? float(s32(v)) / scale : u2f(v);
+		if (f > max)
+			f = max;
+		return f2u(f);
+	};
+	float const near_one = 255.0f / 256.0f;
+
+	switch (kind)
+	{
+	case 1: case 2: // vertices
+		m_fifo.emplace_back(token, itof ? f2u(float(s32(data))) : data);
+		if (++m_fifo_conv == ((kind == 1) ? 3 : 2))
+		{
+			if (kind == 2)
+				m_fifo.emplace_back(token, 0);
+			m_fifo.emplace_back(token, f2u(1.0f));
+			m_fifo_conv = 0;
+		}
+		break;
+	case 3: case 4: // colours
+		m_fifo.emplace_back(token, colour(data, 256.0f, near_one));
+		if (++m_fifo_conv == ((kind == 3) ? 3 : 4))
+		{
+			if (kind == 3)
+				m_fifo.emplace_back(token, f2u(near_one));
+			m_fifo_conv = 0;
+		}
+		break;
+	case 5: // packed colour
+		for (unsigned i = 0; i < 4; i++)
+			m_fifo.emplace_back(token, f2u(float(BIT(data, 8 * i, 8)) / 256.0f));
+		m_fifo_conv = 0;
+		break;
+	case 6: // colour index
+		{
+			float f = itof ? float(s32(data)) : u2f(data);
+			f /= 4096.0f;
+			if (f > 4095.0f / 4096.0f)
+				f = 4095.0f / 4096.0f;
+			m_fifo.emplace_back(token, f2u(f));
+			m_fifo_conv = 0;
+		}
+		break;
+	default:
+		LOGMASKED(LOG_UNKNOWN, "fifo conversion %u (token 0x%04x)\n", kind, token);
+		m_fifo.emplace_back(token, data);
+		break;
+	}
 }
 
 u32 sgi_gr2_device::hqucode_r(offs_t offset)
@@ -1792,6 +1876,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	else if (!(mem & 0x20))
 	{
 		if ((g.ptr & 0xffff) >= 0x6450 && (g.ptr & 0xffff) <= 0x6453) { static unsigned n; if (n++ < 60) logerror("TEMPORG sh[%x] = %08x token %03x pc %04x mem %02x\n", g.ptr, sv, m_hq_token, pc, mem); } // TEMP
+		if ((g.ptr & 0xffff) >= 0x300 && (g.ptr & 0xffff) < 0x380 && m_hq_token != 0x1f0) { static unsigned n; if (n++ < 200) logerror("TEMPSLOT sh[%x] = %08x token %03x pc %04x mem %02x base %x ctx %x\n", g.ptr, sv, m_hq_token, pc, mem, g.base, m_ctx_base); } // TEMP
 		if ((g.ptr & 0xffff) == 0x6427) logerror("TEMP6427 = %08x token %03x pc %04x mem %02x base %x\n", sv, m_hq_token, pc, mem, g.base); // TEMP
 		ge_mem(g.ptr) = sv;
 	}

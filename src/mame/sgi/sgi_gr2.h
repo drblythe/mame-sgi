@@ -148,6 +148,9 @@ private:
 	static constexpr u32 CTX_WINDOW = 0x6422;
 	static constexpr u32 CTX_SLOT = 0x488;
 	u32 m_ctx_base = CTX_WINDOW;      // the current context's slot
+	unsigned m_fifo_conv = 0;          // words of the element being converted
+	unsigned m_fifo_conv_kind = 0;     // its conversion kind
+	void fifo_convert(u16 token, u32 data);
 	std::unique_ptr<u32[]> m_hqucode; // HQ2 microcode, 24-bit words
 	std::unique_ptr<u32[]> m_ram0;    // per GE7: RAM0, 256 words
 	// GE7 microcode, 103 bits per word: the datapath part D[102:0] in four
