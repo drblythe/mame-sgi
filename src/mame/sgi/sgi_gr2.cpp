@@ -123,29 +123,40 @@ constexpr unsigned FB_HEIGHT = 1024;
  * HQ2 command-engine microword H[23:0]:
  *   H[23:21] class: 0/1 flow, 2/3 MOVE (3: more follow in the burst),
  *            4 control bits, H[23:18] 0x36 GE dispatch
- *   flow:    H[20:16] condition, H[15:13] kind (3 jump, 4 call, 5 return,
- *            6/7 wait while busy), H[12:0] target
- *   MOVE:    H[13:5] destination (< 128: RAM0 word of the GE, above: HQ2
- *            state), H[4:0] source (0 FIFO data, 1 0xffff, 2 0, 4 GE
+ *   flow:    H[20:16] condition, H[15:13] kind (0 with condition 1: jump
+ *            while the next FIFO word is the data token, so a primitive
+ *            token takes any number of operand sets; 3 jump, 4 call, 5
+ *            return with condition 0, a conditional jump otherwise; 6/7
+ *            wait while busy), H[12:0] target
+ *   MOVE:    H[13:5] destination (< 128: RAM0 word of the GE; above: HQ2
+ *            state, where 0x120-0x13f also reach RAM0 through the relative
+ *            vector), H[4:0] source (0 FIFO data, 1 0xffff, 2 0, 4 GE
  *            number, 5 NUMGE, 16-31 attribute registers 0x140-0x14f)
+ *   control: bit 0 finish flag 2, bit 1 finish flag 3; bit 7 without bit 4
+ *            puts the relative vector at RAM0 word 0x20, bit 4 at word 0
  *   dispatch: H[15:0] GE microcode address
- *   0x202000 ends the token routine, 0x200000 discards a FIFO word.
+ *   0x202000 ends the token routine; 0xa00100 discards the token's own
+ *   data word, 0x200000 too unless a MOVE has taken it.
  */
 constexpr u32 HQ_END_TOKEN = 0x202000;
-constexpr u32 HQ_SKIP = 0x200000;
 
 /*
  * GE7 microword: sequencer part S[25:0] and datapath part D[102:0].
  *   S[25:22] control: 1/5 jump, 2/6 call, 3/7 conditional jump, 4/8
  *            conditional call (1-4 with one delay slot), 9 return, a end
  *            of routine (both with one trailing word)
- *   S[21:16] shared-RAM access: bit 5 direction (1 read, 0 write O),
+ *   S[21:16] shared-RAM access: bit 5 direction (1 read, 0 write),
  *            bit 3 absolute address S[15:0], bits 2-0 the pointer update
  *            after the access (7 increment, 6 none, 1 pointer = base +
- *            S[15:0], 3 base = pointer = S[15:0]); except the data funnel
- *            between shared RAM and the RE3's open DMA span: 0x05 count - 1
- *            = O, 0x03/0x04 shared-RAM address = O, 0x35 start (S[1]
- *            shared RAM, S[0] host, S[3] to the RE3), 0x34 wait
+ *            S[15:0], 3 base = pointer = S[15:0]); addresses 0x8000 up are
+ *            a separate tile memory. A write stores O, or with D88 the
+ *            register D[19:16]. Except: 0x01 pointer = the internal bus (the
+ *            last shared-RAM word read; with D88 the register); the data
+ *            funnel between shared RAM and the RE3's open DMA span: 0x05
+ *            count - 1, 0x03/0x04 shared-RAM address, 0x35 start (S[1]
+ *            shared RAM, S[0] host, S[3] to the RE3, S[6] tile mode), 0x34
+ *            wait; 0x06-0x10 the tile funnel's parameters (see
+ *            funnel_tile)
  *   S[15:0]  branch target, shared-RAM address or offset
  */
 inline u32 dbits(u32 const *d, unsigned hi, unsigned lo)
@@ -259,6 +270,22 @@ inline bool f_isfloat_op(unsigned op)
  * fixed point biased by 2048 in the low 23 bits (DMA routines, and the
  * IRIX microcode's (v ^ 0x800) * 0x800, whose upper bits are left over).
  * A value that isn't a plausible coordinate as a float is fixed point.
+ *
+ * The IRIX microcode's primitives (rows count up the screen, row = 1023 -
+ * X's y; window origin from the GE context):
+ *   rectangle  2.1f = 0, 1.01 x end, 1.03 = 1.04 bottom edge, 1.05 top
+ *              row, 1.00 x start last, which fills; x in [1.00, 1.01),
+ *              rows in (1.04, 1.05]
+ *   pattern    3.07 = 0x18fc18, the rectangle registers, 2.1f = 0, then
+ *              2.1e = row count, then the rows to 2.1e (16-bit, MSB left)
+ *   image      2.1f = 1, 2.0b = 1, 3.07 = 0x188010 + pixel phase in bits
+ *              11-10, 1.00/1.01 x start/end + 0.5 as floats, 1.05 top
+ *              row, 1.04 bottom edge, 2.1f = 0, then 2.1e = word count and
+ *              the words: four 8-bit pixels each, the first in bits 31-24,
+ *              each row starting at the phase byte of a new word
+ *   line span  1.00 x, 1.01 row, 0.00/0.08 x/row step (0x8000 = 1),
+ *              2.1f = 2, then 1.02 the end on the major axis
+ *   tile       a DMA span (2.1f = 0x200000) fed by the GE's tile funnel
  */
 inline bool re3_is_fixed(u32 v)
 {
@@ -1082,13 +1109,19 @@ void sgi_gr2_device::hq_run()
 			continue;
 		}
 
-		if (w == HQ_SKIP)
+		if (w == 0x200000)
 		{
-			// discard a FIFO word (the token's own data when unused)
-			if (m_fifo.empty())
-				return;
-			m_fifo.pop_front();
-			m_hq_consumed = true;
+			// discards the token's own data word if no MOVE has taken it
+			// (IRIX routines that take their operands from the data words
+			// that follow); after a FIFO MOVE it does nothing (the IDE
+			// FLOATOPS routine has it between its second and third operand)
+			if (!m_hq_consumed)
+			{
+				if (m_fifo.empty())
+					return;
+				m_fifo.pop_front();
+				m_hq_consumed = true;
+			}
 			m_hq_pc++;
 			continue;
 		}
