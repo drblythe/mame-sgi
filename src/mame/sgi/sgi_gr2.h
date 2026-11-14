@@ -150,6 +150,9 @@ private:
 	bool m_hq_active;                 // inside a token routine
 	bool m_hq_consumed;               // the token's own data word was moved
 	u8 m_hq_rel;                      // GE RAM0 word of MOVE destination 0x120
+	u32 m_hq_ctl;                     // the last control word's bits
+	u16 m_hq_disp;                    // the last dispatch's GE address
+	bool m_hq_moved;                  // a MOVE since the last dispatch
 	u16 m_hq_pc;
 	u16 m_hq_token;
 	u16 m_hq_ret;

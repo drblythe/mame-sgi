@@ -127,13 +127,15 @@ constexpr unsigned FB_HEIGHT = 1024;
  *            while the next FIFO word is the data token, so a primitive
  *            token takes any number of operand sets; 3 jump, 4 call, 5
  *            return with condition 0, a conditional jump otherwise; 6/7
- *            wait while busy), H[12:0] target
+ *            with condition 0 after control 0x60: jump if / unless the
+ *            GE index has wrapped), H[12:0] target
  *   MOVE:    H[13:5] destination (< 128: RAM0 word of the GE; above: HQ2
  *            state, where 0x120-0x13f also reach RAM0 through the relative
  *            vector), H[4:0] source (0 FIFO data, 1 0xffff, 2 0, 4 GE
  *            number, 5 NUMGE, 16-31 attribute registers 0x140-0x14f)
  *   control: bit 0 finish flag 2, bit 1 finish flag 3; bit 7 without bit 4
- *            puts the relative vector at RAM0 word 0x20, bit 4 at word 0
+ *            puts the relative vector at RAM0 word 0x20, bit 4 at word 0;
+ *            0x60 steps to the next GE
  *   dispatch: H[15:0] GE microcode address
  *   0x202000 ends the token routine; 0xa00100 discards the token's own
  *   data word, 0x200000 too unless a MOVE has taken it.
@@ -364,6 +366,9 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_active));
 	save_item(NAME(m_hq_consumed));
 	save_item(NAME(m_hq_rel));
+	save_item(NAME(m_hq_ctl));
+	save_item(NAME(m_hq_disp));
+	save_item(NAME(m_hq_moved));
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
 	save_item(NAME(m_hq_ret));
@@ -409,6 +414,9 @@ void sgi_gr2_device::device_reset()
 	m_hq_active = false;
 	m_hq_consumed = false;
 	m_hq_rel = 0;
+	m_hq_ctl = 0;
+	m_hq_disp = 0;
+	m_hq_moved = false;
 	m_hq_pc = 0;
 	m_hq_token = 0;
 	m_hq_ret = 0;
@@ -1095,6 +1103,9 @@ void sgi_gr2_device::hq_run()
 			m_hq_active = true;
 			m_hq_consumed = false;
 			m_hq_rel = 0;
+			m_hq_ctl = 0;
+			m_hq_disp = 0;
+			m_hq_moved = false;
 			LOGMASKED(LOG_CE, "token 0x%03x\n", m_hq_token);
 		}
 
@@ -1158,6 +1169,15 @@ void sgi_gr2_device::hq_run()
 			// GE dispatch: XS has one GE
 			if (m_hq_token == 0x159 && m_hq[HQ_ATTRJMP] == 0x304) { static unsigned n; if (n++ < 40) logerror("TEMPDISP hq %04x ge %04x ram0 %08x %08x %08x %08x %08x %08x fifo %u\n", m_hq_pc, u16(w), m_ram0[0x20], m_ram0[0x21], m_ram0[0x22], m_ram0[0x23], m_ram0[0x24], m_ram0[0x25], unsigned(m_fifo.size())); } // TEMP
 			m_hq_pc++;
+			// a dispatch after control 0x1000 starts every GE loaded with
+			// the routine; one GE has already run it when nothing was
+			// moved since (the IRIX primitives load one GE per operand
+			// set, step to the next and start them all when the index
+			// wraps)
+			if (BIT(m_hq_ctl, 12) && u16(w) == m_hq_disp && !m_hq_moved)
+				continue;
+			m_hq_disp = u16(w);
+			m_hq_moved = false;
 			ge_run(0, u16(w));
 			continue;
 		}
@@ -1184,7 +1204,18 @@ void sgi_gr2_device::hq_run()
 					m_hq_pc++;
 				}
 				break;
-			case 6: case 7: // wait while busy: never busy
+			case 6: case 7:
+				// after control 0x60 (step to the next GE), condition 0:
+				// kind 6 jumps when the GE index has wrapped (every GE has
+				// work), kind 7 while it hasn't; one GE always wraps, so
+				// the per-GE loops run once and the blocks that hand idle
+				// GEs a null segment are skipped
+				if (BIT(w, 16, 5) == 0 && m_hq_ctl == 0x60)
+				{
+					m_hq_pc = (BIT(w, 13, 3) == 6) ? BIT(w, 0, 13) : m_hq_pc + 1;
+					break;
+				}
+				[[fallthrough]];
 			default:
 				LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: flow 0x%06x\n", m_hq_pc, w);
 				m_hq_pc++;
@@ -1220,6 +1251,7 @@ void sgi_gr2_device::hq_run()
 				else
 					LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: move source %u to 0x%03x\n", m_hq_pc, src, dst);
 
+				m_hq_moved = true;
 				if (dst < 128)
 					m_ram0[dst] = v;
 				else
@@ -1239,6 +1271,7 @@ void sgi_gr2_device::hq_run()
 			// to RAM0 word 0x20, bit 4 back to word 0 (IRIX: 0x80/0xa0 before
 			// operands its GE routines read from RAM0 0x20 up; 0x90, 0x04
 			// before ones read from 0)
+			m_hq_ctl = BIT(w, 0, 21);
 			if (BIT(w, 4))
 				m_hq_rel = 0;
 			else if (BIT(w, 7))
@@ -1557,7 +1590,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		case 0x61: take = ft & (F_N | F_Z); break;
 		case 0x62: take = ft & F_Z; break;
 		case 0x63: take = !(ft & F_N); break;
-		case 0x64: take = !(ft & F_Z); break;
+		case 0x64: // greater than zero: the IRIX dash loop counts down to 0
+			// and must also end for the zero-length dash X sends after every
+			// dashed line (count -1); the IDE condition tests pass either way
+			take = !(ft & (F_Z | F_N));
+			break;
 		case 0x65: take = !(ft & (F_N | F_Z)); break;
 		case 0x66: take = ft & F_MN; break;
 		case 0x67: take = ft & F_MZ; break;
