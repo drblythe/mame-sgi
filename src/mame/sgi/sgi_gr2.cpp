@@ -1473,7 +1473,15 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	unsigned const aop = w.aluop;
 	u32 a = src(w.alua, g.reg[w.alua_reg], true);
 	u32 b = src(w.alub, g.reg[w.alub_reg], false);
-	{ static int const buslf = getenv("GR2_BUSLF") ? atoi(getenv("GR2_BUSLF")) : 0; if (buslf && f_isfloat_op(aop)) { if (w.alua == 4) a <<= 24; if (w.alub == 4) b <<= 24; } } // TEMP experiment
+	if (aop == 9)
+	{
+		// FRSUB's source 4 is the constant 2.0: the IRIX microcode's
+		// Newton-Raphson reciprocal steps (2 - x * y, 233 words) use it
+		if (w.alua == 4)
+			a = 0x40000000;
+		if (w.alub == 4)
+			b = 0x40000000;
+	}
 	unsigned const sel = w.sel;
 	u32 r = a;
 	int nin = -1;
