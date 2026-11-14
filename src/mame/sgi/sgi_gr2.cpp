@@ -370,6 +370,9 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_active));
 	save_item(NAME(m_hq_consumed));
 	save_item(NAME(m_hq_rel));
+	save_item(NAME(m_hq_vc));
+	save_item(NAME(m_hq_vlatch));
+	save_item(NAME(m_fifo_vtok));
 	save_item(NAME(m_hq_ctl));
 	save_item(NAME(m_hq_disp));
 	save_item(NAME(m_hq_moved));
@@ -381,6 +384,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_re3));
 	save_item(NAME(m_re3_armed));
 	save_item(NAME(m_re3_coords));
+	save_item(NAME(m_re3_tri));
 	save_item(NAME(m_re3_line));
 	save_item(NAME(m_re3_rows));
 	save_item(NAME(m_re3_image));
@@ -426,6 +430,8 @@ void sgi_gr2_device::device_reset()
 	m_hq_active = false;
 	m_hq_consumed = false;
 	m_hq_rel = 0;
+	m_hq_vc = 0;
+	m_hq_vlatch = 0;
 	m_hq_ctl = 0;
 	m_hq_disp = 0;
 	m_hq_moved = false;
@@ -444,6 +450,7 @@ void sgi_gr2_device::device_reset()
 	std::fill(&m_re3[0][0], &m_re3[0][0] + 4 * 32, 0);
 	m_re3_armed = false;
 	m_re3_coords = 0;
+	m_re3_tri = false;
 	m_re3_rows = 0;
 	m_re3_image = false;
 	m_re3_line = false;
@@ -750,6 +757,16 @@ void sgi_gr2_device::fifo_convert(u16 token, u32 data)
 {
 	unsigned const kind = BIT(token, 11, 3);
 	bool const itof = BIT(token, 14);
+	if (!kind && BIT(token, 10))
+	{
+		// LOADV: the token names the routine for the vertices marked USEV
+		// (its data word is not queued and it runs nothing itself; IRIS GL
+		// points send 0x123 and then USEV vertices to 0x063, which has no
+		// routine)
+		m_hq_vlatch = token & 0x1ff;
+		m_fifo_conv = 0;
+		return;
+	}
 	if (!kind)
 	{
 		if (itof)
@@ -776,6 +793,10 @@ void sgi_gr2_device::fifo_convert(u16 token, u32 data)
 	switch (kind)
 	{
 	case 1: case 2: // vertices
+		// a USEV vertex goes to the routine named by the last LOADV token
+		if (!m_fifo_conv)
+			m_fifo_vtok = (BIT(token, 9) && m_hq_vlatch) ? ((token & ~0x1ffU) | m_hq_vlatch) : token;
+		token = m_fifo_vtok;
 		m_fifo.emplace_back(token, itof ? f2u(float(s32(data))) : data);
 		if (++m_fifo_conv == ((kind == 1) ? 3 : 2))
 		{
@@ -1298,6 +1319,17 @@ void sgi_gr2_device::hq_run()
 			case 3: // jump
 				m_hq_pc = BIT(w, 0, 13);
 				break;
+			case 2:
+				// a burst-class kind 2 with condition 0 hands over to the
+				// routine's tail (end polygon's per-GE wrap-up): a jump
+				if (cls == 1 && BIT(w, 16, 5) == 0)
+				{
+					m_hq_pc = BIT(w, 0, 13);
+					break;
+				}
+				LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: flow 0x%06x\n", m_hq_pc, w);
+				m_hq_pc++;
+				break;
 			case 4: // call
 				// calls nest (IRIX: a token routine calls 0x257, which calls
 				// 0x26a and 0x285)
@@ -1356,6 +1388,27 @@ void sgi_gr2_device::hq_run()
 					m_fifo.pop_front();
 					m_hq_consumed = true;
 				}
+				else if (BIT(w, 21) && !m_hq_consumed)
+				{
+					// a burst MOVE with a constant source pops and drops the
+					// token's own word (the entries of the vertex routines,
+					// whose vertex comes in the vertex words that follow)
+					if (m_fifo.empty())
+						return; // wait for data
+					m_fifo.pop_front();
+					m_hq_consumed = true;
+					v = (src == 1) ? 0xffff : 0;
+				}
+				else if (src == 3)
+				{
+					// the current state (colour, normal: the attribute
+					// registers) into the vertex slot dst & 0x60 of RAM0
+					for (unsigned i = 0; i < 16; i++)
+						m_ram0[(dst & 0x60) + i] = m_hq_ram[0x140 + i];
+					m_hq_moved = true;
+					m_hq_pc++;
+					break;
+				}
 				else if (src == 1)
 					v = 0xffff; // constant ONE
 				else if (src == 2)
@@ -1398,10 +1451,42 @@ void sgi_gr2_device::hq_run()
 			// operands its GE routines read from RAM0 0x20 up; 0x90, 0x04
 			// before ones read from 0)
 			m_hq_ctl = BIT(w, 0, 21);
-			if (BIT(w, 4))
-				m_hq_rel = 0;
-			else if (BIT(w, 7))
-				m_hq_rel = 0x20;
+			{
+				// the vertex buffer: four 0x20-word slots in RAM0 (the
+				// relative vector); bits 7 and 4 together step to the next
+				// slot (after each vertex), bits 4 and 2 empty it (begin
+				// polygon 0x1c, X lines 0x74), bit 4 alone (0x611 after a
+				// dispatch) or bit 2 select slot 0, bit 7 alone slot 1;
+				// 0x100100 loads at the next free slot
+				unsigned const count = m_hq_vc;
+				if ((w & 0x90) == 0x90)
+				{
+					m_hq_vc = std::min(m_hq_vc + 1, 4U);
+					m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
+				}
+				else if ((w & 0x14) == 0x14)
+					m_hq_vc = m_hq_rel = 0;
+				else if (BIT(w, 4))
+					m_hq_rel = 0;
+				else if (BIT(w, 7))
+					m_hq_rel = 0x20;
+				else if (BIT(w, 2))
+					m_hq_rel = 0;
+				if ((w & 0x100100) == 0x100100)
+					m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
+				// bit 15 branches on the number of vertices buffered,
+				// 8 words a case (end polygon: nothing, point, line,
+				// triangle, quad; a vertex: its slot's state copy)
+				if (BIT(w, 15))
+				{
+					if (BIT(w, 0))
+						m_hq[HQ_VERSION] |= STATUS_FIN2;
+					if (BIT(w, 1))
+						m_hq[HQ_VERSION] |= STATUS_FIN3;
+					m_hq_pc += 1 + 8 * count;
+					break;
+				}
+			}
 			// control bits: bit 0 sets finish flag 2 (the routines the host
 			// waits for end with one: 0x601, 0x41f), bit 1 finish flag 3
 			// (0x603, which X waits for after loading a colour map)
@@ -1767,6 +1852,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	}
 	switch (w.regwe)
 	{
+	case 1: g.reg[w.regw] = ram0[ram0a]; break; // the IRIX vertex transform loads x y z w
 	case 2: g.reg[w.regw] = ov; break;
 	case 3: g.reg[w.regw] = (w.flags & ge7_word::REGBUS) ? g.mout : g.out; break;
 	}
@@ -1787,8 +1873,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	case 1: g.ram2[ram2a] = ram0[ram0a]; break;
 	case 3: g.ram2[ram2a] = ov; break;
 	}
-	if (w.ram1we == 3)
-		g.ram1[ram1a] = ov;
+	switch (w.ram1we)
+	{
+	case 1: g.ram1[ram1a] = ram0[ram0a]; break; // the IRIX quad routine copies slot 2 here
+	case 3: g.ram1[ram1a] = ov; break;
+	}
 	// GE-bus receive: a lone GE hears what it drove two words before
 	if (w.flags & ge7_word::RX2)
 		g.ram2[ram2a] = g.gbus[0];
@@ -1919,8 +2008,12 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		g.o_load = true;
 	}
 
+	// an idle multiplier (MPASSA of RAM0) keeps its flags: the IRIX
+	// polygon routines pass a value through the multiplier and test it
+	// several words later
+	u8 const mflags = (mop == 2 && w.mpya == 0) ? (g.flags[1] & (F_MN | F_MZ)) : ((mn ? F_MN : 0) | (mz ? F_MZ : 0));
 	g.flags[0] = g.flags[1];
-	g.flags[1] = (fn ? F_N : 0) | (fz ? F_Z : 0) | (p ? F_P : 0) | (mn ? F_MN : 0) | (mz ? F_MZ : 0);
+	g.flags[1] = (fn ? F_N : 0) | (fz ? F_Z : 0) | (p ? F_P : 0) | mflags;
 	g.out = r;
 	g.mout = m;
 	g.prev_bus = g.bus;
@@ -2020,7 +2113,17 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	{
 		switch (reg)
 		{
+		case 0x10:
+			// a GL triangle: the command (2.1f = 1) comes before the
+			// colour slopes, and this, the last write, starts it
+			if (m_re3_tri)
+			{
+				m_re3_tri = false;
+				re3_triangle();
+			}
+			break;
 		case 0x1f:
+			m_re3_tri = data == 1 && m_hq[HQ_ATTRJMP] == 0x304; // TEMP gate
 			if (data != 0)
 				m_re3_coords = 0;
 			m_re3_count_next = true;
@@ -2101,6 +2204,40 @@ u32 sgi_gr2_device::re3_colour() const
 		return m_re3[2][0] >> 11;
 	u32 const r = BIT(m_re3[2][0], 11, 8), g = BIT(m_re3[2][1], 11, 8), b = BIT(m_re3[2][2], 11, 8);
 	return (r & 0xe0) | ((b >> 3) & 0x18) | (g >> 5);
+}
+
+/*
+ * The IRIX GL triangle (2.1f = 1): rows from y top (1.05) down to y bottom
+ * (1.04), y middle (1.03) where the short side changes edge. Each edge is an
+ * x and a change per row down (0x8000 = 1.0): the long edge 1.00 / 0.08 from
+ * the top, the upper short edge 1.01 / 0.00 from the top, the lower one
+ * 1.02 / 0.10 from the middle. Pixel centres (x + 0.5, row + 0.5) inside
+ * [left, right) and (bottom, top] are drawn, in the flat colour.
+ */
+void sgi_gr2_device::re3_triangle()
+{
+	double const ytop = re3_coord(m_re3[1][5]), ybot = re3_coord(m_re3[1][4]), ymid = re3_coord(m_re3[1][3]);
+	double const xa = re3_coord(m_re3[1][0]), sa = s32(m_re3[0][8]) / 32768.0;
+	double const xb = re3_coord(m_re3[1][1]), sb = s32(m_re3[0][0]) / 32768.0;
+	double const xc = re3_coord(m_re3[1][2]), sc = s32(m_re3[0][0x10]) / 32768.0;
+	u32 const color = re3_colour();
+	if (std::isnan(ytop) || std::isnan(ybot) || ytop - ybot > FB_HEIGHT)
+		return;
+	int const rtop = std::min(int(FB_HEIGHT) - 1, int(std::floor(ytop - 0.5)));
+	int const rbot = std::max(0, int(std::floor(ybot - 0.5)) + 1);
+	LOGMASKED(LOG_RE3, "re3 triangle rows %d-%d colour %x\n", rbot, rtop, color);
+	for (int r = rtop; r >= rbot; r--)
+	{
+		double const yc = r + 0.5;
+		double const x1 = xa + sa * (ytop - yc);
+		double const x2 = (yc > ymid) ? xb + sb * (ytop - yc) : xc + sc * (ymid - yc);
+		if (std::isnan(x1) || std::isnan(x2))
+			continue;
+		int const p0 = std::max(0, int(std::ceil(std::min(x1, x2) - 0.5)));
+		int const p1 = std::min(int(FB_WIDTH), int(std::ceil(std::max(x1, x2) - 0.5)));
+		for (int x = p0; x < p1; x++)
+			re3_put(m_fb[r * FB_WIDTH + x], color);
+	}
 }
 
 void sgi_gr2_device::re3_fill(u32 color)

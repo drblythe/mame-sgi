@@ -112,6 +112,7 @@ private:
 	void re3_write(unsigned group, unsigned reg, u32 data);
 	void re3_fill(u32 color);
 	void re3_fill_fixed(u32 color);
+	void re3_triangle();
 	u32 re3_colour() const;
 	bool tmp_tile() const { return m_tt_left > 0; } // TEMP
 	mutable int m_tt_left = 0; // TEMP
@@ -168,6 +169,9 @@ private:
 	bool m_hq_active;                 // inside a token routine
 	bool m_hq_consumed;               // the token's own data word was moved
 	u8 m_hq_rel;                      // GE RAM0 word of MOVE destination 0x120
+	unsigned m_hq_vc = 0;              // vertices in the vertex buffer (0-4)
+	u16 m_hq_vlatch = 0;               // routine for USEV vertices (the last LOADV token)
+	u16 m_fifo_vtok = 0;               // token of the vertex being converted
 	u32 m_hq_ctl;                     // the last control word's bits
 	u16 m_hq_disp;                    // the last dispatch's GE address
 	bool m_hq_moved;                  // a MOVE since the last dispatch
@@ -184,6 +188,7 @@ private:
 	std::unique_ptr<u32[]> m_fb;      // 1280x1024, 24 bitplanes
 	bool m_re3_armed;                 // a span command waits for its colour
 	bool m_re3_line;                  // a line span command waits for its end (1.02)
+	bool m_re3_tri = false;            // a GL triangle waits for its last write (2.10)
 	u32 m_re3_coords;                 // group 1 registers written since the last operation
 	static constexpr u32 RE3_RECT = 0x3b; // 1.00, 1.01, 1.03, 1.04, 1.05
 	int m_re3_rows;                   // pattern rows still to come
