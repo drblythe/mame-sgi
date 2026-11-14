@@ -163,6 +163,7 @@ private:
 	int m_re3_y;                      // next pattern row
 	bool m_re3_image;                 // the words are 8-bit image pixels
 	int m_re3_x;                      // next image column
+	int m_re3_byte;                   // first pixel byte of the next image word
 	bool m_re3_count_next = false;    // the next 2.1e is a row count (IRIX)
 	bool m_dma_active;                // a DMA span is open
 	bool m_dma_write;                 // host to frame buffer

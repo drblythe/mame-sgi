@@ -345,6 +345,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_re3_rows));
 	save_item(NAME(m_re3_image));
 	save_item(NAME(m_re3_x));
+	save_item(NAME(m_re3_byte));
 	save_item(NAME(m_re3_y));
 	save_item(NAME(m_dma_active));
 	save_item(NAME(m_dma_write));
@@ -394,6 +395,7 @@ void sgi_gr2_device::device_reset()
 	m_re3_rows = 0;
 	m_re3_image = false;
 	m_re3_x = 0;
+	m_re3_byte = 0;
 	m_re3_y = 0;
 	m_dma_active = false;
 	m_dma_write = false;
@@ -514,6 +516,7 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 		m_ci_pens[i] = rgb_t(m_dac[0].ram[e[0]], m_dac[1].ram[e[1]], m_dac[2].ram[e[2]]);
 	}
 
+	if (!(screen.frame_number() % 600) && cliprect.min_y == 0) logerror("TEMPFB %08x %08x %08x %08x wmask %08x\n", m_fb[(1023 - 245) * FB_WIDTH + 370], m_fb[(1023 - 250) * FB_WIDTH + 370], m_fb[(1023 - 245) * FB_WIDTH + 360], m_fb[(1023 - 300) * FB_WIDTH + 370], m_re3[3][0]); // TEMP
 	// every 300 frames: the planes in use and the display-ID runs of every
 	// 64th line, with each run's mode
 	if ((VERBOSE & LOG_XMAP) && !(screen.frame_number() % 300) && cliprect.min_y == 0)
@@ -1707,6 +1710,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 {
 	if (group == 3 && reg != 0x0d && reg != 0x07) { static unsigned n; if (n++ < 300) logerror("TEMPG3 %03x 3.%02x = %08x\n", m_hq_token, reg, data); } // TEMP
 	if (tmp_tile()) logerror("TT %03x re3 %u.%02x = %08x\n", m_hq_token, group, reg, data); // TEMP
+	if (group == 1 && reg == 5 && m_hq_token != 0x130 && m_hq[HQ_ATTRJMP] == 0x304) { static bool once; double const cx = re3_coord(m_re3[1][0]), cy = 1023 - re3_coord(data); if (!once && cx >= 350 && cx <= 420 && cy >= 230 && cy <= 300) { once = true; m_tt_left = 30000; logerror("TEMPHEAD token %03x x %g y %g\n", m_hq_token, cx, cy); } } // TEMP
 	LOGMASKED(LOG_RE3, "re3 %u.%02x = 0x%08x\n", group, reg, data);
 
 	if (group == 0)
@@ -1760,8 +1764,9 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 					m_re3_y = int(std::floor(re3_coord(m_re3[1][5])));
 					// an 8-bit image (host to frame buffer, no pattern bits):
 					// the count is in words, each row padded to whole words
-					m_re3_image = (m_re3[3][7] & 0x180000) == 0x180000 && !(m_re3[3][7] & 0x7c08);
+					m_re3_image = (m_re3[3][7] & 0x180000) == 0x180000 && !(m_re3[3][7] & 0x7008);
 					m_re3_x = int(std::ceil(re3_coord(m_re3[1][0])));
+					m_re3_byte = BIT(m_re3[3][7], 10, 2);
 				}
 				else if (m_re3_rows > 0)
 				{
@@ -1776,7 +1781,9 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			m_re3_y = int(std::floor(re3_coord(m_re3[1][5])));
 			break;
 		case 0x00:
-			if (m_re3_armed)
+			// the PROM's fill starts on the colour; IRIX's on x start (above),
+			// and it leaves the command armed after images
+			if (m_re3_armed && m_hq[HQ_ATTRJMP] != 0x304) // TEMP gate
 				re3_fill(data >> 11);
 			m_re3_armed = false;
 			break;
@@ -1817,6 +1824,7 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 	{ static unsigned n; if (n++ < 300) logerror("TEMPFILL %d-%d,%d-%d colour %u raw %08x %08x %08x %08x %08x ctx %x: %08x %08x %08x %08x\n", x0, x1, y0, y1, color, m_re3[1][0], m_re3[1][1], m_re3[1][3], m_re3[1][4], m_re3[1][5], m_ge[0].base, ge_mem(m_ge[0].base + 0x2e), ge_mem(m_ge[0].base + 0x2f), ge_mem(m_ge[0].base + 0x30), ge_mem(m_ge[0].base + 0x31)); } // TEMP
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
 	if (color == 0x77 && x0 == 0) m_tt_left = 20000; // TEMP marker
+	if (x0 <= 370 && x1 >= 370 && y1 >= 1023 - 262 && y0 <= 1023 - 240) logerror("TEMPCOL fill %d-%d,%d-%d colour %x token %03x\n", x0, x1, 1023 - y1, 1023 - y0, color, m_hq_token); // TEMP
 
 	for (int y = y0; y <= y1; y++)
 		for (int x = x0; x <= x1; x++)
@@ -1826,15 +1834,16 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 		}
 }
 
-// an IRIX image word: four 8-bit pixels, the leftmost in bits 31-24; a row
-// ends at x end and the next starts on the next word, one row down
+// an IRIX image word: four 8-bit pixels, the leftmost in bits 31-24; each
+// row starts at the pixel phase (3.07 bits 11-10) of its first word, ends at
+// x end, and the next starts on the next word, one row down
 void sgi_gr2_device::re3_image_fixed(u32 pixels)
 {
 	m_re3_rows--;
 	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
 	int const x1 = int(std::ceil(re3_coord(m_re3[1][1]))) - 1;
 	u32 const mask = m_re3[3][0];
-	for (int i = 0; i < 4 && m_re3_x <= x1; i++, m_re3_x++)
+	for (int i = m_re3_byte; i < 4 && m_re3_x <= x1; i++, m_re3_x++)
 	{
 		int const x = m_re3_x;
 		int const y = m_re3_y;
@@ -1842,12 +1851,14 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 			continue;
 		u32 &px = m_fb[y * FB_WIDTH + x];
 		px = (px & ~mask) | (BIT(pixels, 24 - 8 * i, 8) & mask);
-		if (tmp_tile()) logerror("TEMPIMG %d,%d = %02x\n", x, 1023 - y, BIT(pixels, 24 - 8 * i, 8)); // TEMP
+		if (tmp_tile() || (x == 370 && y >= 1023 - 262 && y <= 1023 - 240)) logerror("TEMPIMG %d,%d = %02x token %03x 3.07 %08x\n", x, 1023 - y, BIT(pixels, 24 - 8 * i, 8), m_hq_token, m_re3[3][7]); // TEMP
 	}
+	m_re3_byte = 0;
 	if (m_re3_x > x1)
 	{
 		m_re3_x = x0;
 		m_re3_y--;
+		m_re3_byte = BIT(m_re3[3][7], 10, 2);
 	}
 }
 
@@ -1870,6 +1881,7 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 		int const x = x0 + i;
 		if (x < 0 || x >= int(FB_WIDTH) || !BIT(bits, 31 - i))
 			continue;
+		if (x == 370 && y >= 1023 - 262 && y <= 1023 - 240) logerror("TEMPCOL pattern %d colour %x token %03x\n", 1023 - y, color, m_hq_token); // TEMP
 		u32 &px = m_fb[y * FB_WIDTH + x];
 		px = (px & ~mask) | (color & mask);
 	}
@@ -1966,6 +1978,7 @@ u32 sgi_gr2_device::re3_dma(u32 data)
 		{
 			u32 const mask = m_re3[3][0];
 			px = (px & ~mask) | (data & mask);
+			if (m_dma_x == 370 && m_dma_y >= 1023 - 262 && m_dma_y <= 1023 - 240) logerror("TEMPCOL dma %d = %02x token %03x\n", 1023 - m_dma_y, data, m_hq_token); // TEMP
 		}
 		else
 			result = px;
