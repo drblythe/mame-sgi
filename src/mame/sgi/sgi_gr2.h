@@ -135,7 +135,19 @@ private:
 	std::unique_ptr<u32[]> m_shram;   // shared data RAM, 32K words
 	std::unique_ptr<u32[]> m_tmem;    // GE addresses 0x8000-0xffff: tile memory
 	// a GE memory word: shared RAM below 0x8000, tile memory above
-	u32 &ge_mem(u32 a) { a &= 0xffff; return (a < 0x8000) ? m_shram[a] : m_tmem[a & 0x7fff]; }
+	// GE shared-RAM access; the context window (a slot's size from
+	// 0x6422, where the IRIX microcode addresses the current context) maps
+	// to the current context's slot
+	u32 &ge_mem(u32 a)
+	{
+		a &= 0xffff;
+		if (a >= CTX_WINDOW && a < CTX_WINDOW + CTX_SLOT)
+			a = (a - CTX_WINDOW + m_ctx_base) & 0xffff;
+		return (a < 0x8000) ? m_shram[a] : m_tmem[a & 0x7fff];
+	}
+	static constexpr u32 CTX_WINDOW = 0x6422;
+	static constexpr u32 CTX_SLOT = 0x488;
+	u32 m_ctx_base = CTX_WINDOW;      // the current context's slot
 	std::unique_ptr<u32[]> m_hqucode; // HQ2 microcode, 24-bit words
 	std::unique_ptr<u32[]> m_ram0;    // per GE7: RAM0, 256 words
 	// GE7 microcode, 103 bits per word: the datapath part D[102:0] in four

@@ -391,6 +391,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_dma_packed));
 	save_item(NAME(m_dma_phase));
 	save_item(NAME(m_dma_mono));
+	save_item(NAME(m_ctx_base));
 	save_item(NAME(m_dma_x));
 	save_item(NAME(m_dma_y));
 	save_item(NAME(m_funnel_count));
@@ -450,6 +451,7 @@ void sgi_gr2_device::device_reset()
 	m_dma_packed = false;
 	m_dma_phase = 0;
 	m_dma_mono = false;
+	m_ctx_base = CTX_WINDOW;
 	m_dma_x = m_dma_y = 0;
 	m_funnel_count = 0;
 	m_funnel_addr = 0;
@@ -1728,6 +1730,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	}
 	else if (mem == 0x34)
 	{
+		// imm bit 3 (the last word of each IRIX context swap path, after
+		// it sets the base to the incoming context's slot): the base
+		// becomes the context base the context window maps to
+		if (BIT(addr, 3))
+			m_ctx_base = g.base & 0xffff;
 		// wait for the funnel: it runs when its registers are all set
 		if (m_funnel_armed >= 0)
 		{
