@@ -1688,6 +1688,8 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 		switch (reg)
 		{
 		case 0x1f:
+			m_re3_count_next = true;
+			m_re3_rows = 0;
 			m_re3_armed = data == 0;
 			if (BIT(data, 21))
 			{
@@ -1703,14 +1705,17 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			m_re3_armed = false;
 			if (re3_is_fixed(m_re3[1][5]) && (m_re3[1][5] & 0xff800000))
 			{
-				// IRIX: the row count, then the rows themselves, top down
-				if (m_re3_rows > 0)
-					re3_pattern_fixed(data);
-				else
+				// IRIX: the row count (the first write after a command), then
+				// the rows themselves, top down; the microcode writes a fixed
+				// number per block, and those past the count are ignored
+				if (m_re3_count_next)
 				{
+					m_re3_count_next = false;
 					m_re3_rows = int(data);
 					m_re3_y = int(std::floor(re3_coord(m_re3[1][5]))) + int(FB_HEIGHT) - 1;
 				}
+				else if (m_re3_rows > 0)
+					re3_pattern_fixed(data);
 				break;
 			}
 			m_re3_rows = int(data);

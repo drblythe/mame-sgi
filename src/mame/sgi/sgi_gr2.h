@@ -155,6 +155,7 @@ private:
 	bool m_re3_armed;                 // a span command waits for its colour
 	int m_re3_rows;                   // pattern rows still to come
 	int m_re3_y;                      // next pattern row
+	bool m_re3_count_next = false;    // the next 2.1e is a row count (IRIX)
 	bool m_dma_active;                // a DMA span is open
 	bool m_dma_write;                 // host to frame buffer
 	int m_dma_x, m_dma_y;             // next DMA pixel
