@@ -114,6 +114,7 @@ constexpr unsigned RAM0_REVISION = 0xfd;
 constexpr unsigned GE_WINDOWS = 8;
 constexpr unsigned GE_UCODE_WORDS = 0x10000;
 constexpr unsigned SHRAM_WORDS = 0x8000;
+constexpr unsigned TMEM_WORDS = 0x8000; // the GE's addresses 0x8000-0xffff (tiles)
 
 constexpr unsigned FB_WIDTH = 1280;
 constexpr unsigned FB_HEIGHT = 1024;
@@ -312,6 +313,7 @@ void sgi_gr2_device::device_add_mconfig(machine_config &config)
 void sgi_gr2_device::device_start()
 {
 	m_shram = std::make_unique<u32[]>(SHRAM_WORDS);
+	m_tmem = std::make_unique<u32[]>(TMEM_WORDS);
 	m_hqucode = std::make_unique<u32[]>(0x2000);
 	m_ram0 = std::make_unique<u32[]>(GE_WINDOWS * 256);
 	m_geucode = std::make_unique<u32[]>(GE_UCODE_WORDS * 5);
@@ -321,6 +323,7 @@ void sgi_gr2_device::device_start()
 		ge_decode(pc);
 
 	save_pointer(NAME(m_shram), SHRAM_WORDS);
+	save_pointer(NAME(m_tmem), TMEM_WORDS);
 	save_pointer(NAME(m_hqucode), 0x2000);
 	save_pointer(NAME(m_ram0), GE_WINDOWS * 256);
 	save_pointer(NAME(m_geucode), GE_UCODE_WORDS * 5);
@@ -1308,9 +1311,9 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 
 	// shared RAM onto the internal bus
 	if (mem == 0x3f)
-		g.bus = m_shram[addr & (SHRAM_WORDS - 1)];
+		g.bus = ge_mem(addr);
 	else if (mem & 0x20)
-		g.bus = m_shram[g.ptr & (SHRAM_WORDS - 1)];
+		g.bus = ge_mem(g.ptr);
 
 	unsigned const sort = w.sort;
 	unsigned const ram0a = w.ram0a;
@@ -1562,7 +1565,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			LOGMASKED(LOG_RE3, "funnel %s shram 0x%04x count %u\n", to_re3 ? "to RE3 from" : "from RE3 to", m_funnel_addr, m_funnel_count + 1);
 			for (u32 i = 0; i <= m_funnel_count && m_dma_active; i++)
 			{
-				u32 &word = m_shram[(m_funnel_addr + i) & (SHRAM_WORDS - 1)];
+				u32 &word = ge_mem(m_funnel_addr + i);
 				if (to_re3)
 					re3_dma(word);
 				else
@@ -1577,9 +1580,15 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// and the pointer/base alone
 		LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: memory code 0x%02x\n", ge, pc, mem);
 	}
+	else if (mem == 0x01)
+	{
+		// the pointer from the previous word's ALU result (the IRIX tile
+		// loads point it at the tile memory they allocate)
+		g.ptr = g.out & 0xffff;
+	}
 	else if (!(mem & 0x20))
-		m_shram[g.ptr & (SHRAM_WORDS - 1)] = ov;
-	if (mem != 0x3f && !(mem >= 0x03 && mem < 0x10) && mem != 0x34 && mem != 0x35)
+		ge_mem(g.ptr) = ov;
+	if (mem != 0x3f && mem != 0x01 && !(mem >= 0x03 && mem < 0x10) && mem != 0x34 && mem != 0x35)
 	{
 		switch (mem & 7)
 		{
