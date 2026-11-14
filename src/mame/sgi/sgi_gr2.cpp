@@ -48,6 +48,7 @@
 #include "sgi_gr2.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #define LOG_FIFO    (1U << 1)
@@ -1470,8 +1471,9 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 
 	// ALU
 	unsigned const aop = w.aluop;
-	u32 const a = src(w.alua, g.reg[w.alua_reg], true);
-	u32 const b = src(w.alub, g.reg[w.alub_reg], false);
+	u32 a = src(w.alua, g.reg[w.alua_reg], true);
+	u32 b = src(w.alub, g.reg[w.alub_reg], false);
+	{ static int const buslf = getenv("GR2_BUSLF") ? atoi(getenv("GR2_BUSLF")) : 0; if (buslf && f_isfloat_op(aop)) { if (w.alua == 4) a <<= 24; if (w.alub == 4) b <<= 24; } } // TEMP experiment
 	unsigned const sel = w.sel;
 	u32 r = a;
 	int nin = -1;
@@ -1705,8 +1707,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			bool const to_re3 = m_funnel_armed;
 			if (to_re3 && m_funnel_tile)
 			{
-				m_funnel_armed = -1;
-				funnel_tile();
+				static int const persist = getenv("GR2_FUNNEL_PERSIST") ? atoi(getenv("GR2_FUNNEL_PERSIST")) : 0; // TEMP experiment
+				if (!persist)
+					m_funnel_armed = -1;
+				if (m_dma_active)
+					funnel_tile();
 			}
 			else
 			{
