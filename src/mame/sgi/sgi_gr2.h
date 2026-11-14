@@ -117,6 +117,7 @@ private:
 	void ge_flush(unsigned ge);
 	void re3_pattern_fixed(u32 bits);
 	void re3_image_fixed(u32 pixels);
+	void re3_line_fixed();
 	void re3_pattern(u32 bits);
 	u32 re3_dma(u32 data);
 
@@ -160,6 +161,7 @@ private:
 	u32 m_re3[4][32];
 	std::unique_ptr<u32[]> m_fb;      // 1280x1024, 24 bitplanes
 	bool m_re3_armed;                 // a span command waits for its colour
+	bool m_re3_line;                  // a line span command waits for its end (1.02)
 	int m_re3_rows;                   // pattern rows still to come
 	int m_re3_y;                      // next pattern row
 	bool m_re3_image;                 // the words are 8-bit image pixels

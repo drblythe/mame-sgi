@@ -343,6 +343,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_ram));
 	save_item(NAME(m_re3));
 	save_item(NAME(m_re3_armed));
+	save_item(NAME(m_re3_line));
 	save_item(NAME(m_re3_rows));
 	save_item(NAME(m_re3_image));
 	save_item(NAME(m_re3_x));
@@ -396,6 +397,7 @@ void sgi_gr2_device::device_reset()
 	m_re3_armed = false;
 	m_re3_rows = 0;
 	m_re3_image = false;
+	m_re3_line = false;
 	m_re3_x = 0;
 	m_re3_byte = 0;
 	m_re3_y = 0;
@@ -1121,6 +1123,7 @@ void sgi_gr2_device::hq_run()
 		if (BIT(w, 18, 6) == 0x36)
 		{
 			// GE dispatch: XS has one GE
+			if (m_hq_token == 0x159 && m_hq[HQ_ATTRJMP] == 0x304) { static unsigned n; if (n++ < 40) logerror("TEMPDISP hq %04x ge %04x ram0 %08x %08x %08x %08x %08x %08x fifo %u\n", m_hq_pc, u16(w), m_ram0[0x20], m_ram0[0x21], m_ram0[0x22], m_ram0[0x23], m_ram0[0x24], m_ram0[0x25], unsigned(m_fifo.size())); } // TEMP
 			m_hq_pc++;
 			ge_run(0, u16(w));
 			continue;
@@ -1454,7 +1457,16 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 				vb = std::abs(vb);
 			}
 			p = (aop <= 49) ? (vb < va) : (vb > va);
+			// the ABS forms give the magnitude, with N from the chosen
+			// operand's sign as in IABSA (the IRIX line set-up takes its
+			// Bresenham step from IMINABS of dx and dy; the IDE condition
+			// test wants N)
 			r = p ? b : a;
+			if (aop == 49 || aop == 51)
+			{
+				nin = r >> 31;
+				r = u32(p ? vb : va);
+			}
 		}
 		break;
 	case 52: r = a; break;
@@ -1731,6 +1743,11 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 
 	if (group == 0)
 	{
+		// the PROM's pattern rows; IRIX writes the line steps here (0.00 x,
+		// 0.08 rows)
+		m_re3[0][reg] = data;
+		if (m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
+			return;
 		if (reg == 0)
 			re3_pattern(data);
 		else
@@ -1739,6 +1756,13 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	}
 
 	m_re3[group][reg] = data;
+
+	// an IRIX line span: the command (2.1f = 2) comes before its end (1.02)
+	if (group == 1 && reg == 2 && m_re3_line)
+	{
+		re3_line_fixed();
+		m_re3_line = false;
+	}
 
 	// the IRIX rectangle fill: the command (2.1f = 0) comes first, x start
 	// (1.00) last, and that write starts it
@@ -1756,6 +1780,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			m_re3_count_next = true;
 			m_re3_rows = 0;
 			m_re3_armed = data == 0;
+			m_re3_line = data == 2 && m_hq[HQ_ATTRJMP] == 0x304; // TEMP gate
 			if (BIT(data, 21))
 			{
 				// DMA span, direction from the mode register
@@ -1848,6 +1873,34 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 			u32 &px = m_fb[y * FB_WIDTH + x];
 			px = (px & ~mask) | (color & mask);
 		}
+}
+
+// an IRIX line span: from x 1.00, row 1.01, stepping by 0.00 in x and 0.08
+// in rows (0x8000 = one pixel), to 1.02 on the major axis (x when it steps)
+void sgi_gr2_device::re3_line_fixed()
+{
+	int x = int(std::ceil(re3_coord(m_re3[1][0])));
+	int y = int(std::floor(re3_coord(m_re3[1][1])));
+	int const end = int(std::floor(re3_coord(m_re3[1][2])));
+	int const dx = s32(m_re3[0][0]) / 0x8000;
+	int const dy = s32(m_re3[0][8]) / 0x8000;
+	u32 const color = m_re3[2][0] >> 11;
+	u32 const mask = m_re3[3][0];
+	logerror("TEMPLINE %d,%d step %d,%d to %d colour %x mask %x token %03x\n", x, y, dx, dy, end, color, mask, m_hq_token); // TEMP
+	if (!dx && !dy)
+		return;
+	for (int n = 0; n < 4096; n++)
+	{
+		if (x >= 0 && x < int(FB_WIDTH) && y >= 0 && y < int(FB_HEIGHT))
+		{
+			u32 &px = m_fb[y * FB_WIDTH + x];
+			px = (px & ~mask) | (color & mask);
+		}
+		if (dx ? (x == end) : (y == end))
+			break;
+		x += dx;
+		y += dy;
+	}
 }
 
 // an IRIX image word: four 8-bit pixels, the leftmost in bits 31-24; each
