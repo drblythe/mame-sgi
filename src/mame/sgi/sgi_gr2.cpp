@@ -336,6 +336,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_running));
 	save_item(NAME(m_hq_active));
 	save_item(NAME(m_hq_consumed));
+	save_item(NAME(m_hq_rel));
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
 	save_item(NAME(m_hq_ret));
@@ -379,6 +380,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_running = false;
 	m_hq_active = false;
 	m_hq_consumed = false;
+	m_hq_rel = 0;
 	m_hq_pc = 0;
 	m_hq_token = 0;
 	m_hq_ret = 0;
@@ -476,14 +478,16 @@ rgb_t sgi_gr2_device::xmap_pixel(u32 mode, u32 p, rgb_t const *ci) const
 	{
 	case 0: case 1: // 4-bit, buffer 0 low nibble, buffer 1 high
 		p = BIT(p, (pix_mode & 1) * 4, 4);
-		if (pd_mode == 1)
-			return rgb_t(m_dac[0].ram[BIT(p, 0, 1) * 0xff], m_dac[1].ram[BIT(p, 1, 2) * 0x55], m_dac[2].ram[BIT(p, 3, 1) * 0xff]);
+		if (pd_mode == 1) // red 0x8, green 0x6, blue 0x1 (the X server's 4-bit TrueColor visual)
+			return rgb_t(m_dac[0].ram[BIT(p, 3, 1) * 0xff], m_dac[1].ram[BIT(p, 1, 2) * 0x55], m_dac[2].ram[BIT(p, 0, 1) * 0xff]);
 		break;
 	case 2: case 3: // 8-bit
 		p = BIT(p, (pix_mode & 1) * 8, 8);
 		if (pd_mode == 1)
 		{
-			r = BIT(p, 0, 3); g = BIT(p, 3, 3); b = BIT(p, 6, 2);
+			// red 0xe0, green 0x07, blue 0x18 (the X server's 8-bit
+			// TrueColor visual)
+			r = BIT(p, 5, 3); g = BIT(p, 0, 3); b = BIT(p, 3, 2);
 			return rgb_t(m_dac[0].ram[(r << 5) | (r << 2) | (r >> 1)], m_dac[1].ram[(g << 5) | (g << 2) | (g >> 1)], m_dac[2].ram[b * 0x55]);
 		}
 		break;
@@ -517,6 +521,7 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 	}
 
 	if (!(screen.frame_number() % 600) && cliprect.min_y == 0) logerror("TEMPFB %08x %08x %08x %08x wmask %08x\n", m_fb[(1023 - 245) * FB_WIDTH + 370], m_fb[(1023 - 250) * FB_WIDTH + 370], m_fb[(1023 - 245) * FB_WIDTH + 360], m_fb[(1023 - 300) * FB_WIDTH + 370], m_re3[3][0]); // TEMP
+	if (!(screen.frame_number() % 900) && cliprect.min_y == 0) { for (unsigned i = 0; i < 0x2000; i++) { rgb_t const c = m_ci_pens[i]; if (c == rgb_t(233, 155, 255) || c == rgb_t(209, 233, 201) || c == rgb_t(125, 158, 192) || c == rgb_t(211, 181, 181)) logerror("TEMPPEN %04x = %02x %02x %02x -> %06x\n", i, x.clut[i][0], x.clut[i][1], x.clut[i][2], u32(c) & 0xffffff); } logerror("TEMPDAC %02x %02x %02x | %02x %02x %02x | %02x %02x %02x\n", m_dac[0].ram[0x10], m_dac[0].ram[0x80], m_dac[0].ram[0xe9], m_dac[1].ram[0x10], m_dac[1].ram[0x80], m_dac[1].ram[0xe9], m_dac[2].ram[0x10], m_dac[2].ram[0x80], m_dac[2].ram[0xe9]); } // TEMP
 	// every 300 frames: the planes in use and the display-ID runs of every
 	// 64th line, with each run's mode
 	if ((VERBOSE & LOG_XMAP) && !(screen.frame_number() % 300) && cliprect.min_y == 0)
@@ -996,6 +1001,7 @@ void sgi_gr2_device::xmap_w(offs_t offset, u32 data, u32 mem_mask)
 			x.addr = (x.addr + 4) & 0x1fff;
 			break;
 		case 2:
+			if (i == first && m_hq[HQ_ATTRJMP] == 0x304 && (data >> 24)) { static unsigned n; if (n++ < 6000) logerror("TEMPCLUT addr %04x count %u data %08x mask %08x (%s)\n", x.addr, x.count, data, mem_mask, machine().describe_context()); } // TEMP
 			// a byte stream of R, G, B: a word store gives up to four bytes,
 			// high byte first (the X server loads the map four bytes a store)
 			for (int shift = 24; shift >= 0; shift -= 8)
@@ -1059,6 +1065,7 @@ void sgi_gr2_device::hq_run()
 			}
 			m_hq_active = true;
 			m_hq_consumed = false;
+			m_hq_rel = 0;
 			LOGMASKED(LOG_CE, "token 0x%03x\n", m_hq_token);
 		}
 
@@ -1182,15 +1189,24 @@ void sgi_gr2_device::hq_run()
 				else
 				{
 					m_hq_ram[dst] = v;
-					// 0x120-0x13f also reach the GE's RAM0 (relative vector)
+					// 0x120-0x13f also reach the GE's RAM0 (relative vector),
+					// from the word the control bits selected
 					if (dst >= 0x120 && dst < 0x140)
-						m_ram0[dst - 0x120] = v;
+						m_ram0[(m_hq_rel + dst - 0x120) & 0x7f] = v;
 				}
 				m_hq_pc++;
 			}
 			break;
 
 		case 4:
+			// control bits: bit 7 without bit 4 moves the relative vector
+			// to RAM0 word 0x20, bit 4 back to word 0 (IRIX: 0x80/0xa0 before
+			// operands its GE routines read from RAM0 0x20 up; 0x90, 0x04
+			// before ones read from 0)
+			if (BIT(w, 4))
+				m_hq_rel = 0;
+			else if (BIT(w, 7))
+				m_hq_rel = 0x20;
 			// control bits: bit 0 sets finish flag 2 (the routines the host
 			// waits for end with one: 0x601, 0x41f), bit 1 finish flag 3
 			// (0x603, which X waits for after loading a colour map)
