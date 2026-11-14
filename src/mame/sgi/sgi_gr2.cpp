@@ -502,8 +502,9 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 		u32 any = 0;
 		for (unsigned i = 0; i < FB_WIDTH * FB_HEIGHT; i++)
 			any |= m_fb[i];
-		LOGMASKED(LOG_XMAP, "frame %u: planes 0x%08x, vc1 sysctl 0x%02x did_ep 0x%04x\n",
-			unsigned(screen.frame_number()), any, m_vc1->sysctl(), m_vc1->did_ep());
+		LOGMASKED(LOG_XMAP, "frame %u: planes 0x%08x, vc1 sysctl 0x%02x did_ep 0x%04x cursor ep 0x%04x at %u,%u mode 0x%04x\n",
+			unsigned(screen.frame_number()), any, m_vc1->sysctl(), m_vc1->did_ep(),
+			m_vc1->cursor_ep(), m_vc1->cursor_x(), m_vc1->cursor_y(), m_vc1->cursor_mode());
 		for (unsigned line = 0; line < FB_HEIGHT; line += 64)
 		{
 			u16 rx[16];
@@ -552,6 +553,35 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 			else
 				for (int px = x0; px <= x1; px++)
 					dst[px] = xmap_pixel(mode, src[px], m_ci_pens);
+		}
+	}
+
+	// the VC1 cursor: 32x32, two planes of 4 bytes a row (most significant
+	// bit leftmost) at CUR_EP and CUR_EP + 0x80; the planes form an index
+	// (0 transparent) into the colour map at the XMAP5 page register x 512
+	if (m_vc1->cursor_enabled())
+	{
+		int const cx = int(m_vc1->cursor_x()) - CURSOR_X_OFFSET;
+		int const cy = int(m_vc1->cursor_y()) - CURSOR_Y_OFFSET;
+		u16 const ep = m_vc1->cursor_ep();
+		rgb_t const *const pens = &m_ci_pens[(x.misc[3] << 9) & 0x1fff];
+		for (int row = 0; row < 32; row++)
+		{
+			int const y = cy + row;
+			if (y < cliprect.min_y || y > cliprect.max_y)
+				continue;
+			u32 const p0 = u32(m_vc1->ram16(ep + row * 4)) << 16 | m_vc1->ram16(ep + row * 4 + 2);
+			u32 const p1 = u32(m_vc1->ram16(ep + 0x80 + row * 4)) << 16 | m_vc1->ram16(ep + 0x80 + row * 4 + 2);
+			if (!(p0 | p1))
+				continue;
+			u32 *const dst = &bitmap.pix(y);
+			for (int col = 0; col < 32; col++)
+			{
+				int const px = cx + col;
+				unsigned const index = BIT(p1, 31 - col) << 1 | BIT(p0, 31 - col);
+				if (index && px >= cliprect.min_x && px <= cliprect.max_x)
+					dst[px] = pens[index];
+			}
 		}
 	}
 
