@@ -387,6 +387,8 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_re3_y));
 	save_item(NAME(m_dma_active));
 	save_item(NAME(m_dma_write));
+	save_item(NAME(m_dma_packed));
+	save_item(NAME(m_dma_phase));
 	save_item(NAME(m_dma_x));
 	save_item(NAME(m_dma_y));
 	save_item(NAME(m_funnel_count));
@@ -443,6 +445,8 @@ void sgi_gr2_device::device_reset()
 	m_re3_y = 0;
 	m_dma_active = false;
 	m_dma_write = false;
+	m_dma_packed = false;
+	m_dma_phase = 0;
 	m_dma_x = m_dma_y = 0;
 	m_funnel_count = 0;
 	m_funnel_addr = 0;
@@ -790,7 +794,7 @@ u32 sgi_gr2_device::hq_r(offs_t offset)
 	case HQ_GEDMA:
 		// DMA from the frame buffer
 		if (!machine().side_effects_disabled() && m_dma_active && !m_dma_write)
-			return re3_dma(0);
+			return m_dma_packed ? re3_dma_packed() : re3_dma(0);
 		break;
 
 	default:
@@ -1730,6 +1734,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 					u32 &word = ge_mem(m_funnel_addr + i);
 					if (to_re3)
 						re3_dma(word);
+					else if (m_dma_packed)
+						word = re3_dma_packed();
 					else
 						word = re3_dma(0);
 				}
@@ -1901,6 +1907,13 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 				// DMA span, direction from the mode register
 				m_dma_active = true;
 				m_dma_write = BIT(m_re3[3][7], 19);
+				// the pixel format (3.07 bits 4-3: 0 a pixel a word, as in
+				// the PROM's DMA test; 2 four 8-bit pixels, IRIX images and
+				// readback; 3 one bit a pixel, the patterns) is latched: the
+				// IRIX host readback (token 0x152) resets the mode before
+				// the host reads
+				m_dma_packed = BIT(m_re3[3][7], 3, 2) == 2;
+				m_dma_phase = BIT(m_re3[3][7], 10, 2);
 				m_dma_x = int(std::ceil(re3_coord(m_re3[1][0])));
 				m_dma_y = int(std::floor(re3_coord(m_re3[1][5])));
 				LOGMASKED(LOG_RE3, "re3 dma %s from %d,%d\n", m_dma_write ? "write" : "read", m_dma_x, m_dma_y);
@@ -2146,6 +2159,24 @@ void sgi_gr2_device::funnel_tile()
 		else
 			rowstart += wpr;
 	}
+}
+
+/*
+ * A packed 8-bit DMA read (RE3 3.07 bits 4-3 = 2 at the span's start, as
+ * in the image writes): four pixels a word, the leftmost in bits 31-24; each row
+ * starts a new word at the pixel phase (3.07 bits 11-10).
+ */
+u32 sgi_gr2_device::re3_dma_packed()
+{
+	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
+	u32 word = 0;
+	for (unsigned b = (m_dma_x == x0) ? m_dma_phase : 0; b < 4 && m_dma_active; b++)
+	{
+		word |= (re3_dma(0) & 0xff) << (24 - 8 * b);
+		if (m_dma_x == x0)
+			break;
+	}
+	return word;
 }
 
 u32 sgi_gr2_device::re3_dma(u32 data)

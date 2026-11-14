@@ -119,6 +119,7 @@ private:
 	void re3_image_fixed(u32 pixels);
 	void re3_line_fixed();
 	void re3_pattern(u32 bits);
+	u32 re3_dma_packed();
 	u32 re3_dma(u32 data);
 
 	unsigned ges() const { return m_board == BOARD_ELAN ? 4 : 1; }
@@ -174,6 +175,8 @@ private:
 	bool m_re3_count_next = false;    // the next 2.1e is a row count (IRIX)
 	bool m_dma_active;                // a DMA span is open
 	bool m_dma_write;                 // host to frame buffer
+	bool m_dma_packed;                // four 8-bit pixels a word
+	unsigned m_dma_phase;             // a packed row's first pixel in its word
 	int m_dma_x, m_dma_y;             // next DMA pixel
 
 	// shared-RAM <-> RE3 data funnel
