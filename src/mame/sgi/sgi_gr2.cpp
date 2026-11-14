@@ -1252,7 +1252,10 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 		{
 			// this word was a delay slot
 			if (pending == 0x10000)
+			{
+				ge_flush(ge);
 				return;
+			}
 			pc = u16(pending);
 			pending = -1;
 			continue;
@@ -1267,7 +1270,19 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 		}
 	}
 
+	ge_flush(ge);
 	logerror("ge%u runaway at 0x%04x\n", ge, pc);
+}
+
+// the RAM0 write still in the pipeline at the end of a routine
+void sgi_gr2_device::ge_flush(unsigned ge)
+{
+	ge7_state &g = m_ge[ge];
+	if (g.ram0_wa >= 0)
+	{
+		m_ram0[ge * 256 + g.ram0_wa] = g.ram0_wv;
+		g.ram0_wa = -1;
+	}
 }
 
 /*
@@ -1498,8 +1513,18 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	case 2: g.reg[w.regw] = ov; break;
 	case 3: g.reg[w.regw] = (w.flags & ge7_word::REGBUS) ? g.mout : g.out; break;
 	}
+	// a RAM0 write lands after the next word has read its operands (the
+	// IRIX text routine overwrites a row word it reads in the next word)
+	if (g.ram0_wa >= 0)
+	{
+		ram0[g.ram0_wa] = g.ram0_wv;
+		g.ram0_wa = -1;
+	}
 	if (w.ram0we == 3)
-		ram0[ram0a] = ov;
+	{
+		g.ram0_wa = ram0a;
+		g.ram0_wv = ov;
+	}
 	switch (w.ram2we)
 	{
 	case 1: g.ram2[ram2a] = ram0[ram0a]; break;
@@ -1676,6 +1701,18 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			break;
 		case 0x1e:
 			m_re3_armed = false;
+			if (re3_is_fixed(m_re3[1][5]) && (m_re3[1][5] & 0xff800000))
+			{
+				// IRIX: the row count, then the rows themselves, top down
+				if (m_re3_rows > 0)
+					re3_pattern_fixed(data);
+				else
+				{
+					m_re3_rows = int(data);
+					m_re3_y = int(std::floor(re3_coord(m_re3[1][5]))) + int(FB_HEIGHT) - 1;
+				}
+				break;
+			}
 			m_re3_rows = int(data);
 			m_re3_y = int(std::floor(re3_coord(m_re3[1][5])));
 			break;
@@ -1726,6 +1763,30 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 			u32 &px = m_fb[y * FB_WIDTH + x];
 			px = (px & ~mask) | (color & mask);
 		}
+}
+
+// an IRIX pattern row (mono image, text): the current colour where a bit
+// is set, the leftmost pixel in bit 31
+void sgi_gr2_device::re3_pattern_fixed(u32 bits)
+{
+	m_re3_rows--;
+	int const y = m_re3_y--;
+	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
+	int const x1 = int(std::floor(re3_coord(m_re3[1][1])));
+	int const w = std::min(x1 - x0 + 1, 32);
+	if (y < 0 || y >= int(FB_HEIGHT) || w <= 0)
+		return;
+
+	u32 const color = m_re3[2][0] >> 11;
+	u32 const mask = m_re3[3][0];
+	for (int i = 0; i < w; i++)
+	{
+		int const x = x0 + i;
+		if (x < 0 || x >= int(FB_WIDTH) || !BIT(bits, 31 - i))
+			continue;
+		u32 &px = m_fb[y * FB_WIDTH + x];
+		px = (px & ~mask) | (color & mask);
+	}
 }
 
 void sgi_gr2_device::re3_pattern(u32 bits)

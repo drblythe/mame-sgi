@@ -62,6 +62,8 @@ private:
 		u8 flags[2];       // N, Z, P, MN, MZ of the last two words
 		u32 gbus[2];       // GE-bus data driven in the last two words
 		u8 sort_mode, qsam, tsam;
+		int ram0_wa = -1;  // RAM0 write in the pipeline: address, value
+		u32 ram0_wv = 0;
 	};
 
 	// a GE7 microword with its fields extracted
@@ -110,6 +112,8 @@ private:
 	void re3_write(unsigned group, unsigned reg, u32 data);
 	void re3_fill(u32 color);
 	void re3_fill_fixed(u32 color);
+	void ge_flush(unsigned ge);
+	void re3_pattern_fixed(u32 bits);
 	void re3_pattern(u32 bits);
 	u32 re3_dma(u32 data);
 
