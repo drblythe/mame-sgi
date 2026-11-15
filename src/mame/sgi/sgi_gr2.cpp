@@ -1341,11 +1341,8 @@ void sgi_gr2_device::hq_run()
 			m_hq_disp = u16(w);
 			m_hq_moved = false;
 			ge_run(0, u16(w));
-			// the per-dispatch flags (HQ 0x88-0xff, bits 0x08 of each
-			// 0x20 block: GE conditions 0x20-0x3f) are taken by the GE
-			for (unsigned k = 0x88; k < 0x100; k++)
-				if ((k & 0x18) == 0x08)
-					m_hq_ram[k] = 0;
+			// the per-dispatch flags (GE conditions 0x20-0x3f) are taken
+			// by the GE
 			m_ge[0].cflags = 0;
 			continue;
 		}
@@ -1470,7 +1467,7 @@ void sgi_gr2_device::hq_run()
 					for (unsigned k = 0; k < 16; k++)
 						if (m_hq_ram[0x180 + k])
 							status |= 1U << k;
-					m_hq_ram[dst] = status;
+					hq_flag_write(dst, status);
 					for (unsigned k = 0; k < 16; k++)
 					{
 						if (!m_hq_ram[0x180 + k])
@@ -1518,16 +1515,11 @@ void sgi_gr2_device::hq_run()
 					m_hq_ram[dst - 0x20] = v;
 					m_ram0[(m_hq_rel + dst - 0x160) & 0x7f] = v;
 				}
+				else if (dst >= 0x80 && dst < 0x100)
+					hq_flag_write(dst, v);
 				else
 				{
 					m_hq_ram[dst] = v;
-					// a per-dispatch flag 0x88 + 0x20s + b is bit 8s + b of
-					// the GE's condition-flag register
-					if (dst >= 0x88 && dst < 0x100 && (dst & 0x18) == 0x08)
-					{
-						unsigned const bit = 8 * ((dst - 0x80) >> 5) + (dst & 7);
-						m_ge[0].cflags = (m_ge[0].cflags & ~(1U << bit)) | ((v ? 1U : 0U) << bit);
-					}
 					// 0x120-0x13f also reach the GE's RAM0 (relative vector),
 					// from the word the control bits selected
 					if (dst >= 0x120 && dst < 0x140)
@@ -1740,18 +1732,53 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 
 // the RAM0 write still in the pipeline and the held GE-bus receives, at
 // the end of a routine
-void sgi_gr2_device::ge_flag_load(ge7_state &g)
+// HQ registers 0x80-0xff are write-only ports into the GE's flag registers,
+// a 0x20-word block per vertex slot s laid out like the GE's 0x7b
+// addresses: 0x80 + 0x20s is byte s of the slot status (the slot's active
+// attributes, MOVE source 3) and 0x88 + 0x20s + b is condition flag 8s + b
+// (the per-dispatch flags, written ONE/ZERO); the IRIX microcode writes
+// nothing else there
+void sgi_gr2_device::hq_flag_write(unsigned dst, u32 v)
 {
-	// a RAM0 write by a special function 0x7b word loads the flag register
-	// its address names: 8 the condition flags (the lighting routines
-	// merge the lmcolor bits this way, the abort path sets its bit), 0x10
-	// the mode flags (the GE's initial word 0x01140016, and the saved one
-	// at each context restore). A plain write there is ordinary RAM0
-	// (the lighting routines keep temporaries in word 8).
-	if (g.ram0_wreg == 8)
-		g.cflags = g.ram0_wv;
-	else if (g.ram0_wreg == 0x10)
-		g.mflags = g.ram0_wv;
+	ge7_state &g = m_ge[0];
+	unsigned const s = BIT(dst, 5, 2), o = dst & 0x1f;
+	if (o == 0)
+		g.sflags = (g.sflags & ~(0xffU << (8 * s))) | ((v & 0xff) << (8 * s));
+	else if (o >= 8 && o < 0x10)
+	{
+		unsigned const bit = 8 * s + (o & 7);
+		g.cflags = (g.cflags & ~(1U << bit)) | ((v ? 1U : 0U) << bit);
+	}
+	else
+		LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: write 0x%x to 0x%03x\n", m_hq_pc, v, dst);
+}
+
+// the GE's flag registers, as special function 0x7b names them by the
+// RAM0 address: 0x10 the mode flags (conditions 0x00-0x1f), 8 the
+// condition flags (0x20-0x3f), 0 the slot status (0x40-0x5f)
+u32 *sgi_gr2_device::ge_flag_reg(ge7_state &g, unsigned ram0a)
+{
+	switch (ram0a)
+	{
+	case 0x10: return &g.mflags;
+	case 0x08: return &g.cflags;
+	case 0x00: return &g.sflags;
+	default: return nullptr;
+	}
+}
+
+// a RAM0 write in a 0x7b word goes to that flag register, not to RAM0: the
+// GE's initial mode flags (0x01140016) and each context restore, the
+// lighting's lmcolor merge and the abort path's bit clear (condition
+// flags), the slot-status update after lighting buffered vertices. Plain
+// writes there are ordinary RAM0 (the lighting keeps temporaries in word 8)
+void sgi_gr2_device::ge_ram0_commit(ge7_state &g, u32 *ram0)
+{
+	u32 *const r = (g.ram0_wreg >= 0) ? ge_flag_reg(g, g.ram0_wreg) : nullptr;
+	if (r)
+		*r = g.ram0_wv;
+	else
+		ram0[g.ram0_wa] = g.ram0_wv;
 }
 
 void sgi_gr2_device::ge_flush(unsigned ge)
@@ -1759,8 +1786,7 @@ void sgi_gr2_device::ge_flush(unsigned ge)
 	ge7_state &g = m_ge[ge];
 	if (g.ram0_wa >= 0)
 	{
-		m_ram0[ge * 256 + g.ram0_wa] = g.ram0_wv;
-		ge_flag_load(g);
+		ge_ram0_commit(g, &m_ram0[ge * 256]);
 		g.ram0_wa = -1;
 	}
 	for (auto const &[ram, a, v] : g.deferred)
@@ -1833,14 +1859,16 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			if (v == 0)
 				return ram0[(ram0a & 0x1f) | ((ram0a & 0x60) ^ g.vswap)];
 		}
-		// special function 0x7b: the RAM0 operand is a flag register,
-		// named by the address: 0x10 the mode flags (bit n = flag n),
-		// which the flag routines AND with mask words (0xe1: the modes
-		// that need the general polygon path, 0xe5/0xe6:
-		// backface/frontface), 8 the condition flags (conditions
-		// 0x20-0x3f); elsewhere the bit mask 1 << address
+		// special function 0x7b: the RAM0 operand is the flag register the
+		// address names (the flag routines AND the mode flags with mask
+		// words: 0xe1 the modes that need the general polygon path,
+		// 0xe5/0xe6 backface/frontface); the IRIX microcode uses no other
+		// address
 		if (code == 0 && w.sel == 0x7b)
-			return (ram0a == 0x10) ? g.mflags : (ram0a == 8) ? g.cflags : (1U << (ram0a & 31));
+		{
+			u32 const *const r = ge_flag_reg(g, ram0a);
+			return r ? *r : 0;
+		}
 		switch (code)
 		{
 		case 0: return ram0[qmux(ram0a)];
@@ -2012,27 +2040,18 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// pipeline yet and are not taken (the lighting property switch
 		// 0x3d4e starts with a jump to its end on 0x77)
 	}
-	else if (cond_ctl && sel < 0x20)
-	{
-		// mode flag sel: D58 set tests it set, clear tests it clear
-		take = BIT(g.mflags, sel) == w.d58;
-	}
-	else if (cond_ctl && sel < 0x40)
-	{
-		// bit sel - 0x20 of the condition-flag register, with the D58
-		// polarity: the HQ's per-dispatch flags (the strip routines'
-		// per-vertex 0x89, 0x8c, 0x8e; the polygon path's 0xaa) and the
-		// lighting's lmcolor bits 13-20 (emission, ambient, diffuse,
-		// specular, ...) loaded through RAM0 address 8
-		take = BIT(g.cflags, sel - 0x20) == w.d58;
-	}
 	else if (cond_ctl && sel < 0x60)
 	{
-		// vertex slot status: condition 0x40 + 8s + b is bit b of HQ 0x80 +
-		// 0x20s, the active attributes when the slot was loaded (bit 1 a
-		// normal: lighting or the plain colour copy; bit 3 a v3f vertex),
-		// with the D58 polarity
-		take = BIT(m_hq_ram[0x80 + 0x20 * BIT(sel, 3, 2)], BIT(sel, 0, 3)) == w.d58;
+		// a bit of a flag register, D58 set testing it set and clear
+		// testing it clear: 0x00-0x1f the mode flags; 0x20-0x3f the
+		// condition flags, bit 8s + b = the HQ's per-dispatch flag 0x88 +
+		// 0x20s + b (the strip routines' per-vertex 0x89, 0x8c, 0x8e; the
+		// polygon path's 0xaa) and the lighting's lmcolor bits 13-20;
+		// 0x40-0x5f the slot status, byte s = the active attributes when
+		// slot s was loaded (HQ 0x80 + 0x20s: bit 1 a normal, bit 3 a v3f
+		// vertex), bit 2 once the GE has lit a buffered vertex
+		u32 const reg = (sel < 0x20) ? g.mflags : (sel < 0x40) ? g.cflags : g.sflags;
+		take = BIT(reg, sel & 31) == w.d58;
 	}
 	else if (cond_ctl && w.d58 && (sel == 0x66 || sel == 0x67 || sel == 0x69))
 	{
@@ -2119,10 +2138,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			g.vswap ^= 0x40;
 	}
 	// the RAM0 slot register: the slot of the last RAM0 access, an ALU
-	// operand read (not the 0x7b mask) or a write, with the pair toggle in
+	// operand read or a write (not a 0x7b flag-register access), with the pair toggle in
 	// effect (the polymode edge loop latches its compares while it loads
 	// each vertex into slot 1)
-	if (((w.alua == 0 || w.alub == 0) && sel != 0x7b) || w.ram0we)
+	if ((w.alua == 0 || w.alub == 0 || w.ram0we) && sel != 0x7b)
 		g.ra0slot = (ram0a ^ ((g.sort_mode == 2) ? g.vswap : 0)) & 0x60;
 	g.ra0h[0] = g.ra0h[1];
 	g.ra0h[1] = g.ra0slot;
@@ -2186,8 +2205,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// IRIX text routine overwrites a row word it reads in the next word)
 	if (g.ram0_wa >= 0)
 	{
-		ram0[g.ram0_wa] = g.ram0_wv;
-		ge_flag_load(g);
+		ge_ram0_commit(g, ram0);
 		g.ram0_wa = -1;
 	}
 	if (w.ram0we == 3)

@@ -71,6 +71,7 @@ private:
 		u8 passh[2];                // whether the last two words were passes (FPASSA/FPASSB)
 		u32 mflags;                 // mode flags (special functions 0x79/0x7a)
 		u32 cflags = 0;             // condition-flag register (conditions 0x20-0x3f)
+		u32 sflags = 0;             // slot-status register (conditions 0x40-0x5f)
 		u8 cor = 0, cand = 0x3f;    // clip outcodes since the last clear: OR and AND over the vertices
 		u8 ccv = 0, ccn = 0;        // outcode bits of the current vertex, latches so far
 		std::vector<std::tuple<u8, u8, u32>> deferred; // GE-bus receives held to the end (RAM 1/2, address, data)
@@ -134,7 +135,9 @@ private:
 	bool tmp_tile() const { return m_tt_left > 0; } // TEMP
 	mutable int m_tt_left = 0; // TEMP
 	void ge_flush(unsigned ge);
-	void ge_flag_load(ge7_state &g);
+	void hq_flag_write(unsigned dst, u32 v);
+	u32 *ge_flag_reg(ge7_state &g, unsigned ram0a);
+	void ge_ram0_commit(ge7_state &g, u32 *ram0);
 	void re3_pattern_fixed(u32 bits);
 	void re3_image_fixed(u32 pixels);
 	void re3_line_fixed();
