@@ -403,7 +403,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_re3_y));
 	save_item(NAME(m_dma_active));
 	save_item(NAME(m_dma_write));
-	save_item(NAME(m_dma_packed));
+	save_item(NAME(m_dma_ppw));
 	save_item(NAME(m_dma_phase));
 	save_item(NAME(m_dma_mono));
 	save_item(NAME(m_ctx_base));
@@ -472,7 +472,7 @@ void sgi_gr2_device::device_reset()
 	m_re3_y = 0;
 	m_dma_active = false;
 	m_dma_write = false;
-	m_dma_packed = false;
+	m_dma_ppw = 1;
 	m_dma_phase = 0;
 	m_dma_mono = false;
 	m_ctx_base = CTX_WINDOW;
@@ -917,7 +917,7 @@ u32 sgi_gr2_device::hq_r(offs_t offset)
 	case HQ_GEDMA:
 		// DMA from the frame buffer
 		if (!machine().side_effects_disabled() && m_dma_active && !m_dma_write)
-			return m_dma_packed ? re3_dma_packed(0) : re3_dma(0);
+			return re3_dma_word(0);
 		break;
 
 	default:
@@ -969,10 +969,7 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 		// DMA to the frame buffer
 		if (m_dma_active && m_dma_write)
 		{
-			if (m_dma_packed)
-				re3_dma_packed(data);
-			else
-				re3_dma(data);
+			re3_dma_word(data);
 			return;
 		}
 		break;
@@ -2202,7 +2199,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	if (mem == 0x05)
 		m_funnel_count = sv;
 	else if (mem == 0x03 || mem == 0x04)
+	{
 		m_funnel_addr = sv;
+		// 0x04 also steps the pointer (GL's large read, token 0x0ac,
+		// reaches the context's 3.07 word past the one it addressed)
+		if (mem == 0x04)
+			g.ptr++;
+	}
 	else if (mem == 0x35)
 	{
 		// S[1] the shared-RAM funnel (S[0] is the host's, through gedma)
@@ -2240,14 +2243,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 				for (u32 i = 0; i <= m_funnel_count && m_dma_active; i++)
 				{
 					u32 &word = ge_mem(m_funnel_addr + i);
-					if (to_re3 && m_dma_packed)
-						re3_dma_packed(word);
-					else if (to_re3)
-						re3_dma(word);
-					else if (m_dma_packed)
-						word = re3_dma_packed(0);
+					if (to_re3)
+						re3_dma_word(word);
 					else
-						word = re3_dma(0);
+						word = re3_dma_word(0);
 				}
 			}
 		}
@@ -2511,14 +2510,19 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 				// DMA span, direction from the mode register
 				m_dma_active = true;
 				m_dma_write = BIT(m_re3[3][7], 19);
-				// the pixel format (3.07 bits 4-3: 0 a pixel a word, as in
-				// the PROM's DMA test; 2 four 8-bit pixels, IRIX images and
-				// readback; 3 one bit a pixel, the patterns) is latched: the
-				// IRIX host readback (token 0x152) resets the mode before
-				// the host reads
-				m_dma_packed = BIT(m_re3[3][7], 3, 2) == 2;
+				// the host pixel size (3.07 bits 4-3: 0 32 bits, a pixel a
+				// word, as in the PROM's DMA test and GL lrectread; 1 16
+				// bits, two a word, GL rectread; 2 8 bits, four a word, X
+				// images and readback; 3 one bit, the patterns) is latched
+				// at the span's start: the IRIX host readback (token 0x152)
+				// resets the mode before the host reads
+				m_dma_ppw = 1 << BIT(m_re3[3][7], 3, 2);
 				m_dma_mono = BIT(m_re3[3][7], 3, 2) == 3;
-				m_dma_phase = BIT(m_re3[3][7], 10, m_dma_mono ? 5 : 2);
+				if (m_dma_mono)
+					m_dma_ppw = 1;
+				// the first pixel's byte in the word (bits 11-10), or bit
+				// (bits 14-10) for patterns
+				m_dma_phase = m_dma_mono ? BIT(m_re3[3][7], 10, 5) : BIT(m_re3[3][7], 10, 2) * m_dma_ppw / 4;
 				m_dma_x = int(std::ceil(re3_coord(m_re3[1][0])));
 				m_dma_y = int(std::floor(re3_coord(m_re3[1][5])));
 				LOGMASKED(LOG_RE3, "re3 dma %s from %d,%d\n", m_dma_write ? "write" : "read", m_dma_x, m_dma_y);
@@ -2763,7 +2767,8 @@ void sgi_gr2_device::re3_gl_line()
 		for (int i = 0; i <= n; i++)
 		{
 			double const t = n ? double(i) / n : 0.0;
-			plot(int(std::floor(x0 + (x1 - x0) * t)), int(std::floor(y0 + (y1 - y0) * t)));
+			// the GE sends pixel centres + 0.5, as for the polygon rows
+			plot(int(std::floor(x0 + (x1 - x0) * t - 0.5)), int(std::floor(y0 + (y1 - y0) * t - 0.5)));
 		}
 	}
 	else if (span)
@@ -2995,18 +3000,23 @@ void sgi_gr2_device::re3_put(u32 &px, u32 src)
 }
 
 /*
- * A packed 8-bit DMA word (RE3 3.07 bits 4-3 = 2 at the span's start, as
- * in the image writes): four pixels a word, the leftmost in bits 31-24; each
- * row starts a new word at the pixel phase (3.07 bits 11-10). A write span
- * takes the pixels from data, a read span returns them.
+ * One DMA word of m_dma_ppw pixels (RE3 3.07 bits 4-3 at the span's start):
+ * the leftmost pixel in the top bits; each row starts a new word at the
+ * pixel phase (3.07 bits 11-10, in bytes). A write span takes the pixels
+ * from data, a read span returns them.
  */
-u32 sgi_gr2_device::re3_dma_packed(u32 data)
+u32 sgi_gr2_device::re3_dma_word(u32 data)
 {
+	if (m_dma_ppw == 1)
+		return re3_dma(data);
+
 	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
+	unsigned const bits = 32 / m_dma_ppw;
 	u32 word = 0;
-	for (unsigned b = (m_dma_x == x0) ? m_dma_phase : 0; b < 4 && m_dma_active; b++)
+	for (unsigned b = (m_dma_x == x0) ? m_dma_phase : 0; b < m_dma_ppw && m_dma_active; b++)
 	{
-		word |= (re3_dma(BIT(data, 24 - 8 * b, 8)) & 0xff) << (24 - 8 * b);
+		unsigned const shift = 32 - bits * (b + 1);
+		word |= (re3_dma(BIT(data, shift, bits)) & make_bitmask<u32>(bits)) << shift;
 		if (m_dma_x == x0)
 			break;
 	}
