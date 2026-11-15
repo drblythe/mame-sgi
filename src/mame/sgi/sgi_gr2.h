@@ -76,6 +76,7 @@ private:
 		std::vector<std::tuple<u8, u8, u32>> deferred; // GE-bus receives held to the end (RAM 1/2, address, data)
 		int ram0_wa = -1;  // RAM0 write in the pipeline: address, value
 		u32 ram0_wv = 0;
+		int ram0_wreg = -1; // its flag register (0x7b write: RAM0 address), else -1
 	};
 
 	// a GE7 microword with its fields extracted
@@ -133,6 +134,7 @@ private:
 	bool tmp_tile() const { return m_tt_left > 0; } // TEMP
 	mutable int m_tt_left = 0; // TEMP
 	void ge_flush(unsigned ge);
+	void ge_flag_load(ge7_state &g);
 	void re3_pattern_fixed(u32 bits);
 	void re3_image_fixed(u32 pixels);
 	void re3_line_fixed();

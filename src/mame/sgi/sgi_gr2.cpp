@@ -1740,16 +1740,27 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 
 // the RAM0 write still in the pipeline and the held GE-bus receives, at
 // the end of a routine
+void sgi_gr2_device::ge_flag_load(ge7_state &g)
+{
+	// a RAM0 write by a special function 0x7b word loads the flag register
+	// its address names: 8 the condition flags (the lighting routines
+	// merge the lmcolor bits this way, the abort path sets its bit), 0x10
+	// the mode flags (the GE's initial word 0x01140016, and the saved one
+	// at each context restore). A plain write there is ordinary RAM0
+	// (the lighting routines keep temporaries in word 8).
+	if (g.ram0_wreg == 8)
+		g.cflags = g.ram0_wv;
+	else if (g.ram0_wreg == 0x10)
+		g.mflags = g.ram0_wv;
+}
+
 void sgi_gr2_device::ge_flush(unsigned ge)
 {
 	ge7_state &g = m_ge[ge];
 	if (g.ram0_wa >= 0)
 	{
 		m_ram0[ge * 256 + g.ram0_wa] = g.ram0_wv;
-		if (g.ram0_wa == 8)
-			g.cflags |= g.ram0_wv;
-		if (g.ram0_wa == 0x10)
-			g.mflags = g.ram0_wv;
+		ge_flag_load(g);
 		g.ram0_wa = -1;
 	}
 	for (auto const &[ram, a, v] : g.deferred)
@@ -1822,13 +1833,14 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			if (v == 0)
 				return ram0[(ram0a & 0x1f) | ((ram0a & 0x60) ^ g.vswap)];
 		}
-		// special function 0x7b: at RAM0 address 0x10 the operand is the
-		// mode-flag register (bit n = flag n), which the flag routines AND
-		// with mask words (0xe1: the modes that need the general polygon
-		// path, 0xe5/0xe6: backface/frontface); elsewhere the bit mask
-		// 1 << address
+		// special function 0x7b: the RAM0 operand is a flag register,
+		// named by the address: 0x10 the mode flags (bit n = flag n),
+		// which the flag routines AND with mask words (0xe1: the modes
+		// that need the general polygon path, 0xe5/0xe6:
+		// backface/frontface), 8 the condition flags (conditions
+		// 0x20-0x3f); elsewhere the bit mask 1 << address
 		if (code == 0 && w.sel == 0x7b)
-			return (ram0a == 0x10) ? g.mflags : (1U << (ram0a & 31));
+			return (ram0a == 0x10) ? g.mflags : (ram0a == 8) ? g.cflags : (1U << (ram0a & 31));
 		switch (code)
 		{
 		case 0: return ram0[qmux(ram0a)];
@@ -2175,21 +2187,14 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	if (g.ram0_wa >= 0)
 	{
 		ram0[g.ram0_wa] = g.ram0_wv;
-		// a write to RAM0 address 8 also sets its one bits in the
-		// condition-flag register (the lighting routines merge the lmcolor
-		// bits in this way); it keeps the HQ's flags for the dispatch. One
-		// to address 0x10 loads the mode-flag register: the GE's initial
-		// word (0x01140016), and the saved one at each context restore
-		if (g.ram0_wa == 8)
-			g.cflags |= g.ram0_wv;
-		if (g.ram0_wa == 0x10)
-			g.mflags = g.ram0_wv;
+		ge_flag_load(g);
 		g.ram0_wa = -1;
 	}
 	if (w.ram0we == 3)
 	{
 		g.ram0_wa = qmux(ram0a);
 		g.ram0_wv = ov;
+		g.ram0_wreg = (w.sel == 0x7b) ? int(ram0a) : -1;
 	}
 	switch (w.ram2we)
 	{
