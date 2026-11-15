@@ -298,6 +298,11 @@ inline bool re3_is_fixed(u32 v)
 {
 	if (!(v & 0x7f800000))
 		return true;
+	// a positive float NaN or infinity (the GE's 0x7fc00000 'no position',
+	// e.g. the line command a move2i sends from the previous point) is a
+	// float, never fixed point (those leave bits 30-23 clear)
+	if ((v & 0xff800000) == 0x7f800000)
+		return false;
 	float const f = std::fabs(u2f(v));
 	return !(f < 8192.0f && (f == 0.0f || f >= 0.25f));
 }
