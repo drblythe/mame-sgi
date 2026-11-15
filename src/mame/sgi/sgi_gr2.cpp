@@ -2656,9 +2656,10 @@ u32 sgi_gr2_device::re3_rgb(u32 r8, u32 g8, u32 b8, int x, int y) const
  * top (1.05) down to y bottom (1.03), y middle (1.04) where the short side
  * changes edge. Each edge is an x and a change per row down (0x8000 =
  * 1.0): the long edge 1.00 / 0.00 and the upper short edge 1.01 / 0.08
- * from the top, the lower short edge 1.02 / 0.10 from the middle. Pixel
- * centres (x + 0.5, row + 0.5) inside [left, right) and (bottom, top] are
- * drawn, in the flat colour, or with 3.03 bit 15 clear (GL's shademodel
+ * from the top, the lower short edge 1.02 / 0.10 from the middle; each x
+ * is the edge 1/8 row below its starting vertex (solved from irispolys'
+ * triangle tiles against the reference coverage). Pixel centres (x + 0.5,
+ * row + 0.5) inside [left, right) and (bottom, top] are drawn, in the flat colour, or with 3.03 bit 15 clear (GL's shademodel
  * GOURAUD; X and FLAT set it) with the colour plane the GE
  * sends: per component 2.00 + c the start, 2.12 + c the step per pixel
  * along a span away from the long edge (leftward when 2.1f = 1), 2.06 + c
@@ -2687,6 +2688,9 @@ void sgi_gr2_device::re3_triangle()
 		dcdrow[c] = s32(m_re3[2][0x06 + c]) - std::trunc(sa) * dcdx[c];
 		c0[c] = s32(m_re3[2][c]);
 	}
+	// the edge x registers hold each edge 1/8 row below its top vertex (the
+	// GE sends 1.05 and 1.04 0.0005 below the vertices)
+	static constexpr double EDGE_REF = 0.125 - 0.0005;
 	double const xref = xa + 0.5 * dir, yref = ytop - 0.0625;
 	auto const shade = [&](int x, int r) -> u32
 	{
@@ -2707,12 +2711,15 @@ void sgi_gr2_device::re3_triangle()
 	for (int r = rtop; r >= rbot; r--)
 	{
 		double const yc = r + 0.5;
-		double const x1 = xa + sa * (ytop - yc);
-		double const x2 = (yc > ymid) ? xb + sb * (ytop - yc) : xc + sc * (ymid - yc);
+		double const x1 = xa + sa * (ytop - EDGE_REF - yc);
+		double const x2 = (yc > ymid) ? xb + sb * (ytop - EDGE_REF - yc) : xc + sc * (ymid - EDGE_REF - yc);
 		if (std::isnan(x1) || std::isnan(x2))
 			continue;
-		int const p0 = std::max(0, int(std::ceil(std::min(x1, x2) - 0.5)));
-		int const p1 = std::min(int(FB_WIDTH), int(std::ceil(std::max(x1, x2) - 0.5)));
+		// x in the RE3's fixed point (11 fraction bits): an edge through a
+		// pixel centre takes the pixel on the left edge, not on the right
+		auto const fixed = [] (double x) { return std::round(x * 2048.0) / 2048.0; };
+		int const p0 = std::max(0, int(std::ceil(fixed(std::min(x1, x2)) - 0.5)));
+		int const p1 = std::min(int(FB_WIDTH), int(std::ceil(fixed(std::max(x1, x2)) - 0.5)));
 		for (int x = p0; x < p1; x++)
 			re3_put(m_fb[r * FB_WIDTH + x], gouraud ? shade(x, r) : dither ? re3_colour(x, r) : color);
 	}
