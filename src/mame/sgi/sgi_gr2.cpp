@@ -2658,14 +2658,15 @@ u32 sgi_gr2_device::re3_rgb(u32 r8, u32 g8, u32 b8, int x, int y) const
  * from the top, the lower short edge 1.02 / 0.10 from the middle. Pixel
  * centres (x + 0.5, row + 0.5) inside [left, right) and (bottom, top] are
  * drawn, in the flat colour, or with 3.03 bit 15 clear (GL's shademodel
- * GOURAUD; X and FLAT set it) in RGB mode with the colour plane the GE
+ * GOURAUD; X and FLAT set it) with the colour plane the GE
  * sends: per component 2.00 + c the start, 2.12 + c the step per pixel
  * along a span away from the long edge (leftward when 2.1f = 1), 2.06 + c
  * the step per row when the edge moves the long-edge slope's integer part
  * (towards zero) in x (2.0c + c is the step for one pixel more in the
  * slope's direction). The start value
  * belongs half a pixel inside the long edge at its top, 1/16 row down
- * (solved from irispolys' Gouraud triangle and quad strip).
+ * (solved from irispolys' Gouraud triangle and quad strip). In colour
+ * index mode plane 0 is the index.
  */
 void sgi_gr2_device::re3_triangle()
 {
@@ -2676,7 +2677,7 @@ void sgi_gr2_device::re3_triangle()
 	u32 const color = re3_colour();
 	bool const rgb = !BIT(m_re3[3][3], 13);
 	bool const dither = rgb && BIT(m_re3[3][3], 19);
-	bool const gouraud = rgb && !BIT(m_re3[3][3], 15);
+	bool const gouraud = !BIT(m_re3[3][3], 15);
 	double const dir = BIT(m_re3[2][0x1f], 0) ? -1.0 : 1.0;
 	double dcdx[3], dcdrow[3], c0[3];
 	for (int c = 0; c < 3; c++)
@@ -2694,7 +2695,8 @@ void sgi_gr2_device::re3_triangle()
 			double const f = c0[c] + dcdx[c] * (x + 0.5 - xref) + dcdrow[c] * (yref - (r + 0.5));
 			v[c] = u32(std::clamp(f, 0.0, double(0xff << 11 | 0x7ff)));
 		}
-		return re3_rgb(v[0], v[1], v[2], x, r);
+		// colour index: plane 0 is the index
+		return rgb ? re3_rgb(v[0], v[1], v[2], x, r) : (v[0] >> 11);
 	};
 	if (std::isnan(ytop) || std::isnan(ybot) || ytop - ybot > FB_HEIGHT)
 		return;
