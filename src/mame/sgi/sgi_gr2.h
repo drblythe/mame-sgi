@@ -59,7 +59,14 @@ private:
 		u32 o;             // output register O
 		u32 o_next;        // O after the next word, when o_load
 		bool o_load;
-		u8 flags[2];       // N, Z, P, MN, MZ of the last two words
+		// what each of the last two words leaves for the conditions and the
+		// sort latches, which see the word two before ([0])
+		struct stage
+		{
+			u8 flags = 0;      // N, Z, P, MN, MZ
+			u8 slot = 0;       // the RAM0 slot register after it
+			bool pass = false; // a pass (FPASSA/FPASSB)
+		} pipe[2];
 		u32 gbus[2];       // GE-bus data driven in the last two words
 		u8 sort_mode, qsam, tsam;
 		bool annul_ret = false;     // ctl b: the return address's conditional call is not taken
@@ -67,8 +74,6 @@ private:
 		bool entry = false;         // the first word of a dispatched routine
 		u8 vswap, vbase;            // triangle sort: RAM0 slot pair toggle, slot the compares read
 		u8 ra0slot;                 // slot of the last RAM0 access
-		u8 ra0h[2];                 // ra0slot as of the last two words
-		u8 passh[2];                // whether the last two words were passes (FPASSA/FPASSB)
 		u32 mflags;                 // mode flags (special functions 0x79/0x7a)
 		u32 cflags = 0;             // condition-flag register (conditions 0x20-0x3f)
 		u32 sflags = 0;             // slot-status register (conditions 0x40-0x5f)

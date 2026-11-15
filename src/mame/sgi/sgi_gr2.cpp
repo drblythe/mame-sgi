@@ -2026,7 +2026,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	bool const mn = BIT(m, 31);
 
 	// conditions test the flags of the word two before
-	u8 const ft = g.flags[0];
+	u8 const ft = g.pipe[0].flags;
 	bool const cond_ctl = (ctl >= 3 && ctl <= 4) || (ctl >= 7 && ctl <= 8);
 	bool take = false;
 	if (cond_ctl && g.annul)
@@ -2106,7 +2106,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			// the RAM0 vertex: the slot the compare read; after a pass
 			// (FPASSA/FPASSB, the outline loops' constant selections)
 			// slot 1 with the pair toggle
-			g.vbase = g.passh[0] ? VBASE_SLOT1 : g.ra0h[0];
+			g.vbase = g.pipe[0].pass ? VBASE_SLOT1 : g.pipe[0].slot;
 		}
 		else if (sel == 0x79 || sel == 0x7a)
 		{
@@ -2143,10 +2143,6 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// each vertex into slot 1)
 	if ((w.alua == 0 || w.alub == 0 || w.ram0we) && sel != 0x7b)
 		g.ra0slot = (ram0a ^ ((g.sort_mode == 2) ? g.vswap : 0)) & 0x60;
-	g.ra0h[0] = g.ra0h[1];
-	g.ra0h[1] = g.ra0slot;
-	g.passh[0] = g.passh[1];
-	g.passh[1] = (w.aluop == 4 || w.aluop == 6);
 	g.annul = false;
 	g.entry = false;
 	// sort controls: D91 toggles the triangle sort (on/off pairs), D90
@@ -2392,8 +2388,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	}
 
 	u8 const mflags = (mn ? F_MN : 0) | (mz ? F_MZ : 0);
-	g.flags[0] = g.flags[1];
-	g.flags[1] = (fn ? F_N : 0) | (fz ? F_Z : 0) | (p ? F_P : 0) | mflags;
+	g.pipe[0] = g.pipe[1];
+	g.pipe[1].flags = (fn ? F_N : 0) | (fz ? F_Z : 0) | (p ? F_P : 0) | mflags;
+	g.pipe[1].slot = g.ra0slot;
+	g.pipe[1].pass = (w.aluop == 4 || w.aluop == 6);
 	g.out = r;
 	g.mout = m;
 	g.prev_bus = g.bus;
