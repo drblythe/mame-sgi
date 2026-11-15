@@ -2572,6 +2572,14 @@ u32 sgi_gr2_device::re3_colour() const
  */
 u32 sgi_gr2_device::re3_colour(int x, int y) const
 {
+	if (BIT(m_re3[3][3], 13))
+		return re3_colour();
+	return re3_rgb(m_re3[2][0], m_re3[2][1], m_re3[2][2], x, y);
+}
+
+// an RGB pixel from 8.11 components, dithered or truncated (above)
+u32 sgi_gr2_device::re3_rgb(u32 r8, u32 g8, u32 b8, int x, int y) const
+{
 	static u8 const matrix[4][4] =
 	{
 		{  0,  8,  2, 10 },
@@ -2580,17 +2588,17 @@ u32 sgi_gr2_device::re3_colour(int x, int y) const
 		{ 15,  7, 13,  5 },
 	};
 
-	if (BIT(m_re3[3][3], 13) || !BIT(m_re3[3][3], 19))
-		return re3_colour();
+	if (!BIT(m_re3[3][3], 19))
+		return (BIT(r8, 11, 8) & 0xe0) | ((BIT(b8, 11, 8) >> 3) & 0x18) | (BIT(g8, 11, 8) >> 5);
 	unsigned const d = matrix[y & 3][x & 3];
 	auto const component = [d](u32 p, unsigned n) -> u32
 	{
 		u32 const s = (p >> (4 - n)) - (p >> 4);
 		return (s >> 4) + (((s & 0xfU) > d) ? 1 : 0);
 	};
-	u32 const r = component(BIT(m_re3[2][0], 11, 8), 3);
-	u32 const g = component(BIT(m_re3[2][1], 11, 8), 3);
-	u32 const b = component(BIT(m_re3[2][2], 11, 8), 2);
+	u32 const r = component(BIT(r8, 11, 8), 3);
+	u32 const g = component(BIT(g8, 11, 8), 3);
+	u32 const b = component(BIT(b8, 11, 8), 2);
 	return (r << 5) | (b << 3) | g;
 }
 
@@ -2601,7 +2609,15 @@ u32 sgi_gr2_device::re3_colour(int x, int y) const
  * 1.0): the long edge 1.00 / 0.00 and the upper short edge 1.01 / 0.08
  * from the top, the lower short edge 1.02 / 0.10 from the middle. Pixel
  * centres (x + 0.5, row + 0.5) inside [left, right) and (bottom, top] are
- * drawn, in the flat colour.
+ * drawn, in the flat colour, or with 3.03 bit 15 clear (GL's shademodel
+ * GOURAUD; X and FLAT set it) in RGB mode with the colour plane the GE
+ * sends: per component 2.00 + c the start, 2.12 + c the step per pixel
+ * along a span away from the long edge (leftward when 2.1f = 1), 2.06 + c
+ * the step per row when the edge moves the long-edge slope's integer part
+ * (towards zero) in x (2.0c + c is the step for one pixel more in the
+ * slope's direction). The start value
+ * belongs half a pixel inside the long edge at its top, 1/16 row down
+ * (solved from irispolys' Gouraud triangle and quad strip).
  */
 void sgi_gr2_device::re3_triangle()
 {
@@ -2610,7 +2626,28 @@ void sgi_gr2_device::re3_triangle()
 	double const xb = re3_coord(m_re3[1][1]), sb = s32(m_re3[0][8]) / 32768.0;
 	double const xc = re3_coord(m_re3[1][2]), sc = s32(m_re3[0][0x10]) / 32768.0;
 	u32 const color = re3_colour();
-	bool const dither = !BIT(m_re3[3][3], 13) && BIT(m_re3[3][3], 19);
+	bool const rgb = !BIT(m_re3[3][3], 13);
+	bool const dither = rgb && BIT(m_re3[3][3], 19);
+	bool const gouraud = rgb && !BIT(m_re3[3][3], 15);
+	double const dir = BIT(m_re3[2][0x1f], 0) ? -1.0 : 1.0;
+	double dcdx[3], dcdrow[3], c0[3];
+	for (int c = 0; c < 3; c++)
+	{
+		dcdx[c] = dir * s32(m_re3[2][0x12 + c]);
+		dcdrow[c] = s32(m_re3[2][0x06 + c]) - std::trunc(sa) * dcdx[c];
+		c0[c] = s32(m_re3[2][c]);
+	}
+	double const xref = xa + 0.5 * dir, yref = ytop - 0.0625;
+	auto const shade = [&](int x, int r) -> u32
+	{
+		u32 v[3];
+		for (int c = 0; c < 3; c++)
+		{
+			double const f = c0[c] + dcdx[c] * (x + 0.5 - xref) + dcdrow[c] * (yref - (r + 0.5));
+			v[c] = u32(std::clamp(f, 0.0, double(0xff << 11 | 0x7ff)));
+		}
+		return re3_rgb(v[0], v[1], v[2], x, r);
+	};
 	if (std::isnan(ytop) || std::isnan(ybot) || ytop - ybot > FB_HEIGHT)
 		return;
 	int const rtop = std::min(int(FB_HEIGHT) - 1, int(std::floor(ytop - 0.5)));
@@ -2626,7 +2663,7 @@ void sgi_gr2_device::re3_triangle()
 		int const p0 = std::max(0, int(std::ceil(std::min(x1, x2) - 0.5)));
 		int const p1 = std::min(int(FB_WIDTH), int(std::ceil(std::max(x1, x2) - 0.5)));
 		for (int x = p0; x < p1; x++)
-			re3_put(m_fb[r * FB_WIDTH + x], dither ? re3_colour(x, r) : color);
+			re3_put(m_fb[r * FB_WIDTH + x], gouraud ? shade(x, r) : dither ? re3_colour(x, r) : color);
 	}
 }
 
