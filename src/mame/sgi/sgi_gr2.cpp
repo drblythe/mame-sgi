@@ -2563,6 +2563,38 @@ u32 sgi_gr2_device::re3_colour() const
 }
 
 /*
+ * The colour of one pixel: with 3.03 bit 19 (dither, GL's dither(); GL
+ * turns it off around clears) an RGB component is dithered with a 4x4
+ * ordered matrix, scaled as REX3 does: for n kept bits S = P x (2^n - 1)
+ * / 2^n (P >> (4 - n) minus P >> 4, 4 bits below the kept ones), rounded
+ * up where those 4 bits exceed the matrix entry. The matrix is the one
+ * RE2 and REX3 use; the RE3's own is not documented.
+ */
+u32 sgi_gr2_device::re3_colour(int x, int y) const
+{
+	static u8 const matrix[4][4] =
+	{
+		{  0,  8,  2, 10 },
+		{ 12,  4, 14,  6 },
+		{  3, 11,  1,  9 },
+		{ 15,  7, 13,  5 },
+	};
+
+	if (BIT(m_re3[3][3], 13) || !BIT(m_re3[3][3], 19))
+		return re3_colour();
+	unsigned const d = matrix[y & 3][x & 3];
+	auto const component = [d](u32 p, unsigned n) -> u32
+	{
+		u32 const s = (p >> (4 - n)) - (p >> 4);
+		return (s >> 4) + (((s & 0xfU) > d) ? 1 : 0);
+	};
+	u32 const r = component(BIT(m_re3[2][0], 11, 8), 3);
+	u32 const g = component(BIT(m_re3[2][1], 11, 8), 3);
+	u32 const b = component(BIT(m_re3[2][2], 11, 8), 2);
+	return (r << 5) | (b << 3) | g;
+}
+
+/*
  * The IRIX polygon (2.1f = 0 or 1, the side of the long edge): rows from y
  * top (1.05) down to y bottom (1.03), y middle (1.04) where the short side
  * changes edge. Each edge is an x and a change per row down (0x8000 =
@@ -2578,6 +2610,7 @@ void sgi_gr2_device::re3_triangle()
 	double const xb = re3_coord(m_re3[1][1]), sb = s32(m_re3[0][8]) / 32768.0;
 	double const xc = re3_coord(m_re3[1][2]), sc = s32(m_re3[0][0x10]) / 32768.0;
 	u32 const color = re3_colour();
+	bool const dither = !BIT(m_re3[3][3], 13) && BIT(m_re3[3][3], 19);
 	if (std::isnan(ytop) || std::isnan(ybot) || ytop - ybot > FB_HEIGHT)
 		return;
 	int const rtop = std::min(int(FB_HEIGHT) - 1, int(std::floor(ytop - 0.5)));
@@ -2593,7 +2626,7 @@ void sgi_gr2_device::re3_triangle()
 		int const p0 = std::max(0, int(std::ceil(std::min(x1, x2) - 0.5)));
 		int const p1 = std::min(int(FB_WIDTH), int(std::ceil(std::max(x1, x2) - 0.5)));
 		for (int x = p0; x < p1; x++)
-			re3_put(m_fb[r * FB_WIDTH + x], color);
+			re3_put(m_fb[r * FB_WIDTH + x], dither ? re3_colour(x, r) : color);
 	}
 }
 
@@ -2657,11 +2690,10 @@ void sgi_gr2_device::re3_gl_line()
 	bool const has_y0 = m_re3_gl1;
 	m_re3_gln0 = m_re3_gln2 = 0;
 	m_re3_gl1 = false;
-	u32 const color = re3_colour();
 	auto plot = [&](int x, int y)
 	{
 		if (x >= 0 && x < int(FB_WIDTH) && y >= 0 && y < int(FB_HEIGHT))
-			re3_put(m_fb[y * FB_WIDTH + x], color);
+			re3_put(m_fb[y * FB_WIDTH + x], re3_colour(x, y));
 	};
 	if (line)
 	{

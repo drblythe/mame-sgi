@@ -126,6 +126,7 @@ private:
 	void re3_triangle();
 	void hq_slot(u32 w);
 	u32 re3_colour() const;
+	u32 re3_colour(int x, int y) const;
 	bool tmp_tile() const { return m_tt_left > 0; } // TEMP
 	mutable int m_tt_left = 0; // TEMP
 	void ge_flush(unsigned ge);
