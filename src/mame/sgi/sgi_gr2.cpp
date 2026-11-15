@@ -178,6 +178,7 @@ enum : unsigned
 	D_RE3_STROBE = 94,
 	D_SORT_HI = 93, D_SORT_LO = 90,
 	D_REGSTORE = 88,
+	D_OUTCODE = 83,
 	D_REGWE_HI = 87, D_REGWE_LO = 86,
 	D_DRIVE_HI = 85, D_DRIVE_LO = 84,
 	D_GBUS_RX1 = 82,
@@ -1666,7 +1667,8 @@ void sgi_gr2_device::ge_decode(unsigned pc)
 		(BIT(d[2], D_OMPY - 64) ? ge7_word::OMPY : 0) |
 		(BIT(d[2], D_REG_BUS - 64) ? ge7_word::REGBUS : 0) |
 		(BIT(d[2], D_RE3_STROBE - 64) ? ge7_word::RE3 : 0) |
-		(BIT(d[2], D_REGSTORE - 64) ? ge7_word::REGST : 0);
+		(BIT(d[2], D_REGSTORE - 64) ? ge7_word::REGST : 0) |
+		(BIT(d[2], D_OUTCODE - 64) ? ge7_word::D83 : 0);
 }
 
 /*
@@ -1974,6 +1976,18 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// with the D58 polarity
 		take = BIT(m_hq_ram[0x80 + 0x20 * BIT(sel, 3, 2)], BIT(sel, 0, 3)) == w.d58;
 	}
+	else if (cond_ctl && w.d58 && (sel == 0x66 || sel == 0x67 || sel == 0x69))
+	{
+		// clip tests on the outcodes since the last clear: 0x69 every
+		// vertex inside (draw), 0x66 some vertex outside but no plane with
+		// all of them outside (clip), 0x67 all outside one plane (reject)
+		if (sel == 0x69)
+			take = g.cor == 0;
+		else if (sel == 0x66)
+			take = g.cor != 0 && g.cand == 0;
+		else
+			take = g.cand != 0;
+	}
 	else if (cond_ctl)
 	{
 		switch (sel)
@@ -2021,6 +2035,25 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			unsigned const f = BIT(ram0a, 5, 2) * 8 + BIT(ram0a, 0, 3);
 			g.mflags = (sel == 0x79) ? (g.mflags | (1U << f)) : (g.mflags & ~(1U << f));
 		}
+		else if (sel >= 0x60 && sel <= 0x65 && w.d58)
+		{
+			// clip outcode bit sel - 0x60 of the current vertex: the sign
+			// of the word two before (w - x, w + x, w - y, w + y, w - z,
+			// w + z); six latches close a vertex
+			g.ccv |= ((ft & F_N) ? 1 : 0) << (sel - 0x60);
+			if (++g.ccn == 6)
+			{
+				g.cor |= g.ccv;
+				g.cand &= g.ccv;
+				g.ccv = g.ccn = 0;
+			}
+		}
+		else if (sel == 0x6a && w.d58)
+		{
+			// start of a transform: clear the outcodes
+			g.cor = g.ccv = g.ccn = 0;
+			g.cand = 0x3f;
+		}
 		else if (sel == 0x6b && w.d58)
 			g.vswap ^= 0x40;
 	}
@@ -2042,7 +2075,9 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		g.sort_mode = 1;
 
 	// writes, at the end of the word
-	u32 const ov = g.o;
+	// with D83 the word's writes take the outcodes so far (the clipper's
+	// plane mask) instead of O
+	u32 const ov = (w.flags & ge7_word::D83) ? u32(g.cor | g.ccv) : g.o;
 	// shared-RAM store data: O, or with D88 the register D[19:16]
 	u32 const sv = (w.flags & ge7_word::REGST) ? g.reg[w.store_reg] : ov;
 	u32 dv = 0;
@@ -2232,7 +2267,15 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			// colour mode stores two context words downwards)
 			g.ptr--;
 			break;
-		case 1: g.ptr = g.base + addr; break;
+		case 1:
+			// a read with bit 4 clear (0x21) follows the word read, as 0x01
+			// follows the bus: the shared-RAM vertex list walks (clipper,
+			// fan); 0x31 and the writes take base + address
+			if (BIT(mem, 5) && !BIT(mem, 4))
+				g.ptr = g.bus & 0xffff;
+			else
+				g.ptr = g.base + addr;
+			break;
 		case 3: if (g.base != addr) logerror("TEMPBASE %x -> %x token %03x pc %04x\n", g.base, addr, m_hq_token, pc); g.base = g.ptr = addr; break; // TEMP
 		default:
 			LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: shared-RAM code 0x%02x\n", ge, pc, mem);
@@ -2258,10 +2301,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		g.o_load = true;
 	}
 
-	// an idle multiplier (MPASSA of RAM0 word 0, the all-zero no-op) keeps
-	// its flags: the IRIX polygon routines pass a value through the
-	// multiplier and test it several words later
-	u8 const mflags = (mop == 2 && w.mpya == 0 && ram0a == 0) ? (g.flags[1] & (F_MN | F_MZ)) : ((mn ? F_MN : 0) | (mz ? F_MZ : 0));
+	u8 const mflags = (mn ? F_MN : 0) | (mz ? F_MZ : 0);
 	g.flags[0] = g.flags[1];
 	g.flags[1] = (fn ? F_N : 0) | (fz ? F_Z : 0) | (p ? F_P : 0) | mflags;
 	g.out = r;

@@ -69,6 +69,8 @@ private:
 		u8 ra0slot;                 // slot of the last RAM0 access
 		u8 ra0h[2];                 // ra0slot as of the last two words
 		u32 mflags;                 // mode flags (special functions 0x79/0x7a)
+		u8 cor = 0, cand = 0x3f;    // clip outcodes since the last clear: OR and AND over the vertices
+		u8 ccv = 0, ccn = 0;        // outcode bits of the current vertex, latches so far
 		std::vector<std::tuple<u8, u8, u32>> deferred; // GE-bus receives held to the end (RAM 1/2, address, data)
 		int ram0_wa = -1;  // RAM0 write in the pipeline: address, value
 		u32 ram0_wv = 0;
@@ -77,7 +79,7 @@ private:
 	// a GE7 microword with its fields extracted
 	struct ge7_word
 	{
-		enum : u8 { RX1 = 1, RX2 = 2, OLOAD = 4, OMPY = 8, REGBUS = 16, RE3 = 32, REGST = 64 };
+		enum : u8 { RX1 = 1, RX2 = 2, OLOAD = 4, OMPY = 8, REGBUS = 16, RE3 = 32, REGST = 64, D83 = 128 };
 
 		u16 addr;
 		u8 ctl, mem;
