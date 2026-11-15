@@ -1448,6 +1448,14 @@ void sgi_gr2_device::hq_run()
 					// register to 0x120-0x13f in the routine of each active
 					// attribute, up to its ending control bit 16
 					unsigned const slot = dst & 0x60;
+					// the slot's status word: bit k = attribute k active (the
+					// GE's conditions 0x40 + 8s + b; attributes 3 and 4, set
+					// by the v3f vertices, have empty routines)
+					u32 status = 0;
+					for (unsigned k = 0; k < 16; k++)
+						if (m_hq_ram[0x180 + k])
+							status |= 1U << k;
+					m_hq_ram[dst] = status;
 					for (unsigned k = 0; k < 16; k++)
 					{
 						if (!m_hq_ram[0x180 + k])
@@ -1587,10 +1595,10 @@ void sgi_gr2_device::hq_run()
 /*
  * The HQ's vertex buffer control (CTL bits): four 0x20-word vertex slots
  * in GE RAM0, reached through the relative vector. Bits 7 and 4 together
- * step to the next slot (after each vertex), bits 4 and 2 empty the
- * buffer (begin polygon 0x1c, X lines 0x74), bit 4 alone (0x611 after a
- * dispatch) or bit 2 select slot 0, bit 7 alone slot 1; 0x100100 loads at
- * the next free slot. A step with the buffer full goes round the slots.
+ * step to the next slot (after each vertex), bit 2 empties the buffer
+ * (begin polygon 0x1c, X lines 0x74, the end of a polygon or of a v3f
+ * batch 0x64d/0x4c), bit 4 alone (0x611 after a dispatch) selects slot 0,
+ * bit 7 alone slot 1; 0x100100 loads at the next free slot. A step with the buffer full goes round the slots.
  */
 void sgi_gr2_device::hq_slot(u32 w)
 {
@@ -1604,7 +1612,7 @@ void sgi_gr2_device::hq_slot(u32 w)
 			m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
 		}
 	}
-	else if ((w & 0x14) == 0x14)
+	else if (BIT(w, 2))
 		m_hq_vc = m_hq_rel = 0;
 	else if (BIT(w, 4) && !(w & 0x60))
 		m_hq_rel = 0; // (not with the GE step bits: the strip vertices' 0x70 keeps slot 1)
@@ -1949,6 +1957,14 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// 0x8e), the polygon path's 0xaa
 		unsigned const reg = 0x88 + 0x20 * BIT(sel, 3, 2) + BIT(sel, 0, 3);
 		take = (m_hq_ram[reg] != 0) == w.d58;
+	}
+	else if (cond_ctl && sel < 0x60)
+	{
+		// vertex slot status: condition 0x40 + 8s + b is bit b of HQ 0x80 +
+		// 0x20s, the active attributes when the slot was loaded (bit 1 a
+		// normal: lighting or the plain colour copy; bit 3 a v3f vertex),
+		// with the D58 polarity
+		take = BIT(m_hq_ram[0x80 + 0x20 * BIT(sel, 3, 2)], BIT(sel, 0, 3)) == w.d58;
 	}
 	else if (cond_ctl)
 	{
