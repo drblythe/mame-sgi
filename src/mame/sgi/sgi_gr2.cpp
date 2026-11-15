@@ -1335,6 +1335,7 @@ void sgi_gr2_device::hq_run()
 			for (unsigned k = 0x88; k < 0x100; k++)
 				if ((k & 0x18) == 0x08)
 					m_hq_ram[k] = 0;
+			m_ge[0].cflags = 0;
 			continue;
 		}
 
@@ -1507,6 +1508,13 @@ void sgi_gr2_device::hq_run()
 				else
 				{
 					m_hq_ram[dst] = v;
+					// a per-dispatch flag 0x88 + 0x20s + b is bit 8s + b of
+					// the GE's condition-flag register
+					if (dst >= 0x88 && dst < 0x100 && (dst & 0x18) == 0x08)
+					{
+						unsigned const bit = 8 * ((dst - 0x80) >> 5) + (dst & 7);
+						m_ge[0].cflags = (m_ge[0].cflags & ~(1U << bit)) | ((v ? 1U : 0U) << bit);
+					}
 					// 0x120-0x13f also reach the GE's RAM0 (relative vector),
 					// from the word the control bits selected
 					if (dst >= 0x120 && dst < 0x140)
@@ -1725,6 +1733,8 @@ void sgi_gr2_device::ge_flush(unsigned ge)
 	if (g.ram0_wa >= 0)
 	{
 		m_ram0[ge * 256 + g.ram0_wa] = g.ram0_wv;
+		if (g.ram0_wa == 8)
+			g.cflags = g.ram0_wv;
 		g.ram0_wa = -1;
 	}
 	for (auto const &[ram, a, v] : g.deferred)
@@ -1979,11 +1989,12 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	}
 	else if (cond_ctl && sel < 0x40)
 	{
-		// HQ flag 0x88 + 0x20s + b (condition 0x20 + 8s + b), with the D58
-		// polarity: the strip routines' per-vertex flags (0x89, 0x8c,
-		// 0x8e), the polygon path's 0xaa
-		unsigned const reg = 0x88 + 0x20 * BIT(sel, 3, 2) + BIT(sel, 0, 3);
-		take = (m_hq_ram[reg] != 0) == w.d58;
+		// bit sel - 0x20 of the condition-flag register, with the D58
+		// polarity: the HQ's per-dispatch flags (the strip routines'
+		// per-vertex 0x89, 0x8c, 0x8e; the polygon path's 0xaa) and the
+		// lighting's lmcolor bits 13-20 (emission, ambient, diffuse,
+		// specular, ...) loaded through RAM0 address 8
+		take = BIT(g.cflags, sel - 0x20) == w.d58;
 	}
 	else if (cond_ctl && sel < 0x60)
 	{
@@ -2141,6 +2152,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	if (g.ram0_wa >= 0)
 	{
 		ram0[g.ram0_wa] = g.ram0_wv;
+		// a write to RAM0 address 8 also loads the condition-flag register
+		// (the lighting routines merge the lmcolor bits in this way)
+		if (g.ram0_wa == 8)
+			g.cflags = g.ram0_wv;
 		g.ram0_wa = -1;
 	}
 	if (w.ram0we == 3)
