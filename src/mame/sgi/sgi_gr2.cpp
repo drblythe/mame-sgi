@@ -1743,7 +1743,7 @@ void sgi_gr2_device::ge_flush(unsigned ge)
 	{
 		m_ram0[ge * 256 + g.ram0_wa] = g.ram0_wv;
 		if (g.ram0_wa == 8)
-			g.cflags = g.ram0_wv;
+			g.cflags |= g.ram0_wv;
 		g.ram0_wa = -1;
 	}
 	for (auto const &[ram, a, v] : g.deferred)
@@ -2161,10 +2161,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	if (g.ram0_wa >= 0)
 	{
 		ram0[g.ram0_wa] = g.ram0_wv;
-		// a write to RAM0 address 8 also loads the condition-flag register
-		// (the lighting routines merge the lmcolor bits in this way)
+		// a write to RAM0 address 8 also sets its one bits in the
+		// condition-flag register (the lighting routines merge the lmcolor
+		// bits in this way); it keeps the HQ's flags for the dispatch
 		if (g.ram0_wa == 8)
-			g.cflags = g.ram0_wv;
+			g.cflags |= g.ram0_wv;
 		g.ram0_wa = -1;
 	}
 	if (w.ram0we == 3)
