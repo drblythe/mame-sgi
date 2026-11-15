@@ -376,7 +376,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_attr_ret));
 	save_item(NAME(m_hq_attr_ctl));
 	save_item(NAME(m_hq_vlatch));
-	save_item(NAME(m_fifo_vtok));
+	save_item(NAME(m_hq_loadslot));
 	save_item(NAME(m_hq_ctl));
 	save_item(NAME(m_hq_disp));
 	save_item(NAME(m_hq_moved));
@@ -436,6 +436,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_rel = 0;
 	m_hq_vc = 0;
 	m_hq_vlatch = 0;
+	m_hq_loadslot = -1;
 	m_hq_attr_run = false;
 	m_hq_attr_left = 0;
 	m_hq_ctl = 0;
@@ -768,8 +769,9 @@ void sgi_gr2_device::fifo_convert(u16 token, u32 data)
 		// LOADV: the token names the routine for the vertices marked USEV
 		// (its data word is not queued and it runs nothing itself; IRIS GL
 		// points send 0x123 and then USEV vertices to 0x063, which has no
-		// routine)
-		m_hq_vlatch = token & 0x1ff;
+		// routine); queued as a marker, so the HQ's vertex latch changes in
+		// FIFO order, between the routines it runs
+		m_fifo.emplace_back(FIFO_LATCH | (token & 0x1ff), 0);
 		m_fifo_conv = 0;
 		return;
 	}
@@ -799,10 +801,6 @@ void sgi_gr2_device::fifo_convert(u16 token, u32 data)
 	switch (kind)
 	{
 	case 1: case 2: // vertices
-		// a USEV vertex goes to the routine named by the last LOADV token
-		if (!m_fifo_conv)
-			m_fifo_vtok = (BIT(token, 9) && m_hq_vlatch) ? ((token & ~0x1ffU) | m_hq_vlatch) : token;
-		token = m_fifo_vtok;
 		m_fifo.emplace_back(token, itof ? f2u(float(s32(data))) : data);
 		if (++m_fifo_conv == ((kind == 1) ? 3 : 2))
 		{
@@ -1220,9 +1218,17 @@ void sgi_gr2_device::hq_run()
 	{
 		if (!m_hq_active)
 		{
+			// LOADV markers set the vertex latch; a USEV vertex (token bit
+			// 9, with a vertex conversion) runs the latched routine
+			while (!m_fifo.empty() && (m_fifo.front().first & FIFO_LATCH))
+			{
+				m_hq_vlatch = m_fifo.front().first & 0x1ff;
+				m_fifo.pop_front();
+			}
 			if (m_fifo.empty())
 				return;
-			m_hq_token = m_fifo.front().first & 0x1ff;
+			u16 const raw = m_fifo.front().first;
+			m_hq_token = (BIT(raw, 9) && BIT(raw, 11, 3) && m_hq_vlatch) ? m_hq_vlatch : (raw & 0x1ff);
 			m_hq_pc = m_hq_token;
 			if (!m_hqucode[m_hq_pc])
 			{
@@ -1233,8 +1239,8 @@ void sgi_gr2_device::hq_run()
 			}
 			m_hq_active = true;
 			m_hq_consumed = false;
-			m_hq_rel = 0;
 			m_hq_ctl = 0;
+			m_hq_loadslot = -1;
 			m_funnel_armed = -1;
 			m_hq_sp = 0;
 			m_hq_disp = 0;
@@ -1304,16 +1310,30 @@ void sgi_gr2_device::hq_run()
 			// GE dispatch: XS has one GE
 			if (m_hq_token == 0x159 && m_hq[HQ_ATTRJMP] == 0x304) { static unsigned n; if (n++ < 40) logerror("TEMPDISP hq %04x ge %04x ram0 %08x %08x %08x %08x %08x %08x fifo %u\n", m_hq_pc, u16(w), m_ram0[0x20], m_ram0[0x21], m_ram0[0x22], m_ram0[0x23], m_ram0[0x24], m_ram0[0x25], unsigned(m_fifo.size())); } // TEMP
 			m_hq_pc++;
-			// a dispatch after control 0x1000 starts every GE loaded with
-			// the routine; one GE has already run it when nothing was
-			// moved since (the IRIX primitives load one GE per operand
-			// set, step to the next and start them all when the index
-			// wraps)
-			if (BIT(m_hq_ctl, 12) && u16(w) == m_hq_disp && !m_hq_moved)
+			// a dispatch right after a vertex slot step (control bits 7
+			// and 4) without the GE step bits 0x60 does nothing on one GE:
+			// the quad strip's dispatch after a pair's first vertex (IRIX
+			// 0x110e), whose routine transforms and draws a whole pair; a
+			// strip draws nothing until a pair is complete (on a multi-GE
+			// board that dispatch would reach another GE)
+			if ((m_hq_ctl & 0x90) == 0x90 && !(m_hq_ctl & 0x60))
+				continue;
+			// a dispatch after control 0x1000 (start every loaded GE) or
+			// 0x20 starts every GE loaded with the routine; one GE has
+			// already run it when nothing reached its RAM0 since (the IRIX
+			// primitives load one GE per operand set, step to the next and
+			// start them all when the index wraps; a large polygon's first
+			// batch)
+			if ((m_hq_ctl & 0x1020) && u16(w) == m_hq_disp && !m_hq_moved)
 				continue;
 			m_hq_disp = u16(w);
 			m_hq_moved = false;
 			ge_run(0, u16(w));
+			// the per-dispatch flags (HQ 0x88-0xff, bits 0x08 of each
+			// 0x20 block: GE conditions 0x20-0x3f) are taken by the GE
+			for (unsigned k = 0x88; k < 0x100; k++)
+				if ((k & 0x18) == 0x08)
+					m_hq_ram[k] = 0;
 			continue;
 		}
 
@@ -1328,7 +1348,10 @@ void sgi_gr2_device::hq_run()
 				// flags: 0x1a1 a vertex sent, 0x1a8 buffer full); the word
 				// jumps when it is set (IDE active attribute test, the
 				// IRIX polygon vertex routines)
-				m_hq_pc = m_hq_ram[0x180 + 8 * BIT(w, 16, 5) + BIT(w, 13, 3)] ? BIT(w, 0, 13) : m_hq_pc + 1;
+				unsigned const reg = 0x180 + 8 * BIT(w, 16, 5) + BIT(w, 13, 3);
+				// 0x19c is the hardware's vertex buffer full status
+				bool const bit = (reg == 0x19c) ? (m_hq_vc >= 4) : (m_hq_ram[reg] != 0);
+				m_hq_pc = bit ? BIT(w, 0, 13) : m_hq_pc + 1;
 				break;
 			}
 			switch (BIT(w, 13, 3))
@@ -1418,8 +1441,30 @@ void sgi_gr2_device::hq_run()
 				}
 				else if (src == 3)
 				{
-					// unknown (IRIX, after each vertex's attributes, to
-					// 0x80/0xa0/0xc0/0xe0 by slot); taken as no effect
+					// the active attributes into vertex slot dst & 0x60, as
+					// their attribute routines would write the current slot
+					// (IRIX, after each vertex's attributes, to 0x80/0xa0/
+					// 0xc0/0xe0 by slot): every MOVE of an attribute
+					// register to 0x120-0x13f in the routine of each active
+					// attribute, up to its ending control bit 16
+					unsigned const slot = dst & 0x60;
+					for (unsigned k = 0; k < 16; k++)
+					{
+						if (!m_hq_ram[0x180 + k])
+							continue;
+						u16 a = m_hq[HQ_ATTRJMP + k] & 0x1fff;
+						for (unsigned i = 0; i < 16; i++, a = (a + 1) & 0x1fff)
+						{
+							u32 const aw = m_hqucode[a];
+							unsigned const acls = BIT(aw, 21, 3);
+							if (acls == 4 && BIT(aw, 16))
+								break;
+							unsigned const as = BIT(aw, 0, 5), ad = BIT(aw, 5, 9);
+							if ((acls == 2 || acls == 3) && as >= 16 && ad >= 0x120 && ad < 0x140)
+								m_ram0[slot + ad - 0x120] = m_hq_ram[0x140 + as - 16];
+						}
+					}
+					m_hq_moved = true;
 					m_hq_pc++;
 					break;
 				}
@@ -1436,7 +1481,10 @@ void sgi_gr2_device::hq_run()
 				else
 					LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: move source %u to 0x%03x\n", m_hq_pc, src, dst);
 
-				m_hq_moved = true;
+				// (only data that reaches the GE counts for a repeated
+				// dispatch)
+				if (dst < 128 || (dst >= 0x120 && dst < 0x140) || (dst >= 0x160 && dst < 0x180))
+					m_hq_moved = true;
 				if (dst < 128)
 					m_ram0[dst] = v;
 				else if (dst >= 0x160 && dst < 0x180)
@@ -1460,7 +1508,6 @@ void sgi_gr2_device::hq_run()
 			break;
 
 		case 4:
-			m_hq_ctl = BIT(w, 0, 21);
 			// control bits: bit 0 sets finish flag 2 (the routines the host
 			// waits for end with one: 0x601, 0x41f), bit 1 finish flag 3
 			// (0x603, which X waits for after loading a colour map)
@@ -1481,12 +1528,18 @@ void sgi_gr2_device::hq_run()
 				for (unsigned k = 0; k < 16; k++)
 					if (m_hq_ram[0x180 + k])
 						m_hq_attr_left |= 1U << k;
-				m_hq_attr_ret = m_hq_pc + 1 + 8 * m_hq_vc;
+				// (after a vertex was loaded at a slot in this routine, that
+				// slot's block: the v3f vertex 0x045 loads before its
+				// attribute word and keeps a full buffer as a ring)
+				m_hq_attr_ret = m_hq_pc + 1 + 8 * ((m_hq_loadslot >= 0) ? unsigned(m_hq_loadslot) : m_hq_vc);
 				m_hq_attr_ctl = w;
 			}
-			if (m_hq_attr_run && (BIT(w, 15) || BIT(w, 16)))
+			if (BIT(w, 15) || BIT(w, 16))
 			{
-				if (m_hq_attr_left)
+				// (bit 16 outside a sequence does nothing)
+				if (!m_hq_attr_run)
+					m_hq_pc++;
+				else if (m_hq_attr_left)
 				{
 					unsigned k = 0;
 					while (!BIT(m_hq_attr_left, k))
@@ -1502,9 +1555,23 @@ void sgi_gr2_device::hq_run()
 				}
 				break;
 			}
+			m_hq_ctl = BIT(w, 0, 21);
 			hq_slot(w);
+			if ((w & 0x100100) == 0x100100)
+				m_hq_loadslot = BIT(m_hq_rel, 5, 2);
 			m_hq_pc++;
 			break;
+
+		case 6:
+			if (BIT(w, 18, 6) == 0x32)
+			{
+				// the vertex latch becomes token n's routine (strips and
+				// meshes step through their vertex states this way)
+				m_hq_vlatch = w & 0x1ff;
+				m_hq_pc++;
+				break;
+			}
+			[[fallthrough]];
 
 		default:
 			LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: word 0x%06x\n", m_hq_pc, w);
@@ -1523,19 +1590,24 @@ void sgi_gr2_device::hq_run()
  * step to the next slot (after each vertex), bits 4 and 2 empty the
  * buffer (begin polygon 0x1c, X lines 0x74), bit 4 alone (0x611 after a
  * dispatch) or bit 2 select slot 0, bit 7 alone slot 1; 0x100100 loads at
- * the next free slot.
+ * the next free slot. A step with the buffer full goes round the slots.
  */
 void sgi_gr2_device::hq_slot(u32 w)
 {
 	if ((w & 0x90) == 0x90)
 	{
-		m_hq_vc = std::min(m_hq_vc + 1, 4U);
-		m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
+		if (m_hq_vc >= 4)
+			m_hq_rel = (m_hq_rel + 0x20) & 0x7f; // full: the slots as a ring
+		else
+		{
+			m_hq_vc++;
+			m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
+		}
 	}
 	else if ((w & 0x14) == 0x14)
 		m_hq_vc = m_hq_rel = 0;
-	else if (BIT(w, 4))
-		m_hq_rel = 0;
+	else if (BIT(w, 4) && !(w & 0x60))
+		m_hq_rel = 0; // (not with the GE step bits: the strip vertices' 0x70 keeps slot 1)
 	else if (BIT(w, 7))
 		m_hq_rel = 0x20;
 	else if (BIT(w, 2))
@@ -1597,6 +1669,7 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 {
 	// the vertex sort mode lasts for the routine
 	m_ge[ge].sort_mode = 0;
+	m_ge[ge].annul_ret = m_ge[ge].annul = false;
 	std::vector<u16> stack;
 	int pending = -1;      // branch target after a delay slot, 0x10000 = end
 
@@ -1615,6 +1688,8 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 			}
 			pc = u16(pending);
 			pending = -1;
+			m_ge[ge].annul = m_ge[ge].annul_ret;
+			m_ge[ge].annul_ret = false;
 			continue;
 		}
 
@@ -1631,7 +1706,8 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 	logerror("ge%u runaway at 0x%04x\n", ge, pc);
 }
 
-// the RAM0 write still in the pipeline at the end of a routine
+// the RAM0 write still in the pipeline and the held GE-bus receives, at
+// the end of a routine
 void sgi_gr2_device::ge_flush(unsigned ge)
 {
 	ge7_state &g = m_ge[ge];
@@ -1640,6 +1716,9 @@ void sgi_gr2_device::ge_flush(unsigned ge)
 		m_ram0[ge * 256 + g.ram0_wa] = g.ram0_wv;
 		g.ram0_wa = -1;
 	}
+	for (auto const &[ram, a, v] : g.deferred)
+		((ram == 2) ? g.ram2 : g.ram1)[a] = v;
+	g.deferred.clear();
 }
 
 /*
@@ -1697,6 +1776,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			if (v == 0)
 				return ram0[(ram0a & 0x1f) | ((ram0a & 0x60) ^ g.vswap)];
 		}
+		// special function 0x7b: the RAM0 operand is the bit mask 1 <<
+		// (address) (the mode-flag routines test context bits)
+		if (code == 0 && w.sel == 0x7b)
+			return 1U << (ram0a & 31);
 		switch (code)
 		{
 		case 0: return ram0[(g.sort_mode == 1) ? (ram0a ^ (g.qsam << 5)) : ram0a];
@@ -1850,7 +1933,24 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	u8 const ft = g.flags[0];
 	bool const cond_ctl = (ctl >= 3 && ctl <= 4) || (ctl >= 7 && ctl <= 8);
 	bool take = false;
-	if (cond_ctl)
+	if (cond_ctl && g.annul)
+	{
+		// returned to by ctl b: not taken
+	}
+	else if (cond_ctl && sel < 0x20)
+	{
+		// mode flag sel: D58 set tests it set, clear tests it clear
+		take = BIT(g.mflags, sel) == w.d58;
+	}
+	else if (cond_ctl && sel < 0x40)
+	{
+		// HQ flag 0x88 + 0x20s + b (condition 0x20 + 8s + b), with the D58
+		// polarity: the strip routines' per-vertex flags (0x89, 0x8c,
+		// 0x8e), the polygon path's 0xaa
+		unsigned const reg = 0x88 + 0x20 * BIT(sel, 3, 2) + BIT(sel, 0, 3);
+		take = (m_hq_ram[reg] != 0) == w.d58;
+	}
+	else if (cond_ctl)
 	{
 		switch (sel)
 		{
@@ -1870,6 +1970,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		case 0x69: take = !(ft & F_MZ); break;
 		case 0x6a: take = ft & F_P; break;
 		case 0x6b: take = !(ft & F_P); break;
+		case 0x6f: take = !(ft & F_Z); break; // not zero (the large polygon path's per-GE section)
 		case 0x77: take = true; break;
 		default:
 			LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: condition 0x%02x\n", ge, pc, sel);
@@ -1879,23 +1980,41 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	else if (BIT(sel, 5, 2) == 3)
 	{
 		// sort hardware: latch the pass flag of the word two before
-		// (the triangle latch keeps the RAM0 slot that compare read, with
-		// the pair toggle in effect); 0x6b with D58 toggles the RAM0 slot
-		// pair (slot 1 <-> 3) for the next triangle of a quad
+		// (the triangle latch keeps the RAM0 slot register as of that
+		// word); 0x6b with D58 toggles the RAM0 slot pair (slot 1 <-> 3)
+		// for the next triangle of a quad
 		if (sel == 0x73)
 			g.qsam = (ft & F_P) ? 1 : 0;
 		else if (sel == 0x72)
 		{
 			g.tsam = ((g.tsam >> 1) | ((ft & F_P) ? 4 : 0)) & 7;
-			g.vbase = (g.ra0h[0] & 0x60) ^ g.vswap;
+			g.vbase = g.ra0h[0];
+		}
+		else if (sel == 0x79 || sel == 0x7a)
+		{
+			// mode flags: 0x79 sets, 0x7a clears flag 8g + b, named by the
+			// RAM0 address 0x10 + 0x20g + b (polymode sets 0x11, 0x13, 0x17)
+			unsigned const f = BIT(ram0a, 5, 2) * 8 + BIT(ram0a, 0, 3);
+			g.mflags = (sel == 0x79) ? (g.mflags | (1U << f)) : (g.mflags & ~(1U << f));
 		}
 		else if (sel == 0x6b && w.d58)
 			g.vswap ^= 0x40;
 	}
+	// the RAM0 slot register: the slot of the last RAM0 access, an ALU
+	// operand read (not the 0x7b mask) or a write, with the pair toggle in
+	// effect (the polymode edge loop latches its compares while it loads
+	// each vertex into slot 1)
+	if (((w.alua == 0 || w.alub == 0) && sel != 0x7b) || w.ram0we)
+		g.ra0slot = (ram0a ^ ((g.sort_mode == 2) ? g.vswap : 0)) & 0x60;
 	g.ra0h[0] = g.ra0h[1];
-	g.ra0h[1] = ram0a;
-	if (sort)
-		g.sort_mode = sort;
+	g.ra0h[1] = g.ra0slot;
+	g.annul = false;
+	// sort controls: D91 toggles the triangle sort (on/off pairs), D90
+	// selects the quad sort; both last for the routine
+	if (BIT(sort, 1))
+		g.sort_mode = (g.sort_mode == 2) ? 0 : 2;
+	else if (BIT(sort, 0))
+		g.sort_mode = 1;
 
 	// writes, at the end of the word
 	u32 const ov = g.o;
@@ -1907,7 +2026,33 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	case 1: dv = g.ram2[ram2a]; break;
 	case 2: dv = g.ram1[ram1a]; break;
 	case 3: dv = ov; break;
+	default:
+		// undriven, the bus carries RAM0 at the word's address (the strip
+		// vertex 0x7602 copies its new vertex from RAM0 slot 1 into RAM2
+		// with receives two words later)
+		dv = ram0[ram0a];
+		break;
 	}
+	// under the triangle sort an O write to RAM2 or RAM1 goes where a read
+	// of that source would come from (RAM0 writes take the delayed path,
+	// which bypasses the sort)
+	auto sorted = [&](unsigned code, unsigned off) -> u32 &
+	{
+		if (g.sort_mode == 2)
+		{
+			unsigned const t0 = BIT(g.tsam, 0), t1 = BIT(g.tsam, 1), t2 = BIT(g.tsam, 2);
+			unsigned const rank[3] = { t1 + t2, (1 - t1) + t0, (1 - t2) + (1 - t0) };
+			for (unsigned v = 0; v < 3; v++)
+				if (rank[v] == code)
+				{
+					if (v == code)
+						break;
+					off &= 0x1f;
+					return (v == 0) ? ram0[off | g.vbase] : (v == 1) ? g.ram2[off] : g.ram1[off];
+				}
+		}
+		return (code == 1) ? g.ram2[off] : g.ram1[off];
+	};
 	switch (w.regwe)
 	{
 	case 1: g.reg[w.regw] = ram0[ram0a]; break; // the IRIX vertex transform loads x y z w
@@ -1929,18 +2074,29 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	switch (w.ram2we)
 	{
 	case 1: g.ram2[ram2a] = ram0[ram0a]; break;
-	case 3: g.ram2[ram2a] = ov; break;
+	case 3: sorted(1, ram2a) = ov; break;
 	}
 	switch (w.ram1we)
 	{
 	case 1: g.ram1[ram1a] = ram0[ram0a]; break; // the IRIX quad routine copies slot 2 here
-	case 3: g.ram1[ram1a] = ov; break;
+	case 3: sorted(2, ram1a) = ov; break;
 	}
-	// GE-bus receive: a lone GE hears what it drove two words before
+	// GE-bus receive: a lone GE hears what it drove two words before; D92
+	// holds the write to the end of the routine (IDE SPFCOND VPSAM)
 	if (w.flags & ge7_word::RX2)
-		g.ram2[ram2a] = g.gbus[0];
+	{
+		if (BIT(sort, 2))
+			g.deferred.emplace_back(2, ram2a, g.gbus[0]);
+		else
+			g.ram2[ram2a] = g.gbus[0];
+	}
 	if (w.flags & ge7_word::RX1)
-		g.ram1[ram1a] = g.gbus[0];
+	{
+		if (BIT(sort, 2))
+			g.deferred.emplace_back(1, ram1a, g.gbus[0]);
+		else
+			g.ram1[ram1a] = g.gbus[0];
+	}
 	g.gbus[0] = g.gbus[1];
 	g.gbus[1] = dv;
 
@@ -2017,10 +2173,21 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	}
 	else if (mem == 0x01)
 	{
-		// the pointer from the internal bus, the last shared-RAM word read
-		// (the IRIX tile loads read the tile's address, then store the tile
-		// there)
-		g.ptr = ((w.flags & ge7_word::REGST) ? sv : g.bus) & 0xffff;
+		// the pointer from the internal bus: a value this word drives onto
+		// it (RAM2, RAM1 or O: the large polygon's vertex ring walk follows
+		// its records' links), else the last shared-RAM word read (the IRIX
+		// tile loads read the tile's address, then store the tile there);
+		// with D88 the store register
+		u32 pv = g.bus;
+		if (w.flags & ge7_word::REGST)
+			pv = sv;
+		else if (w.drive == 3)
+			pv = ov;
+		else if (w.drive == 2)
+			pv = g.ram1[ram1a];
+		else if (w.drive == 1)
+			pv = g.ram2[ram2a];
+		g.ptr = pv & 0xffff;
 	}
 	else if (!(mem & 0x20))
 	{
@@ -2066,10 +2233,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		g.o_load = true;
 	}
 
-	// an idle multiplier (MPASSA of RAM0) keeps its flags: the IRIX
-	// polygon routines pass a value through the multiplier and test it
-	// several words later
-	u8 const mflags = (mop == 2 && w.mpya == 0) ? (g.flags[1] & (F_MN | F_MZ)) : ((mn ? F_MN : 0) | (mz ? F_MZ : 0));
+	// an idle multiplier (MPASSA of RAM0 word 0, the all-zero no-op) keeps
+	// its flags: the IRIX polygon routines pass a value through the
+	// multiplier and test it several words later
+	u8 const mflags = (mop == 2 && w.mpya == 0 && ram0a == 0) ? (g.flags[1] & (F_MN | F_MZ)) : ((mn ? F_MN : 0) | (mz ? F_MZ : 0));
 	g.flags[0] = g.flags[1];
 	g.flags[1] = (fn ? F_N : 0) | (fz ? F_Z : 0) | (p ? F_P : 0) | mflags;
 	g.out = r;
@@ -2098,10 +2265,16 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		target = addr;
 		return (ctl == 4) ? 2 : 1;
 	case 9: case 0xb:
+		// b returns with the conditional call (or jump) at the return
+		// address not taken: the abort routines (0x775d, 0x0e71), called
+		// from a chain of conditional calls, skip the draw call after
+		// theirs (0x762f-0x7631, 0x0c35-0x0c37); a routine end there still
+		// ends (the X row loop 0x8ad1-0x8ae2)
 		if (stack.empty())
 			return 3;
 		target = stack.back();
 		stack.pop_back();
+		g.annul_ret = ctl == 0xb;
 		return 2;
 	case 0xa:
 		return 3;
@@ -2145,6 +2318,33 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 
 	m_re3[group][reg] = data;
 
+	// a GL line or point: its coordinates come before the command (2.1f =
+	// 2) and its colour's last component after it; that write draws it
+	if (m_re3_glline && !(group == 2 && reg == 0x1f))
+	{
+		m_re3_glline = false;
+		re3_gl_line();
+	}
+	if (group == 1 && reg == 0)
+	{
+		if (!m_re3_gln0)
+			m_re3_gl0[0] = data;
+		m_re3_gl0[1] = data;
+		m_re3_gln0 = std::min(m_re3_gln0 + 1, 2);
+	}
+	else if (group == 1 && reg == 2)
+	{
+		if (!m_re3_gln2)
+			m_re3_gl2[0] = data;
+		m_re3_gl2[1] = data;
+		m_re3_gln2 = std::min(m_re3_gln2 + 1, 2);
+	}
+	else if (group == 1 && reg == 1)
+	{
+		m_re3_gl1 = true;
+		m_re3_gl1v = data;
+	}
+
 	// an IRIX span: the first write to x start (1.00) or the end (1.02)
 	// after the command (2.1f = 2) starts it (lines write 1.02 last, the
 	// span list 1.00)
@@ -2152,6 +2352,8 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	{
 		re3_line_fixed();
 		m_re3_line = false;
+		m_re3_gln0 = m_re3_gln2 = 0;
+		m_re3_gl1 = false;
 	}
 
 	// the IRIX rectangle fill: armed by the command (2.1f = 0), started by
@@ -2177,7 +2379,11 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			// colour slopes, and this, the last write, starts it
 			if (m_re3_tri)
 			{
+				// (the command is used up: a 2.1f = 0 triangle no longer
+				// arms the rectangle fill)
 				m_re3_tri = false;
+				m_re3_armed = false;
+				m_re3_coords = 0;
 				re3_triangle();
 			}
 			break;
@@ -2189,6 +2395,15 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			m_re3_rows = 0;
 			m_re3_armed = data == 0;
 			m_re3_line = data == 2 && m_hq[HQ_ATTRJMP] == 0x304; // TEMP gate
+			// GL wrote the line's coordinates before the command, as floats
+			// (X's fixed-point ones that come before it belong to its last
+			// operation; its line takes the ones after the command)
+			m_re3_glline = m_re3_line && ((m_re3_gln0 && !re3_is_fixed(m_re3_gl0[1])) || (m_re3_gln2 && !re3_is_fixed(m_re3_gl2[1])));
+			if (m_re3_glline)
+				m_re3_line = false;
+			if (!m_re3_glline)
+				m_re3_gln0 = m_re3_gln2 = 0;
+			m_re3_gl1 = m_re3_glline && m_re3_gl1;
 			if (BIT(data, 21))
 			{
 				// DMA span, direction from the mode register
@@ -2343,6 +2558,54 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 
 // an IRIX line span: from x 1.00, row 1.01, stepping by 0.00 in x and 0.08
 // in rows (0x8000 = one pixel), to 1.02 on the major axis (x when it steps)
+/*
+ * A GL line or point (2.1f = 2 after its coordinates), at the write after
+ * the command. With two writes each to 1.00 and 1.02 it is a line: the
+ * first writes are x0 and x1, the second 1.02 write y1, and y0 is 1.01 if
+ * written (y-major lines, 0.08 bit 0) or else the second 1.00 write
+ * (x-major ones); otherwise a span on row 1.01 from 1.00 to 1.02
+ * (exclusive), as GL points come. The register roles are read from the
+ * microcode's writes, and the pixels are a plain DDA, neither checked
+ * against the hardware.
+ */
+void sgi_gr2_device::re3_gl_line()
+{
+	bool const line = m_re3_gln0 >= 2 && m_re3_gln2 >= 2;
+	bool const span = !line && m_re3_gl1;
+	bool const has_y0 = m_re3_gl1;
+	m_re3_gln0 = m_re3_gln2 = 0;
+	m_re3_gl1 = false;
+	u32 const color = re3_colour();
+	auto plot = [&](int x, int y)
+	{
+		if (x >= 0 && x < int(FB_WIDTH) && y >= 0 && y < int(FB_HEIGHT))
+			re3_put(m_fb[y * FB_WIDTH + x], color);
+	};
+	if (line)
+	{
+		double const x0 = re3_coord(m_re3_gl0[0]), y0 = re3_coord(has_y0 ? m_re3_gl1v : m_re3_gl0[1]);
+		double const x1 = re3_coord(m_re3_gl2[0]), y1 = re3_coord(m_re3_gl2[1]);
+		if (std::isnan(x0) || std::isnan(y0) || std::isnan(x1) || std::isnan(y1) ||
+				std::fabs(x1 - x0) > FB_WIDTH || std::fabs(y1 - y0) > FB_WIDTH)
+			return;
+		int const n = int(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0)));
+		for (int i = 0; i <= n; i++)
+		{
+			double const t = n ? double(i) / n : 0.0;
+			plot(int(std::floor(x0 + (x1 - x0) * t)), int(std::floor(y0 + (y1 - y0) * t)));
+		}
+	}
+	else if (span)
+	{
+		double const x0 = re3_coord(m_re3[1][0]), x1 = re3_coord(m_re3[1][2]), y = re3_coord(m_re3[1][1]);
+		if (std::isnan(x0) || std::isnan(x1) || std::isnan(y) || std::fabs(x1 - x0) > FB_WIDTH)
+			return;
+		int const row = int(std::floor(y));
+		for (int x = int(std::floor(std::min(x0, x1))); x < int(std::floor(std::max(x0, x1))); x++)
+			plot(x, row);
+	}
+}
+
 void sgi_gr2_device::re3_line_fixed()
 {
 	int x = int(std::ceil(re3_coord(m_re3[1][0])));

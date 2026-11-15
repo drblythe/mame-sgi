@@ -62,8 +62,13 @@ private:
 		u8 flags[2];       // N, Z, P, MN, MZ of the last two words
 		u32 gbus[2];       // GE-bus data driven in the last two words
 		u8 sort_mode, qsam, tsam;
+		bool annul_ret = false;     // ctl b: the return address's conditional call is not taken
+		bool annul = false;
 		u8 vswap, vbase;            // triangle sort: RAM0 slot pair toggle, slot the compares read
-		u8 ra0h[2];                 // RAM0 addresses of the last two words
+		u8 ra0slot;                 // slot of the last RAM0 access
+		u8 ra0h[2];                 // ra0slot as of the last two words
+		u32 mflags;                 // mode flags (special functions 0x79/0x7a)
+		std::vector<std::tuple<u8, u8, u32>> deferred; // GE-bus receives held to the end (RAM 1/2, address, data)
 		int ram0_wa = -1;  // RAM0 write in the pipeline: address, value
 		u32 ram0_wv = 0;
 	};
@@ -124,6 +129,7 @@ private:
 	void re3_pattern_fixed(u32 bits);
 	void re3_image_fixed(u32 pixels);
 	void re3_line_fixed();
+	void re3_gl_line();
 	void re3_pattern(u32 bits);
 	void re3_put(u32 &px, u32 src);
 	u32 re3_dma_packed(u32 data);
@@ -178,8 +184,8 @@ private:
 	u32 m_hq_attr_left = 0;            // active attributes still to run
 	u16 m_hq_attr_ret = 0;             // where the sequence goes on
 	u32 m_hq_attr_ctl = 0;             // the control word that started it
-	u16 m_hq_vlatch = 0;               // routine for USEV vertices (the last LOADV token)
-	u16 m_fifo_vtok = 0;               // token of the vertex being converted
+	u16 m_hq_vlatch = 0;               // routine for USEV vertices (LOADV, HQ command 0x32)
+	int m_hq_loadslot = -1;            // slot a vertex was loaded at in this routine
 	u32 m_hq_ctl;                     // the last control word's bits
 	u16 m_hq_disp;                    // the last dispatch's GE address
 	bool m_hq_moved;                  // a MOVE since the last dispatch
@@ -197,6 +203,11 @@ private:
 	bool m_re3_armed;                 // a span command waits for its colour
 	bool m_re3_line;                  // a line span command waits for its end (1.02)
 	bool m_re3_tri = false;            // a GL triangle waits for its last write (2.10)
+	u32 m_re3_gl0[2] = {}, m_re3_gl2[2] = {}; // the first and last writes to 1.00 and 1.02 since the last command
+	u8 m_re3_gln0 = 0, m_re3_gln2 = 0;   // their counts (to 2)
+	bool m_re3_gl1 = false;             // 1.01 written since the last command
+	u32 m_re3_gl1v = 0;                 // its value
+	bool m_re3_glline = false;          // a GL line or point waits for the next write
 	u32 m_re3_coords;                 // group 1 registers written since the last operation
 	static constexpr u32 RE3_RECT = 0x3b; // 1.00, 1.01, 1.03, 1.04, 1.05
 	int m_re3_rows;                   // pattern rows still to come
@@ -231,6 +242,7 @@ private:
 	} m_xmap[5];
 	rgb_t m_ci_pens[0x2000];          // the colour map through the DACs, per frame
 	static constexpr u16 DATA_TOKEN = 0x1df; // the IRIX microcode's data token
+	static constexpr u16 FIFO_LATCH = 0x8000; // a FIFO entry that sets the vertex latch (LOADV)
 	static constexpr unsigned MAX_RUNS = 64; // display-ID runs a line
 	// VC1 cursor position of the screen's top left pixel
 	static constexpr int CURSOR_X_OFFSET = 250; // the kernel's values for the 1280x1024 monitors
