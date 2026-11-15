@@ -1678,6 +1678,7 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 	// the vertex sort mode lasts for the routine
 	m_ge[ge].sort_mode = 0;
 	m_ge[ge].annul_ret = m_ge[ge].annul = false;
+	m_ge[ge].entry = true;
 	std::vector<u16> stack;
 	int pending = -1;      // branch target after a delay slot, 0x10000 = end
 
@@ -1945,6 +1946,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	{
 		// returned to by ctl b: not taken
 	}
+	else if (cond_ctl && g.entry && sel >= 0x60)
+	{
+		// the first word of a dispatched routine: the flag conditions
+		// (0x60-0x7f, 'always' 0x77 included) have nothing in the condition
+		// pipeline yet and are not taken (the lighting property switch
+		// 0x3d4e starts with a jump to its end on 0x77)
+	}
 	else if (cond_ctl && sel < 0x20)
 	{
 		// mode flag sel: D58 set tests it set, clear tests it clear
@@ -2025,6 +2033,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	g.ra0h[0] = g.ra0h[1];
 	g.ra0h[1] = g.ra0slot;
 	g.annul = false;
+	g.entry = false;
 	// sort controls: D91 toggles the triangle sort (on/off pairs), D90
 	// selects the quad sort; both last for the routine
 	if (BIT(sort, 1))
