@@ -1744,6 +1744,8 @@ void sgi_gr2_device::ge_flush(unsigned ge)
 		m_ram0[ge * 256 + g.ram0_wa] = g.ram0_wv;
 		if (g.ram0_wa == 8)
 			g.cflags |= g.ram0_wv;
+		if (g.ram0_wa == 0x10)
+			g.mflags = g.ram0_wv;
 		g.ram0_wa = -1;
 	}
 	for (auto const &[ram, a, v] : g.deferred)
@@ -1816,10 +1818,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			if (v == 0)
 				return ram0[(ram0a & 0x1f) | ((ram0a & 0x60) ^ g.vswap)];
 		}
-		// special function 0x7b: the RAM0 operand is the bit mask 1 <<
-		// (address) (the mode-flag routines test context bits)
+		// special function 0x7b: at RAM0 address 0x10 the operand is the
+		// mode-flag register (bit n = flag n), which the flag routines AND
+		// with mask words (0xe1: the modes that need the general polygon
+		// path, 0xe5/0xe6: backface/frontface); elsewhere the bit mask
+		// 1 << address
 		if (code == 0 && w.sel == 0x7b)
-			return 1U << (ram0a & 31);
+			return (ram0a == 0x10) ? g.mflags : (1U << (ram0a & 31));
 		switch (code)
 		{
 		case 0: return ram0[qmux(ram0a)];
@@ -2163,9 +2168,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		ram0[g.ram0_wa] = g.ram0_wv;
 		// a write to RAM0 address 8 also sets its one bits in the
 		// condition-flag register (the lighting routines merge the lmcolor
-		// bits in this way); it keeps the HQ's flags for the dispatch
+		// bits in this way); it keeps the HQ's flags for the dispatch. One
+		// to address 0x10 loads the mode-flag register: the GE's initial
+		// word (0x01140016), and the saved one at each context restore
 		if (g.ram0_wa == 8)
 			g.cflags |= g.ram0_wv;
+		if (g.ram0_wa == 0x10)
+			g.mflags = g.ram0_wv;
 		g.ram0_wa = -1;
 	}
 	if (w.ram0we == 3)
@@ -2321,6 +2330,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 				g.ptr = g.base + addr;
 			break;
 		case 3: if (g.base != addr) logerror("TEMPBASE %x -> %x token %03x pc %04x\n", g.base, addr, m_hq_token, pc); g.base = g.ptr = addr; break; // TEMP
+		case 2:
+			// the pointer takes the address, the base stays (0x32: the
+			// polygon orientation pass keeps its edge deltas at 0x7d00)
+			g.ptr = addr;
+			break;
 		default:
 			LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: shared-RAM code 0x%02x\n", ge, pc, mem);
 			break;
