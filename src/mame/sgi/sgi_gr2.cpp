@@ -1764,7 +1764,17 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	unsigned const ram1a = w.ram1a;
 	unsigned const ram2a = w.ram2a;
 
-	auto src = [&](unsigned code, u32 regval, bool alu_a) -> u32
+	// the sort unit is a mux in front of RAM0: under the quad sort every
+	// RAM0 access (operands, register loads, writes, copies) takes the
+	// latched quad bit (vertex pair swap) and the pair toggle; the IRIX
+	// quad routine lights each vertex with slot-0 addresses and selects
+	// the slot this way
+	auto qmux = [&](unsigned a) -> unsigned
+	{
+		return (g.sort_mode == 1) ? (a ^ (g.qsam << 5) ^ g.vswap) : a;
+	};
+
+	auto src = [&](unsigned code, u32 regval, bool alu_a, bool alu_b = false) -> u32
 	{
 		if (code <= 2 && g.sort_mode == 2)
 		{
@@ -1793,11 +1803,18 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			return 1U << (ram0a & 31);
 		switch (code)
 		{
-		case 0: return ram0[(g.sort_mode == 1) ? (ram0a ^ (g.qsam << 5)) : ram0a];
+		case 0: return ram0[qmux(ram0a)];
 		case 1: return g.ram2[ram2a];
 		case 2: return g.ram1[ram1a];
 		case 3: return regval;
-		case 4: case 5: return g.bus;
+		case 4:
+			// with no shared-RAM access the bus is undriven and the ALU B
+			// input sees 0 (A sees the latch): FMIN(source 4, source 4)
+			// gives P = 1 (the quad routine's slot 1/3 lighting entries)
+			if (alu_b && mem == 0x36)
+				return 0;
+			return g.bus;
+		case 5: return g.bus;
 		case 6: return g.out;
 		default: return g.mout;
 		}
@@ -1806,7 +1823,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// ALU
 	unsigned const aop = w.aluop;
 	u32 a = src(w.alua, g.reg[w.alua_reg], true);
-	u32 b = src(w.alub, g.reg[w.alub_reg], false);
+	u32 b = src(w.alub, g.reg[w.alub_reg], false, true);
 	if (aop == 9)
 	{
 		// FRSUB's source 4 is the constant 2.0: the IRIX microcode's
@@ -2115,7 +2132,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	};
 	switch (w.regwe)
 	{
-	case 1: g.reg[w.regw] = ram0[ram0a]; break; // the IRIX vertex transform loads x y z w
+	case 1: g.reg[w.regw] = ram0[qmux(ram0a)]; break; // the IRIX vertex transform loads x y z w
 	case 2: g.reg[w.regw] = ov; break;
 	case 3: g.reg[w.regw] = (w.flags & ge7_word::REGBUS) ? g.mout : g.out; break;
 	}
@@ -2128,17 +2145,17 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	}
 	if (w.ram0we == 3)
 	{
-		g.ram0_wa = ram0a;
+		g.ram0_wa = qmux(ram0a);
 		g.ram0_wv = ov;
 	}
 	switch (w.ram2we)
 	{
-	case 1: g.ram2[ram2a] = ram0[ram0a]; break;
+	case 1: g.ram2[ram2a] = ram0[qmux(ram0a)]; break;
 	case 3: sorted(1, ram2a) = ov; break;
 	}
 	switch (w.ram1we)
 	{
-	case 1: g.ram1[ram1a] = ram0[ram0a]; break; // the IRIX quad routine copies slot 2 here
+	case 1: g.ram1[ram1a] = ram0[qmux(ram0a)]; break; // the IRIX quad routine copies slot 2 here
 	case 3: sorted(2, ram1a) = ov; break;
 	}
 	// GE-bus receive: a lone GE hears what it drove two words before; D92
