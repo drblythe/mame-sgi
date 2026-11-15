@@ -68,6 +68,7 @@ private:
 		u8 vswap, vbase;            // triangle sort: RAM0 slot pair toggle, slot the compares read
 		u8 ra0slot;                 // slot of the last RAM0 access
 		u8 ra0h[2];                 // ra0slot as of the last two words
+		u8 passh[2];                // whether the last two words were passes (FPASSA/FPASSB)
 		u32 mflags;                 // mode flags (special functions 0x79/0x7a)
 		u32 cflags = 0;             // condition-flag register (conditions 0x20-0x3f)
 		u8 cor = 0, cand = 0x3f;    // clip outcodes since the last clear: OR and AND over the vertices

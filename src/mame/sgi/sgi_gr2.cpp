@@ -1214,6 +1214,10 @@ void sgi_gr2_device::misc_w(offs_t offset, u32 data, u32 mem_mask)
  * from an empty FIFO waits for the host's next write. GE routines run to
  * completion when dispatched.
  */
+// the triangle sort's RAM0 vertex slot (VBASE_SLOT1: slot 1 with the pair
+// toggle)
+static constexpr u8 VBASE_SLOT1 = 0xff;
+
 void sgi_gr2_device::hq_run()
 {
 	if (!m_hq_running)
@@ -1814,7 +1818,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 				}
 			unsigned const off = ((code == 0) ? ram0a : (code == 1) ? ram2a : ram1a) & 0x1f;
 			if (v != code)
-				return (v == 0) ? ram0[off | g.vbase] : (v == 1) ? g.ram2[off] : g.ram1[off];
+				return (v == 0) ? ram0[off | ((g.vbase == VBASE_SLOT1) ? (0x20U ^ g.vswap) : unsigned(g.vbase))] : (v == 1) ? g.ram2[off] : g.ram1[off];
 			if (v == 0)
 				return ram0[(ram0a & 0x1f) | ((ram0a & 0x60) ^ g.vswap)];
 		}
@@ -2068,7 +2072,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		else if (sel == 0x72)
 		{
 			g.tsam = ((g.tsam >> 1) | ((ft & F_P) ? 4 : 0)) & 7;
-			g.vbase = g.ra0h[0];
+			// the RAM0 vertex: the slot the compare read; after a pass
+			// (FPASSA/FPASSB, the outline loops' constant selections)
+			// slot 1 with the pair toggle
+			g.vbase = g.passh[0] ? VBASE_SLOT1 : g.ra0h[0];
 		}
 		else if (sel == 0x79 || sel == 0x7a)
 		{
@@ -2107,6 +2114,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		g.ra0slot = (ram0a ^ ((g.sort_mode == 2) ? g.vswap : 0)) & 0x60;
 	g.ra0h[0] = g.ra0h[1];
 	g.ra0h[1] = g.ra0slot;
+	g.passh[0] = g.passh[1];
+	g.passh[1] = (w.aluop == 4 || w.aluop == 6);
 	g.annul = false;
 	g.entry = false;
 	// sort controls: D91 toggles the triangle sort (on/off pairs), D90
@@ -2150,7 +2159,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 					if (v == code)
 						break;
 					off &= 0x1f;
-					return (v == 0) ? ram0[off | g.vbase] : (v == 1) ? g.ram2[off] : g.ram1[off];
+					return (v == 0) ? ram0[off | ((g.vbase == VBASE_SLOT1) ? (0x20U ^ g.vswap) : unsigned(g.vbase))] : (v == 1) ? g.ram2[off] : g.ram1[off];
 				}
 		}
 		return (code == 1) ? g.ram2[off] : g.ram1[off];
