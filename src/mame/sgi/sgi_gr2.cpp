@@ -375,6 +375,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_running));
 	save_item(NAME(m_hq_active));
 	save_item(NAME(m_hq_consumed));
+	save_item(NAME(m_hq_plain));
 	save_item(NAME(m_hq_rel));
 	save_item(NAME(m_hq_vc));
 	save_item(NAME(m_hq_attr_run));
@@ -439,6 +440,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_running = false;
 	m_hq_active = false;
 	m_hq_consumed = false;
+	m_hq_plain = false;
 	m_hq_rel = 0;
 	m_hq_vc = 0;
 	m_hq_vlatch = 0;
@@ -1242,6 +1244,7 @@ void sgi_gr2_device::hq_run()
 			}
 			m_hq_active = true;
 			m_hq_consumed = false;
+			m_hq_plain = false;
 			m_hq_ctl = 0;
 			m_hq_loadslot = -1;
 			m_funnel_armed = -1;
@@ -1266,11 +1269,13 @@ void sgi_gr2_device::hq_run()
 
 		if (w == 0x200000)
 		{
-			// discards the token's own data word if no MOVE has taken it
-			// (IRIX routines that take their operands from the data words
-			// that follow); after a FIFO MOVE it does nothing (the IDE
-			// FLOATOPS routine has it between its second and third operand)
-			if (!m_hq_consumed)
+			// drops a FIFO word unless a plain FIFO MOVE (bit 21 clear) has
+			// run: the token's own word in IRIX routines that take their
+			// operands from the data words that follow, the alpha of
+			// czclear's packed colour after its three bit-21 MOVEs; after
+			// a plain MOVE it does nothing (the IDE FLOATOPS routine has it
+			// between its second and third operand)
+			if (!m_hq_plain)
 			{
 				if (m_fifo.empty())
 					return;
@@ -1431,6 +1436,8 @@ void sgi_gr2_device::hq_run()
 						LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: data 0x%08x with FIFO modifiers 0x%04x\n", m_hq_pc, v, m_fifo.front().first & ~0x1ffU);
 					m_fifo.pop_front();
 					m_hq_consumed = true;
+					if (!BIT(w, 21))
+						m_hq_plain = true;
 				}
 				else if (BIT(w, 21) && !m_hq_consumed)
 				{
@@ -2462,7 +2469,9 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	// since the last operation; X writes x start (1.00) after the command,
 	// GL y top (1.05); not in the one-bit pattern mode (3.07 bits 4-3 = 3)
 	if (group == 1)
+	{
 		m_re3_coords |= 1U << reg;
+	}
 	if (group == 1 && reg != 2 && (m_re3_coords & RE3_RECT) == RE3_RECT && m_re3_armed && BIT(m_re3[3][7], 3, 2) != 3 && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 	{
 		m_re3_coords = 0;
@@ -2500,6 +2509,21 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			// (X's fixed-point ones that come before it belong to its last
 			// operation; its line takes the ones after the command)
 			m_re3_glline = m_re3_line && ((m_re3_gln0 && !re3_is_fixed(m_re3_gl0[1])) || (m_re3_gln2 && !re3_is_fixed(m_re3_gl2[1])));
+			// a GL point: command 0 after x - 0.5 (1.00), y (1.01) and
+			// x + 0.5 (1.02) as floats with no y range (1.03-1.05): a
+			// one-row span, drawn by the colour's last component after it
+			if (data == 0 && (m_re3_coords & 0x3f) == 0x07 && m_re3_gl1 && !re3_is_fixed(m_re3_gl1v))
+			{
+				m_re3_glline = true;
+				m_re3_gln0 = m_re3_gln2 = 0;
+				m_re3_coords = 0;
+				m_re3_tri = false;
+				m_re3_armed = false;
+				m_re3_count_next = true;
+				m_re3_rows = 0;
+				m_re3_line = false;
+				break;
+			}
 			if (m_re3_glline)
 				m_re3_line = false;
 			if (!m_re3_glline)
@@ -2777,7 +2801,8 @@ void sgi_gr2_device::re3_gl_line()
 		if (std::isnan(x0) || std::isnan(x1) || std::isnan(y) || std::fabs(x1 - x0) > FB_WIDTH)
 			return;
 		int const row = int(std::floor(y));
-		for (int x = int(std::floor(std::min(x0, x1))); x < int(std::floor(std::max(x0, x1))); x++)
+		// pixel centres in [x0, x1), as for the polygon rows
+		for (int x = int(std::ceil(std::min(x0, x1) - 0.5)); x < int(std::ceil(std::max(x0, x1) - 0.5)); x++)
 			plot(x, row);
 	}
 }

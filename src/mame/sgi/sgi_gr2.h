@@ -184,6 +184,7 @@ private:
 	bool m_hq_running;                // unstalled
 	bool m_hq_active;                 // inside a token routine
 	bool m_hq_consumed;               // the token's own data word was moved
+	bool m_hq_plain;                  // a plain (bit 21 clear) FIFO MOVE has run
 	u8 m_hq_rel;                      // GE RAM0 word of MOVE destination 0x120
 	unsigned m_hq_vc = 0;              // vertices in the vertex buffer (0-4)
 	bool m_hq_attr_run = false;        // in the attribute sequence
