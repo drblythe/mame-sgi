@@ -165,7 +165,10 @@ private:
 	u32 re3_dma_word(u32 data);
 	u32 re3_dma(u32 data, bool write = true);
 
-	unsigned ges() const { return (m_board == BOARD_ELAN) ? 4 : (m_board == BOARD_XZ) ? 2 : 1; }
+	// an RGB pixel of 4 bits a buffer (red, green 2 bits, blue): a
+	// double-buffered window on the 8-bitplane board, RE3 3.03 bit 10 clear
+	bool rgb4() const { return m_board == BOARD_XS && !BIT(m_re3[3][3], 10); }
+		unsigned ges() const { return (m_board == BOARD_ELAN) ? 4 : (m_board == BOARD_XZ) ? 2 : 1; }
 
 	required_device<screen_device> m_screen;
 	required_device<sgi_vc1_device> m_vc1;

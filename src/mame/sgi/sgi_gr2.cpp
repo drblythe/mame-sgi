@@ -2996,6 +2996,11 @@ u32 sgi_gr2_device::re3_colour() const
 	if (BIT(m_re3[3][3], 13))
 		return m_re3[2][0] >> 11;
 	u32 const r = BIT(m_re3[2][0], 11, 8), g = BIT(m_re3[2][1], 11, 8), b = BIT(m_re3[2][2], 11, 8);
+	if (rgb4())
+	{
+		u32 const v = (r >> 7) << 3 | (g >> 6) << 1 | (b >> 7);
+		return v | v << 4;
+	}
 	return (r & 0xe0) | ((b >> 3) & 0x18) | (g >> 5);
 }
 
@@ -3025,14 +3030,27 @@ u32 sgi_gr2_device::re3_rgb(u32 r8, u32 g8, u32 b8, int x, int y) const
 		{ 15,  7, 13,  5 },
 	};
 
+	bool const four = rgb4();
 	if (!BIT(m_re3[3][3], 19))
+	{
+		if (four)
+		{
+			u32 const v = (BIT(r8, 11, 8) >> 7) << 3 | (BIT(g8, 11, 8) >> 6) << 1 | (BIT(b8, 11, 8) >> 7);
+			return v | v << 4;
+		}
 		return (BIT(r8, 11, 8) & 0xe0) | ((BIT(b8, 11, 8) >> 3) & 0x18) | (BIT(g8, 11, 8) >> 5);
+	}
 	unsigned const d = matrix[y & 3][x & 3];
 	auto const component = [d](u32 p, unsigned n) -> u32
 	{
 		u32 const s = (p >> (4 - n)) - (p >> 4);
 		return (s >> 4) + (((s & 0xfU) > d) ? 1 : 0);
 	};
+	if (four)
+	{
+		u32 const v = component(BIT(r8, 11, 8), 1) << 3 | component(BIT(g8, 11, 8), 2) << 1 | component(BIT(b8, 11, 8), 1);
+		return v | v << 4;
+	}
 	u32 const r = component(BIT(r8, 11, 8), 3);
 	u32 const g = component(BIT(g8, 11, 8), 3);
 	u32 const b = component(BIT(b8, 11, 8), 2);
@@ -3523,6 +3541,13 @@ u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 		}
 		else if (m_re3[3][0xb] == 3)
 			result = m_cid[m_dma_y * FB_WIDTH + m_dma_x]; // read source: the clip-ID planes
+		else if (m_board == BOARD_XS && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[3][3], 13) && rgb4())
+		{
+			// a double-buffered 4-bit pixel (red, green 2 bits, blue), the
+			// back buffer's in bits 7-4 (read source 3.0b bit 3)
+			u32 const p = BIT(px, BIT(m_re3[3][0xb], 3) ? 4 : 0, 4);
+			result = 0xff000000 | (BIT(p, 0) * 0xff) << 16 | (BIT(p, 1, 2) * 0x55) << 8 | BIT(p, 3) * 0xff;
+		}
 		else if (m_board == BOARD_XS && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[3][3], 13))
 		{
 			// an 8-bit RGB pixel read as a 32-bit host pixel (OpenGL's
