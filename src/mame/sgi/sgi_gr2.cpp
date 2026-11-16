@@ -1791,8 +1791,17 @@ void sgi_gr2_device::ge_flush(unsigned ge)
 		ge_ram0_commit(g, &m_ram0[ge * 256]);
 		g.ram0_wa = -1;
 	}
+	// a triangle mesh swap (HQ flag 0x89, GE condition 0x21) drops the
+	// deferred RAM1 receives, the vertex window's RAM1 <- RAM2 shift, so
+	// the older vertex stays (swaptmesh: fans)
+	bool const swap = BIT(g.cflags, 1);
 	for (auto const &[ram, a, v] : g.deferred)
-		((ram == 2) ? g.ram2 : g.ram1)[a] = v;
+	{
+		if (ram == 2)
+			g.ram2[a] = v;
+		else if (!swap)
+			g.ram1[a] = v;
+	}
 	g.deferred.clear();
 }
 
@@ -2223,7 +2232,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	case 3: sorted(2, ram1a) = ov; break;
 	}
 	// GE-bus receive: a lone GE hears what it drove two words before; D92
-	// holds the write to the end of the routine (IDE SPFCOND VPSAM)
+	// holds the write to the end of the routine (IDE SPFCOND VPSAM), where a
+	// mesh swap can cancel the RAM1 ones (ge_flush)
 	if (w.flags & ge7_word::RX2)
 	{
 		if (BIT(sort, 2))
