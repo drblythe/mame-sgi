@@ -260,6 +260,7 @@ private:
 	int m_re3_byte;                   // first pixel byte of the next image word
 	bool m_re3_count_next = false;    // the next 2.1e is a row count (IRIX)
 	bool m_dma_active;                // a DMA span is open
+	bool m_dma_fresh = false;         // no pixel through it yet: coordinate writes still place it
 	bool m_dma_write;                 // host to frame buffer
 	unsigned m_dma_ppw;               // pixels a word: 1, 2 (16-bit) or 4 (8-bit)
 	unsigned m_dma_phase;             // a packed row's first pixel in its word

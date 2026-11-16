@@ -304,6 +304,11 @@ inline bool re3_is_fixed(u32 v)
 	// float, never fixed point (those leave bits 30-23 clear)
 	if ((v & 0xff800000) == 0x7f800000)
 		return false;
+	// a float in [4096, 8192) is the GE's float-to-fixed conversion (the
+	// coordinate + 6144 as a float, whose 23 mantissa bits are the biased
+	// 12.11 value; OpenGL's glBitmap raster position)
+	if ((v & 0xff800000) == 0x45800000)
+		return true;
 	float const f = std::fabs(u2f(v));
 	return !(f < 8192.0f && (f == 0.0f || f >= 0.25f));
 }
@@ -419,6 +424,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_re3_y));
 	save_item(NAME(m_dma_active));
 	save_item(NAME(m_dma_write));
+	save_item(NAME(m_dma_fresh));
 	save_item(NAME(m_dma_ppw));
 	save_item(NAME(m_dma_phase));
 	save_item(NAME(m_dma_mono));
@@ -2545,7 +2551,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// shared-RAM write and pointer update; codes 0x03-0x05 and 0x34/0x35
 	// drive the shared-RAM <-> RE3 data funnel instead
 	if (mem == 0x05)
+	{
+		// the count word steps the pointer too (GL's pixel write, token
+		// 0x0b5, reads the window's y origin from the context word after
+		// its x origin)
 		m_funnel_count = sv;
+		g.ptr++;
+	}
 	else if (mem == 0x03 || mem == 0x04)
 	{
 		m_funnel_addr = sv;
@@ -2786,6 +2798,14 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 
 	m_re3[group][reg] = data;
 
+	// a DMA span is placed by x start and y top as they are at its first
+	// pixel: OpenGL's pixel writes (0x0b5) send the command before 1.05
+	if (group == 1 && (reg == 0 || reg == 5) && m_dma_active && m_dma_fresh)
+	{
+		m_dma_x = int(std::ceil(re3_coord(m_re3[1][0])));
+		m_dma_y = int(std::floor(re3_coord(m_re3[1][5])));
+	}
+
 	// a GL line or point: its coordinates come before the command (2.1f =
 	// 2) and its colour's last component after it; that write draws it
 	if (m_re3_glline && !(group == 2 && reg == 0x1f))
@@ -2909,6 +2929,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 				m_dma_phase = m_dma_mono ? BIT(m_re3[3][7], 10, 5) : BIT(m_re3[3][7], 10, 2) * m_dma_ppw / 4;
 				m_dma_x = int(std::ceil(re3_coord(m_re3[1][0])));
 				m_dma_y = int(std::floor(re3_coord(m_re3[1][5])));
+				m_dma_fresh = true;
 				LOGMASKED(LOG_RE3, "re3 dma %s from %d,%d\n", m_dma_write ? "write" : "read", m_dma_x, m_dma_y);
 			}
 			break;
@@ -3268,7 +3289,15 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 
 	// clear bits are left alone, or with 3.03 bit 14 (opaque: X image text,
 	// opaque stipples, CopyPlane) take the background colour 3.0e
-	u32 const color = re3_colour();
+	// in RGB mode (3.03 bit 13 clear) the pattern colour is 3.0f, a packed
+	// ABGR word (OpenGL's glBitmap: its current raster colour), packed into
+	// the 8-bit RGB pixel
+	u32 color = re3_colour();
+	if (!BIT(m_re3[3][3], 13))
+	{
+		u32 const c = m_re3[3][0xf];
+		color = (BIT(c, 0, 8) & 0xe0) | ((BIT(c, 16, 8) >> 3) & 0x18) | (BIT(c, 8, 8) >> 5);
+	}
 	bool const opaque = BIT(m_re3[3][3], 14);
 	for (int i = 0; i < w; i++)
 	{
@@ -3459,6 +3488,7 @@ u32 sgi_gr2_device::re3_dma_word(u32 data)
  */
 u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 {
+	m_dma_fresh = false;
 	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
 	int const x1 = int(std::floor(re3_coord(m_re3[1][1])));
 	int const ylim = int(std::floor(re3_coord(m_re3[1][4])));
@@ -3476,6 +3506,14 @@ u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 		}
 		else if (m_re3[3][0xb] == 3)
 			result = m_cid[m_dma_y * FB_WIDTH + m_dma_x]; // read source: the clip-ID planes
+		else if (m_board == BOARD_XS && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[3][3], 13))
+		{
+			// an 8-bit RGB pixel read as a 32-bit host pixel (OpenGL's
+			// glReadPixels; IRIS GL reads four packed pixels a word) comes
+			// out as ABGR, each component's bits replicated to 8
+			u32 const r = BIT(px, 5, 3), g = BIT(px, 0, 3), b = BIT(px, 3, 2);
+			result = 0xff000000 | (b * 0x55) << 16 | ((g << 5) | (g << 2) | (g >> 1)) << 8 | ((r << 5) | (r << 2) | (r >> 1));
+		}
 		else
 			result = px;
 	}
