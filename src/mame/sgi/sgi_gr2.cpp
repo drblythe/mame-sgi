@@ -329,10 +329,11 @@ sgi_gr2_device::sgi_gr2_device(machine_config const &mconfig, char const *tag, d
 
 static INPUT_PORTS_START(sgi_gr2)
 	PORT_START("CONFIG")
-	PORT_CONFNAME(0x03, 0x00, "Express board")
+	PORT_CONFNAME(0x07, 0x00, "Express board")
 	PORT_CONFSETTING(0x00, "XS (1 GE7, 8 bitplanes)")
 	PORT_CONFSETTING(0x01, "XS24 (1 GE7, 24 bitplanes)")
 	PORT_CONFSETTING(0x02, "XS24Z (1 GE7, 24 bitplanes, Z buffer)")
+	PORT_CONFSETTING(0x04, "XZ (2 GE7s, 24 bitplanes, Z buffer)")
 	PORT_CONFSETTING(0x03, "Elan (4 GE7s, 24 bitplanes, Z buffer)")
 INPUT_PORTS_END
 
@@ -376,7 +377,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_running));
 	save_item(NAME(m_hq_active));
 	save_item(NAME(m_hq_consumed));
-	save_item(NAME(m_hq_plain));
+	save_item(NAME(m_hq_pending));
 	save_item(NAME(m_hq_rel));
 	save_item(NAME(m_hq_vc));
 	save_item(NAME(m_hq_attr_run));
@@ -387,6 +388,15 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_ctl));
 	save_item(NAME(m_hq_disp));
 	save_item(NAME(m_hq_moved));
+	save_item(NAME(m_hq_rot));
+	save_item(NAME(m_hq_wrapped));
+	save_item(NAME(m_hq_bcast));
+	save_item(NAME(m_hq_loaded));
+	save_item(NAME(m_hq_lastload));
+	save_item(NAME(m_sec_order));
+	save_item(NAME(m_sec_n));
+	save_item(NAME(m_sec_done));
+	save_item(NAME(m_sec_carry));
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
 	save_item(NAME(m_hq_ret));
@@ -425,7 +435,7 @@ void sgi_gr2_device::device_post_load()
 
 void sgi_gr2_device::device_reset()
 {
-	m_board = m_config->read() & 3;
+	m_board = m_config->read() & 7;
 
 	std::fill_n(m_hq, std::size(m_hq), 0);
 	std::fill_n(m_misc, std::size(m_misc), 0);
@@ -440,7 +450,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_running = false;
 	m_hq_active = false;
 	m_hq_consumed = false;
-	m_hq_plain = false;
+	m_hq_pending = false;
 	m_hq_rel = 0;
 	m_hq_vc = 0;
 	m_hq_vlatch = 0;
@@ -449,6 +459,14 @@ void sgi_gr2_device::device_reset()
 	m_hq_ctl = 0;
 	m_hq_disp = 0;
 	m_hq_moved = false;
+	m_hq_rot = 0;
+	m_hq_wrapped = true;
+	m_hq_bcast = false;
+	m_hq_loaded = 0;
+	m_hq_lastload = 0;
+	std::fill(std::begin(m_sec_order), std::end(m_sec_order), 0);
+	m_sec_n = m_sec_done = 0;
+	m_sec_carry = -1;
 	m_hq_pc = 0;
 	m_hq_token = 0;
 	std::fill(std::begin(m_hq_ret), std::end(m_hq_ret), 0);
@@ -1005,7 +1023,7 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 u32 sgi_gr2_device::bdvers_r(offs_t offset)
 {
 	bool const planes24 = m_board != BOARD_XS;
-	bool const zbuffer = m_board == BOARD_XS24Z || m_board == BOARD_ELAN;
+	bool const zbuffer = m_board == BOARD_XS24Z || m_board == BOARD_XZ || m_board == BOARD_ELAN;
 
 	u8 data = 0xff;
 	switch (offset)
@@ -1244,7 +1262,7 @@ void sgi_gr2_device::hq_run()
 			}
 			m_hq_active = true;
 			m_hq_consumed = false;
-			m_hq_plain = false;
+			m_hq_pending = true;
 			m_hq_ctl = 0;
 					m_funnel_armed = -1;
 			m_hq_sp = 0;
@@ -1258,31 +1276,34 @@ void sgi_gr2_device::hq_run()
 
 		// 0x100000 also ends the routine: in IRIX and the IDE it sits just
 		// before another token's entry point (0x641, 0x705; IDE 0x50b)
+		// the FIFO's current word is the HQ's data register: a FIFO MOVE
+		// reads it, bit 21 (of a MOVE or a flow word) advances past it, and
+		// the routine's end consumes it when still pending - the token's own
+		// word, or the word a plain MOVE read (several GEs: IDE GECTR moves
+		// the data word into every GE with a plain MOVE per GE; FLOATOPS has
+		// 0x200000 after a plain MOVE between its second and third operand;
+		// czclear's three bit-21 MOVEs and 0x200000 drop its packed alpha)
 		if (w == HQ_END_TOKEN || w == 0x100000)
 		{
-			if (!m_hq_consumed && !m_fifo.empty())
+			if (m_hq_pending && !m_fifo.empty())
 				m_fifo.pop_front();
 			m_hq_active = false;
 			continue;
 		}
 
-		if (w == 0x200000)
+		if (BIT(w, 21) && cls < 2)
 		{
-			// drops a FIFO word unless a plain FIFO MOVE (bit 21 clear) has
-			// run: the token's own word in IRIX routines that take their
-			// operands from the data words that follow, the alpha of
-			// czclear's packed colour after its three bit-21 MOVEs; after
-			// a plain MOVE it does nothing (the IDE FLOATOPS routine has it
-			// between its second and third operand)
-			if (!m_hq_plain)
+			// bit 21 on a flow word (0x200000, the burst-class jumps)
+			if (m_fifo.empty())
+				return;
+			m_fifo.pop_front();
+			m_hq_consumed = true;
+			m_hq_pending = false;
+			if (w == 0x200000)
 			{
-				if (m_fifo.empty())
-					return;
-				m_fifo.pop_front();
-				m_hq_consumed = true;
+				m_hq_pc++;
+				continue;
 			}
-			m_hq_pc++;
-			continue;
 		}
 
 		if (w == 0xa00100)
@@ -1294,6 +1315,7 @@ void sgi_gr2_device::hq_run()
 				return;
 			m_fifo.pop_front();
 			m_hq_consumed = true;
+			m_hq_pending = false;
 			m_hq_pc++;
 			continue;
 		}
@@ -1314,7 +1336,30 @@ void sgi_gr2_device::hq_run()
 
 		if (BIT(w, 18, 6) == 0x36)
 		{
-			// GE dispatch: XS has one GE
+			// GE dispatch
+			if (ges() > 1)
+			{
+				// several GEs: the dispatch starts the GEs given RAM0 data
+				// since they last ran (after control 0x1000/0x800 as well),
+				// every GE when none were (IDE GESHRAM: each GE loaded, then
+				// control 0x1000 and one dispatch, and every GE runs; the
+				// context switch); they run word by word together
+				m_hq_pc++;
+				u8 const all = u8((1U << ges()) - 1);
+				u8 const mask = m_hq_loaded ? m_hq_loaded : all;
+				m_hq_loaded &= ~mask;
+				m_hq_bcast = false;
+				m_hq_disp = u16(w);
+				m_hq_moved = false;
+				ge_run_set(mask, u16(w));
+				// the per-dispatch flags (GE conditions 0x20-0x3f) are taken
+				// by the GEs that ran
+				for (unsigned i = 0; i < ges(); i++)
+					if (BIT(mask, i))
+						m_ge[i].cflags = 0;
+				continue;
+			}
+			// one GE (XS)
 			if (m_hq_token == 0x159 && m_hq[HQ_ATTRJMP] == 0x304) { static unsigned n; if (n++ < 40) logerror("TEMPDISP hq %04x ge %04x ram0 %08x %08x %08x %08x %08x %08x fifo %u\n", m_hq_pc, u16(w), m_ram0[0x20], m_ram0[0x21], m_ram0[0x22], m_ram0[0x23], m_ram0[0x24], m_ram0[0x25], unsigned(m_fifo.size())); } // TEMP
 			m_hq_pc++;
 			// a dispatch right after a vertex slot step (control bits 7
@@ -1378,7 +1423,7 @@ void sgi_gr2_device::hq_run()
 				// GE the rotator never leaves GE 0
 				if (BIT(w, 16, 5) == 1)
 				{
-					m_hq_pc = BIT(w, 0, 13);
+					m_hq_pc = (m_hq_rot == 0) ? BIT(w, 0, 13) : m_hq_pc + 1;
 					break;
 				}
 				LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: flow 0x%06x\n", m_hq_pc, w);
@@ -1416,6 +1461,12 @@ void sgi_gr2_device::hq_run()
 				// so the per-GE loops run once and the blocks that hand
 				// the next GE more work (a strip vertex's second dispatch
 				// and mesh flush) are skipped
+				if (BIT(w, 16, 5) == 0 && ges() > 1)
+				{
+					// several GEs: the rotator's wrap status
+					m_hq_pc = ((BIT(w, 13, 3) == 6) == m_hq_wrapped) ? BIT(w, 0, 13) : m_hq_pc + 1;
+					break;
+				}
 				if (BIT(w, 16, 5) == 0 && (m_hq_ctl & 0x60) == 0x60)
 				{
 					m_hq_pc = (BIT(w, 13, 3) == 6) ? BIT(w, 0, 13) : m_hq_pc + 1;
@@ -1441,20 +1492,26 @@ void sgi_gr2_device::hq_run()
 					v = m_fifo.front().second;
 					if (m_fifo.front().first >> 9)
 						LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: data 0x%08x with FIFO modifiers 0x%04x\n", m_hq_pc, v, m_fifo.front().first & ~0x1ffU);
-					m_fifo.pop_front();
+					if (BIT(w, 21))
+					{
+						m_fifo.pop_front();
+						m_hq_pending = false;
+					}
+					else
+						m_hq_pending = true;
 					m_hq_consumed = true;
-					if (!BIT(w, 21))
-						m_hq_plain = true;
 				}
-				else if (BIT(w, 21) && !m_hq_consumed)
+				else if (BIT(w, 21))
 				{
-					// a burst MOVE with a constant source pops and drops the
-					// token's own word (the entries of the vertex routines,
-					// whose vertex comes in the vertex words that follow)
+					// a burst MOVE with a constant source advances past the
+					// current word (the entries of the vertex routines drop
+					// the token's own word, whose vertex comes in the vertex
+					// words that follow)
 					if (m_fifo.empty())
 						return; // wait for data
 					m_fifo.pop_front();
 					m_hq_consumed = true;
+					m_hq_pending = false;
 					v = (src == 1) ? 0xffff : 0;
 				}
 				else if (src == 3)
@@ -1473,7 +1530,11 @@ void sgi_gr2_device::hq_run()
 					for (unsigned k = 0; k < 16; k++)
 						if (m_hq_ram[0x180 + k])
 							status |= 1U << k;
-					hq_flag_write(dst, status);
+					u8 const tg = hq_targets(w);
+					hq_flag_write(tg, dst, status);
+					m_hq_loaded |= tg;
+					if (!BIT(w, 14))
+						m_hq_lastload = m_hq_rot;
 					for (unsigned k = 0; k < 16; k++)
 					{
 						if (!m_hq_ram[0x180 + k])
@@ -1487,7 +1548,7 @@ void sgi_gr2_device::hq_run()
 								break;
 							unsigned const as = BIT(aw, 0, 5), ad = BIT(aw, 5, 9);
 							if ((acls == 2 || acls == 3) && as >= 16 && ad >= 0x120 && ad < 0x140)
-								m_ram0[slot + ad - 0x120] = m_hq_ram[0x140 + as - 16];
+								hq_ram0_write(tg, slot + ad - 0x120, m_hq_ram[0x140 + as - 16]);
 						}
 					}
 					m_hq_moved = true;
@@ -1499,7 +1560,7 @@ void sgi_gr2_device::hq_run()
 				else if (src == 2)
 					v = 0; // constant ZERO
 				else if (src == 4)
-					v = 0; // GE number
+					v = m_hq_rot; // the rotator: the GE being loaded
 				else if (src == 5)
 					v = m_hq[HQ_NUMGE];
 				else if (src >= 16)
@@ -1509,20 +1570,29 @@ void sgi_gr2_device::hq_run()
 
 				// (only data that reaches the GE counts for a repeated
 				// dispatch)
+				// MOVEs go to the GE the rotator points at, bit 14 to every
+				// GE (IDE ATTR loads each GE in a loop, ATTR_ALL the same
+				// with bit 14 and no loop)
+				u8 const tg = hq_targets(w);
 				if (dst < 128 || (dst >= 0x120 && dst < 0x140) || (dst >= 0x160 && dst < 0x180))
+				{
 					m_hq_moved = true;
+					m_hq_loaded |= tg;
+					if (!BIT(w, 14))
+						m_hq_lastload = m_hq_rot;
+				}
 				if (dst < 128)
-					m_ram0[dst] = v;
+					hq_ram0_write(tg, dst, v);
 				else if (dst >= 0x160 && dst < 0x180)
 				{
 					// attribute register dst - 0x20 and the relative vector:
 					// the IRIX polyline loop (token 0x12e) moves each point
 					// here, the GE's line end and the next line's start
 					m_hq_ram[dst - 0x20] = v;
-					m_ram0[(m_hq_rel + dst - 0x160) & 0x7f] = v;
+					hq_ram0_write(tg, (m_hq_rel + dst - 0x160) & 0x7f, v);
 				}
 				else if (dst >= 0x80 && dst < 0x100)
-					hq_flag_write(dst, v);
+					hq_flag_write(tg, dst, v);
 				else
 				{
 					// the attribute-state bits 0x190-0x197 (0x190 colour,
@@ -1537,7 +1607,7 @@ void sgi_gr2_device::hq_run()
 					// 0x120-0x13f also reach the GE's RAM0 (relative vector),
 					// from the word the control bits selected
 					if (dst >= 0x120 && dst < 0x140)
-						m_ram0[(m_hq_rel + dst - 0x120) & 0x7f] = v;
+						hq_ram0_write(tg, (m_hq_rel + dst - 0x120) & 0x7f, v);
 				}
 				m_hq_pc++;
 			}
@@ -1582,12 +1652,18 @@ void sgi_gr2_device::hq_run()
 				{
 					m_hq_attr_run = false;
 					hq_slot(m_hq_attr_ctl);
+					// its GE bits apply then too (the polygon end 0x0eee,
+					// control 0x1807c, steps to the next GE)
+					if (ges() > 1)
+						hq_rotator(m_hq_attr_ctl);
 					m_hq_pc = m_hq_attr_ret;
 				}
 				break;
 			}
 			m_hq_ctl = BIT(w, 0, 21);
 			hq_slot(w);
+			if (ges() > 1)
+				hq_rotator(w);
 			m_hq_pc++;
 			break;
 
@@ -1732,6 +1808,100 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 	logerror("ge%u runaway at 0x%04x\n", ge, pc);
 }
 
+// several GEs: the GEs in mask run the routine at pc word by word together;
+// each word a GE receives what its upstream neighbour drove as of the
+// word's start, and a GE reaching a per-GE section (control e) waits until
+// the GEs before it in the dispatch have left theirs
+void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
+{
+	struct run_state
+	{
+		unsigned ge;
+		u16 pc;
+		std::vector<u16> stack;
+		int pending;
+		bool alive;
+	};
+	std::vector<run_state> runs;
+	m_sec_n = 0;
+	m_sec_done = 0;
+	m_sec_carry = -1;
+	for (unsigned i = 0; i < ges(); i++)
+	{
+		if (!BIT(mask, i))
+			continue;
+		ge7_state &g = m_ge[i];
+		g.sort_mode = 0;
+		g.annul_ret = g.annul = false;
+		g.entry = true;
+		g.running = true;
+		g.idlehist[0] = g.idlehist[1] = 0;
+		g.secoff = 0;
+		m_sec_order[m_sec_n++] = i;
+		runs.push_back(run_state{ i, pc, {}, -1, true });
+	}
+
+	unsigned alive = runs.size();
+	for (unsigned n = 0; alive && n < 1'000'000; n++)
+	{
+		u32 snap[4];
+		for (unsigned i = 0; i < ges(); i++)
+			snap[i] = m_ge[i].gbus[0];
+		for (unsigned k = 0; k < runs.size(); k++)
+		{
+			run_state &r = runs[k];
+			if (!r.alive)
+				continue;
+			ge7_state &g = m_ge[r.ge];
+			if (m_gedecode[r.pc].ctl == 0xe && r.pending < 0)
+			{
+				bool wait = false;
+				for (unsigned j = 0; j < k; j++)
+					if (!BIT(m_sec_done, runs[j].ge))
+						wait = true;
+				if (wait)
+					continue;
+			}
+			g.upsnap = snap[(r.ge + ges() - 1) % ges()];
+			u16 target = 0;
+			int const act = ge_step(r.ge, r.pc, r.stack, target);
+			if (r.pending >= 0)
+			{
+				if (r.pending == 0x10000)
+				{
+					ge_flush(r.ge);
+					g.running = false;
+					m_sec_done |= 1U << r.ge;
+					r.alive = false;
+					alive--;
+					continue;
+				}
+				r.pc = u16(r.pending);
+				r.pending = -1;
+				g.annul = g.annul_ret;
+				g.annul_ret = false;
+				continue;
+			}
+			switch (act)
+			{
+			case 0: r.pc++; break;
+			case 1: r.pc = target; break;
+			case 2: r.pending = target; r.pc++; break;
+			case 3: r.pending = 0x10000; r.pc++; break;
+			}
+		}
+	}
+	for (run_state &r : runs)
+	{
+		if (r.alive)
+		{
+			ge_flush(r.ge);
+			logerror("ge%u runaway at 0x%04x\n", r.ge, r.pc);
+		}
+		m_ge[r.ge].running = false;
+	}
+}
+
 // the RAM0 write still in the pipeline and the held GE-bus receives, at
 // the end of a routine
 // HQ registers 0x80-0xff are write-only ports into the GE's flag registers,
@@ -1740,19 +1910,59 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 // attributes, MOVE source 3) and 0x88 + 0x20s + b is condition flag 8s + b
 // (the per-dispatch flags, written ONE/ZERO); the IRIX microcode writes
 // nothing else there
-void sgi_gr2_device::hq_flag_write(unsigned dst, u32 v)
+void sgi_gr2_device::hq_flag_write(u8 mask, unsigned dst, u32 v)
 {
-	ge7_state &g = m_ge[0];
 	unsigned const s = BIT(dst, 5, 2), o = dst & 0x1f;
-	if (o == 0)
-		g.sflags = (g.sflags & ~(0xffU << (8 * s))) | ((v & 0xff) << (8 * s));
-	else if (o >= 8 && o < 0x10)
+	if (o != 0 && (o < 8 || o >= 0x10))
 	{
-		unsigned const bit = 8 * s + (o & 7);
-		g.cflags = (g.cflags & ~(1U << bit)) | ((v ? 1U : 0U) << bit);
-	}
-	else
 		LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: write 0x%x to 0x%03x\n", m_hq_pc, v, dst);
+		return;
+	}
+	for (unsigned i = 0; i < ges(); i++)
+	{
+		if (!BIT(mask, i))
+			continue;
+		ge7_state &g = m_ge[i];
+		if (o == 0)
+			g.sflags = (g.sflags & ~(0xffU << (8 * s))) | ((v & 0xff) << (8 * s));
+		else
+		{
+			unsigned const bit = 8 * s + (o & 7);
+			g.cflags = (g.cflags & ~(1U << bit)) | ((v ? 1U : 0U) << bit);
+		}
+	}
+}
+
+// an HQ write into the RAM0 of the GEs in mask
+void sgi_gr2_device::hq_ram0_write(u8 mask, unsigned a, u32 v)
+{
+	for (unsigned i = 0; i < ges(); i++)
+		if (BIT(mask, i))
+			m_ram0[i * 256 + (a & 0xff)] = v;
+}
+
+// the GE rotator (several GEs): control 0x1000 / 0x800 make the next
+// dispatch start every loaded GE, bit 1 resets it to GE 0, 0x20 steps to
+// the next GE and sets the
+// wrap status the per-GE loops test (IDE GECTR: CTL 0x20 + 0x40, then a
+// jump while not wrapped)
+void sgi_gr2_device::hq_rotator(u32 w)
+{
+	if (w & 0x1800)
+		m_hq_bcast = true;
+	if (BIT(w, 1))
+	{
+		// control bit 1 puts the rotator back at GE 0: the per-GE loops of
+		// the diagnostics start with control 0x1f (IDE GECTR, ATTR visit
+		// every GE from GE 0), the GE sync loop's tail has 0x403/0x603
+		m_hq_rot = 0;
+		m_hq_wrapped = true;
+	}
+	if (BIT(w, 5))
+	{
+		m_hq_rot = (m_hq_rot + 1) % ges();
+		m_hq_wrapped = m_hq_rot == 0;
+	}
 }
 
 // the GE's flag registers, as special function 0x7b names them by the
@@ -2234,23 +2444,48 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// GE-bus receive: a lone GE hears what it drove two words before; D92
 	// holds the write to the end of the routine (IDE SPFCOND VPSAM), where a
 	// mesh swap can cancel the RAM1 ones (ge_flush)
+	u32 rx = g.gbus[0];
+	if (ges() > 1)
+	{
+		// several GEs: the bus comes from the upstream neighbour GE n - 1
+		// (IDE GEBUS: each GE writes its id to its neighbour), what it
+		// drove two words before when it runs in this dispatch; with it
+		// idle a driven word is this GE's own drive (the vertex window's
+		// shift stays local) and an undriven one RAM0 of the GE the HQ last
+		// loaded alone (the newest vertex: this GE in its own run, the
+		// previous one in a strip's hand-over)
+		if (m_ge[(ge + ges() - 1) % ges()].running)
+			rx = g.upsnap;
+		else
+		{
+			rx = g.idlehist[0];
+			g.idlehist[0] = g.idlehist[1];
+			g.idlehist[1] = w.drive ? dv : m_ram0[m_hq_lastload * 256 + ram0a];
+		}
+	}
 	if (w.flags & ge7_word::RX2)
 	{
 		if (BIT(sort, 2))
-			g.deferred.emplace_back(2, ram2a, g.gbus[0]);
+			g.deferred.emplace_back(2, ram2a, rx);
 		else
-			g.ram2[ram2a] = g.gbus[0];
+			g.ram2[ram2a] = rx;
 	}
 	if (w.flags & ge7_word::RX1)
 	{
 		if (BIT(sort, 2))
-			g.deferred.emplace_back(1, ram1a, g.gbus[0]);
+			g.deferred.emplace_back(1, ram1a, rx);
 		else
-			g.ram1[ram1a] = g.gbus[0];
+			g.ram1[ram1a] = rx;
 	}
 	g.gbus[0] = g.gbus[1];
 	g.gbus[1] = dv;
 
+	// a per-GE section (sequencer controls e ... f, several GEs): the GEs'
+	// shared-RAM stores in it are serialised, each going on where the one
+	// before it in the dispatch stopped (IDE GESHRAM: GE n's id at
+	// GE_STATUS + MAXCONS + n; GEBUS: GE n's ten words at + 10n)
+	if (ctl == 0xe && ges() > 1)
+		g.secoff = (m_sec_carry >= 0) ? int(u32(m_sec_carry) - g.ptr) : 0;
 	// shared-RAM write and pointer update; codes 0x03-0x05 and 0x34/0x35
 	// drive the shared-RAM <-> RE3 data funnel instead
 	if (mem == 0x05)
@@ -2352,7 +2587,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		if ((g.ptr & 0xffff) >= 0x6450 && (g.ptr & 0xffff) <= 0x6453) { static unsigned n; if (n++ < 60) logerror("TEMPORG sh[%x] = %08x token %03x pc %04x mem %02x\n", g.ptr, sv, m_hq_token, pc, mem); } // TEMP
 		if ((g.ptr & 0xffff) >= 0x300 && (g.ptr & 0xffff) < 0x380 && m_hq_token != 0x1f0) { static unsigned n; if (n++ < 200) logerror("TEMPSLOT sh[%x] = %08x token %03x pc %04x mem %02x base %x ctx %x\n", g.ptr, sv, m_hq_token, pc, mem, g.base, m_ctx_base); } // TEMP
 		if ((g.ptr & 0xffff) == 0x6427) logerror("TEMP6427 = %08x token %03x pc %04x mem %02x base %x\n", sv, m_hq_token, pc, mem, g.base); // TEMP
-		ge_mem(g.ptr) = sv;
+		ge_mem(g.ptr + g.secoff) = sv;
 	}
 	if (mem != 0x3f && mem != 0x01 && !(mem >= 0x02 && mem <= 0x10) && mem != 0x34 && mem != 0x35)
 	{
@@ -2384,6 +2619,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: shared-RAM code 0x%02x\n", ge, pc, mem);
 			break;
 		}
+	}
+	if (ctl == 0xf && ges() > 1)
+	{
+		// a per-GE section ends: the next GE's stores go on from here
+		m_sec_carry = (g.ptr + g.secoff) & 0xffff;
+		m_sec_done |= 1U << ge;
+		g.secoff = 0;
 	}
 
 	if (w.flags & ge7_word::RE3)

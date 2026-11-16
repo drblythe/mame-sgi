@@ -44,6 +44,7 @@ private:
 		BOARD_XS24 = 1,  // one GE7, 24 bitplanes
 		BOARD_XS24Z = 2, // one GE7, 24 bitplanes, Z buffer
 		BOARD_ELAN = 3,  // four GE7s, 24 bitplanes, Z buffer
+		BOARD_XZ = 4,    // two GE7s, 24 bitplanes, Z buffer
 	};
 
 	// one GE7's internal state (RAM0 is in m_ram0, visible to the host)
@@ -83,6 +84,14 @@ private:
 		int ram0_wa = -1;  // RAM0 write in the pipeline: address, value
 		u32 ram0_wv = 0;
 		int ram0_wreg = -1; // its flag register (0x7b write: RAM0 address), else -1
+		// several GEs: running in the current dispatch; the upstream
+		// neighbour's GE bus as of this word's start; what an idle
+		// neighbour leaves on the bus (two words); the offset of this GE's
+		// shared-RAM stores in a per-GE section
+		bool running = false;
+		u32 upsnap = 0;
+		u32 idlehist[2] = { 0, 0 };
+		int secoff = 0;
 	};
 
 	// a GE7 microword with its fields extracted
@@ -128,6 +137,10 @@ private:
 	void hq_run();
 	void ge_decode(unsigned pc);
 	void ge_run(unsigned ge, u16 pc);
+	void ge_run_set(u8 mask, u16 pc);
+	void hq_rotator(u32 w);
+	u8 hq_targets(u32 w) const { return BIT(w, 14) ? u8((1U << ges()) - 1) : u8(1U << m_hq_rot); }
+	void hq_ram0_write(u8 mask, unsigned a, u32 v);
 	int ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &target);
 	void re3_write(unsigned group, unsigned reg, u32 data);
 	void re3_fill(u32 color);
@@ -140,7 +153,7 @@ private:
 	bool tmp_tile() const { return m_tt_left > 0; } // TEMP
 	mutable int m_tt_left = 0; // TEMP
 	void ge_flush(unsigned ge);
-	void hq_flag_write(unsigned dst, u32 v);
+	void hq_flag_write(u8 mask, unsigned dst, u32 v);
 	u32 *ge_flag_reg(ge7_state &g, unsigned ram0a);
 	void ge_ram0_commit(ge7_state &g, u32 *ram0);
 	void re3_pattern_fixed(u32 bits);
@@ -152,7 +165,7 @@ private:
 	u32 re3_dma_word(u32 data);
 	u32 re3_dma(u32 data, bool write = true);
 
-	unsigned ges() const { return m_board == BOARD_ELAN ? 4 : 1; }
+	unsigned ges() const { return (m_board == BOARD_ELAN) ? 4 : (m_board == BOARD_XZ) ? 2 : 1; }
 
 	required_device<screen_device> m_screen;
 	required_device<sgi_vc1_device> m_vc1;
@@ -195,7 +208,7 @@ private:
 	bool m_hq_running;                // unstalled
 	bool m_hq_active;                 // inside a token routine
 	bool m_hq_consumed;               // the token's own data word was moved
-	bool m_hq_plain;                  // a plain (bit 21 clear) FIFO MOVE has run
+	bool m_hq_pending;               // the current FIFO word is still to be consumed (a plain MOVE read it, or the token's own word)
 	u8 m_hq_rel;                      // GE RAM0 word of MOVE destination 0x120
 	unsigned m_hq_vc = 0;              // vertices in the vertex buffer (0-4)
 	bool m_hq_attr_run = false;        // in the attribute sequence
@@ -206,6 +219,14 @@ private:
 	u32 m_hq_ctl;                     // the last control word's bits
 	u16 m_hq_disp;                    // the last dispatch's GE address
 	bool m_hq_moved;                  // a MOVE since the last dispatch
+	u8 m_hq_rot;                      // the GE rotator: the GE MOVEs go to
+	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)
+	bool m_hq_bcast;                  // control 0x1000/0x800: the next dispatch starts the loaded GEs
+	u8 m_hq_loaded;                   // GEs given RAM0 data since they last ran
+	u8 m_hq_lastload;                 // the GE last loaded alone
+	u8 m_sec_order[4];                // per-GE sections: the dispatch's GEs in order
+	u8 m_sec_n, m_sec_done;           // how many; which have left their section
+	int m_sec_carry;                  // where the next GE's section stores go on, or -1
 	u16 m_hq_pc;
 	u16 m_hq_token;
 	u16 m_hq_ret[8];                  // HQ2 call stack
