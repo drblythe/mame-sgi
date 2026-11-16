@@ -2909,6 +2909,21 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 				m_re3_line = false;
 				break;
 			}
+			// a rectangle whose coordinates came first, from the GE (floats,
+			// or its float-to-fixed form: GL's big points and clears): the
+			// command completes it, as the last coordinate does when the
+			// command comes first (X, whose raw fixed-point coordinates
+			// before the command belong to its last operation); 1.02 belongs
+			// to a triangle, and a DMA write (3.07 bit 19: X's 8-bit images,
+			// GL's lrectwrite) brings its own pixels
+			if (data == 0 && (m_re3_coords & (RE3_RECT | 0x04)) == RE3_RECT && (m_re3[1][0] & 0x7f800000) && !BIT(m_re3[3][7], 19) && BIT(m_re3[3][7], 3, 2) != 3 && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
+			{
+				m_re3_coords = 0;
+				m_re3_tri = false;
+				m_re3_armed = false;
+				re3_fill_fixed(re3_colour());
+				break;
+			}
 			if (m_re3_glline)
 				m_re3_line = false;
 			if (!m_re3_glline)
