@@ -425,6 +425,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_dma_active));
 	save_item(NAME(m_dma_write));
 	save_item(NAME(m_dma_fresh));
+	save_item(NAME(m_ls_pos));
 	save_item(NAME(m_dma_ppw));
 	save_item(NAME(m_dma_phase));
 	save_item(NAME(m_dma_mono));
@@ -2796,7 +2797,11 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 		return;
 	}
 
+	u32 const old = m_re3[group][reg];
 	m_re3[group][reg] = data;
+	// a new line style starts its pattern from the beginning
+	if (group == 3 && reg == 0xd && data != old)
+		m_ls_pos = 0;
 
 	// a DMA span is placed by x start and y top as they are at its first
 	// pixel: OpenGL's pixel writes (0x0b5) send the command before 1.05
@@ -3180,12 +3185,23 @@ void sgi_gr2_device::re3_gl_line()
 		if (std::isnan(x0) || std::isnan(y0) || std::isnan(x1) || std::isnan(y1) ||
 				std::fabs(x1 - x0) > FB_WIDTH || std::fabs(y1 - y0) > FB_WIDTH)
 			return;
-		int const n = int(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0)));
+		// steps along the major axis, rounded (a 7-pixel segment can
+		// arrive as 6.9999)
+		int const n = int(std::lround(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0))));
+		// the line stipple (3.04 bit 8; 3.0d bits 23-8 the pattern, its bit
+		// 0 first, bits 7-0 the repeat): the position carries on from line
+		// to line and does not advance after a line's last pixel, the
+		// first of the next segment of a polyline (IRIS GL linestyle)
+		bool const stipple = BIT(m_re3[3][4], 8);
+		unsigned const repeat = std::max(1U, unsigned(BIT(m_re3[3][0xd], 0, 8)));
 		for (int i = 0; i <= n; i++)
 		{
 			double const t = n ? double(i) / n : 0.0;
 			// the GE sends pixel centres + 0.5, as for the polygon rows
-			plot(int(std::floor(x0 + (x1 - x0) * t - 0.5)), int(std::floor(y0 + (y1 - y0) * t - 0.5)));
+			if (!stipple || BIT(m_re3[3][0xd], 8 + (m_ls_pos / repeat) % 16))
+				plot(int(std::floor(x0 + (x1 - x0) * t - 0.5)), int(std::floor(y0 + (y1 - y0) * t - 0.5)));
+			if (stipple && i < n)
+				m_ls_pos++;
 		}
 	}
 	else if (span)
@@ -3424,10 +3440,11 @@ void sgi_gr2_device::re3_put(u32 &px, u32 src)
 		c = (c & ~cm) | (cv & cm);
 		return;
 	}
-	// bit 4: a pixel is written only where its clip ID matches 3.0d in the
-	// bits of the mask in bits 3-0 (GL draws with 0x1f, its window's
-	// visible rectangles carrying the ID the kernel loads into 3.0d)
-	if (BIT(m_re3[3][9], 4) && ((c ^ m_re3[3][0xd]) & BIT(m_re3[3][9], 0, 4)))
+	// bit 4: a pixel is written only where its clip ID matches 3.10 in the
+	// bits of the mask in bits 3-0 (GL draws with 0x1f; the kernel's GL
+	// context loads 3.10 with its window's ID, which X writes over the
+	// window's visible rectangles; X's own context loads 0)
+	if (BIT(m_re3[3][9], 4) && ((c ^ m_re3[3][0x10]) & BIT(m_re3[3][9], 0, 4)))
 		return;
 	u32 const mask = m_re3[3][0];
 	u32 v = src;
