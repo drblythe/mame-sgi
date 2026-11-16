@@ -1402,12 +1402,14 @@ void sgi_gr2_device::hq_run()
 				}
 				break;
 			case 6: case 7:
-				// after control 0x60 (step to the next GE), condition 0:
-				// kind 6 jumps when the GE index has wrapped (every GE has
-				// work), kind 7 while it hasn't; one GE always wraps, so
-				// the per-GE loops run once and the blocks that hand idle
-				// GEs a null segment are skipped
-				if (BIT(w, 16, 5) == 0 && m_hq_ctl == 0x60)
+				// after a control word with the next-GE bits 0x60
+				// (0x60, 0x64, 0x70 after a strip vertex, 0x7c), condition
+				// 0: kind 6 jumps when the GE index has wrapped (every GE
+				// has work), kind 7 while it hasn't; one GE always wraps,
+				// so the per-GE loops run once and the blocks that hand
+				// the next GE more work (a strip vertex's second dispatch
+				// and mesh flush) are skipped
+				if (BIT(w, 16, 5) == 0 && (m_hq_ctl & 0x60) == 0x60)
 				{
 					m_hq_pc = (BIT(w, 13, 3) == 6) ? BIT(w, 0, 13) : m_hq_pc + 1;
 					break;
@@ -1516,6 +1518,14 @@ void sgi_gr2_device::hq_run()
 					hq_flag_write(dst, v);
 				else
 				{
+					// the attribute-state bits 0x190-0x197 (0x190 colour,
+					// 0x191 normal: the kind of attribute last given) are
+					// one register: setting one clears the others (the
+					// microcode only ever sets them; they guard the calls
+					// that finish a pending primitive before a state change,
+					// which a colour-only, unlit vertex doesn't need)
+					if (dst >= 0x190 && dst < 0x198 && v)
+						std::fill_n(&m_hq_ram[0x190], 8, 0);
 					m_hq_ram[dst] = v;
 					// 0x120-0x13f also reach the GE's RAM0 (relative vector),
 					// from the word the control bits selected
