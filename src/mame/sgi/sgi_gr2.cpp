@@ -3172,6 +3172,15 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 		}
 }
 
+// a GL line's pixel: the one containing the sample point, pixel n spanning
+// (n, n + 1] on both axes. OpenGL's pixel centres (n + 0.5) give pixel n
+// and round the minor axis to the nearest row or column; IRIS GL without
+// subpixel arrives rounded to integers (the GE adds half a pixel and masks
+// the fraction), which give the pixel below, as the LG1 truncates the
+// unrounded coordinates; the rounding is inexact for some coordinates
+// (61.992 for 62), which still give the same pixel
+static inline int re3_line_px(double c) { return int(std::ceil(c)) - 1; }
+
 // an IRIX line span: from x 1.00, row 1.01, stepping by 0.00 in x and 0.08
 // in rows (0x8000 = one pixel), to 1.02 on the major axis (x when it steps)
 /*
@@ -3215,9 +3224,8 @@ void sgi_gr2_device::re3_gl_line()
 		for (int i = 0; i <= n; i++)
 		{
 			double const t = n ? double(i) / n : 0.0;
-			// the GE sends pixel centres + 0.5, as for the polygon rows
 			if (!stipple || BIT(m_re3[3][0xd], 8 + (m_ls_pos / repeat) % 16))
-				plot(int(std::floor(x0 + (x1 - x0) * t - 0.5)), int(std::floor(y0 + (y1 - y0) * t - 0.5)));
+				plot(re3_line_px(x0 + (x1 - x0) * t), re3_line_px(y0 + (y1 - y0) * t));
 			if (stipple && i < n)
 				m_ls_pos++;
 		}
@@ -3228,7 +3236,8 @@ void sgi_gr2_device::re3_gl_line()
 		if (std::isnan(x0) || std::isnan(x1) || std::isnan(y) || std::fabs(x1 - x0) > FB_WIDTH)
 			return;
 		int const row = int(std::floor(y));
-		// pixel centres in [x0, x1), as for the polygon rows
+		// pixel centres in [x0, x1), as for the polygon rows (IRIS GL's
+		// smooth points come at integer centres, a little either side)
 		for (int x = int(std::ceil(std::min(x0, x1) - 0.5)); x < int(std::ceil(std::max(x0, x1) - 0.5)); x++)
 			plot(x, row);
 	}
