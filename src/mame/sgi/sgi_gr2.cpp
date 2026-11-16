@@ -2843,7 +2843,11 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	// span list 1.00)
 	if (group == 1 && (reg == 0 || reg == 2) && m_re3_line)
 	{
-		re3_line_fixed();
+		// X's spans are fixed point; a GE float here is a GL line restarted
+		// with a new start after its command (the wide-line passes), which
+		// the GL line model doesn't draw yet
+		if (!(data & 0x7f800000))
+			re3_line_fixed();
 		m_re3_line = false;
 		m_re3_gln0 = m_re3_gln2 = 0;
 		m_re3_gl1 = false;
@@ -2900,7 +2904,6 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			if (data == 0 && (m_re3_coords & 0x3f) == 0x07 && m_re3_gl1 && !re3_is_fixed(m_re3_gl1v))
 			{
 				m_re3_glline = true;
-				m_re3_gln0 = m_re3_gln2 = 0;
 				m_re3_coords = 0;
 				m_re3_tri = false;
 				m_re3_armed = false;
@@ -3211,7 +3214,9 @@ static inline int re3_line_px(double c) { return int(std::ceil(c)) - 1; }
 void sgi_gr2_device::re3_gl_line()
 {
 	bool const line = m_re3_gln0 >= 2 && m_re3_gln2 >= 2;
-	bool const span = !line && m_re3_gl1;
+	// a point writes 1.00, 1.01 and 1.02 afresh; a command after only a new
+	// start (the wide-line passes) is not one
+	bool const span = !line && m_re3_gl1 && m_re3_gln0 && m_re3_gln2;
 	bool const has_y0 = m_re3_gl1;
 	m_re3_gln0 = m_re3_gln2 = 0;
 	m_re3_gl1 = false;
