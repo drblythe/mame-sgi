@@ -126,7 +126,8 @@ constexpr unsigned FB_HEIGHT = 1024;
  *            4 control bits, H[23:18] 0x36 GE dispatch
  *   flow:    H[20:16] condition, H[15:13] kind (0 with condition 1: jump
  *            while the next FIFO word is the data token, so a primitive
- *            token takes any number of operand sets; 3 jump, 4 call, 5
+ *            token takes any number of operand sets; 2 with condition 1:
+ *            jump if the GE rotator is at GE 0; 3 jump, 4 call, 5
  *            return with condition 0, a conditional jump otherwise; 6/7
  *            with condition 0 after control 0x60: jump if / unless the
  *            GE index has wrapped), H[12:0] target
@@ -1370,6 +1371,15 @@ void sgi_gr2_device::hq_run()
 				// a burst-class kind 2 with condition 0 hands over to the
 				// routine's tail (end polygon's per-GE wrap-up): a jump
 				if (cls == 1 && BIT(w, 16, 5) == 0)
+				{
+					m_hq_pc = BIT(w, 0, 13);
+					break;
+				}
+				// condition 1 jumps when the GE rotator is at GE 0: the GE
+				// sync loop (CTL 0x01, return if so, else step with CTL 0x60
+				// until it is, then a sync dispatch to every GE); with one
+				// GE the rotator never leaves GE 0
+				if (BIT(w, 16, 5) == 1)
 				{
 					m_hq_pc = BIT(w, 0, 13);
 					break;
