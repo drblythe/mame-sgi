@@ -361,6 +361,7 @@ void sgi_gr2_device::device_start()
 	m_ram0 = std::make_unique<u32[]>(GE_WINDOWS * 256);
 	m_geucode = std::make_unique<u32[]>(GE_UCODE_WORDS * 5);
 	m_fb = std::make_unique<u32[]>(FB_WIDTH * FB_HEIGHT);
+	m_cid = std::make_unique<u8[]>(FB_WIDTH * FB_HEIGHT);
 	m_gedecode = std::make_unique<ge7_word[]>(GE_UCODE_WORDS);
 	for (unsigned pc = 0; pc < GE_UCODE_WORDS; pc++)
 		ge_decode(pc);
@@ -371,6 +372,7 @@ void sgi_gr2_device::device_start()
 	save_pointer(NAME(m_ram0), GE_WINDOWS * 256);
 	save_pointer(NAME(m_geucode), GE_UCODE_WORDS * 5);
 	save_pointer(NAME(m_fb), FB_WIDTH * FB_HEIGHT);
+	save_pointer(NAME(m_cid), FB_WIDTH * FB_HEIGHT);
 	save_item(NAME(m_hq));
 	save_item(NAME(m_misc));
 	save_item(NAME(m_board));
@@ -378,6 +380,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_active));
 	save_item(NAME(m_hq_consumed));
 	save_item(NAME(m_hq_pending));
+	save_item(NAME(m_hq_skipdata));
 	save_item(NAME(m_hq_rel));
 	save_item(NAME(m_hq_vc));
 	save_item(NAME(m_hq_attr_run));
@@ -453,6 +456,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_active = false;
 	m_hq_consumed = false;
 	m_hq_pending = false;
+	m_hq_skipdata = false;
 	m_hq_rel = 0;
 	m_hq_vc = 0;
 	m_hq_vlatch = 0;
@@ -995,6 +999,7 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 		break;
 
 	case HQ_UNSTALL:
+		m_hq_skipdata = false;
 		LOGMASKED(LOG_HQ, "unstall (%u tokens queued) (%s)\n", unsigned(m_fifo.size()), machine().describe_context());
 		m_hq_running = true;
 		break;
@@ -1254,6 +1259,15 @@ void sgi_gr2_device::hq_run()
 			}
 			if (m_fifo.empty())
 				return;
+			if (m_hq_skipdata)
+			{
+				m_hq_skipdata = false;
+				if ((m_fifo.front().first & 0x1ff) == 0x1df)
+				{
+					m_fifo.pop_front();
+					continue;
+				}
+			}
 			u16 const raw = m_fifo.front().first;
 			m_hq_token = (BIT(raw, 9) && BIT(raw, 11, 3) && m_hq_vlatch) ? m_hq_vlatch : (raw & 0x1ff);
 			m_hq_pc = m_hq_token;
@@ -1289,7 +1303,17 @@ void sgi_gr2_device::hq_run()
 		// czclear's three bit-21 MOVEs and 0x200000 drop its packed alpha)
 		if (w == HQ_END_TOKEN || w == 0x100000)
 		{
+			// it also consumes a data word (operand token 0x1df) still
+			// current, which as a token would run the init routine: OpenGL's
+			// clear (0x104) sends RGBA and reads three; czclear skips its
+			// alpha with 0x200000 and reads on, so its end sees a token
+			// (or the next word written, if that is one: the host may still
+			// be writing it)
 			if (m_hq_pending && !m_fifo.empty())
+				m_fifo.pop_front();
+			else if (m_fifo.empty())
+				m_hq_skipdata = true;
+			else if (!(m_fifo.front().first & FIFO_LATCH) && (m_fifo.front().first & 0x1ff) == 0x1df)
 				m_fifo.pop_front();
 			m_hq_active = false;
 			continue;
@@ -2891,19 +2915,22 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 		case 0x1e:
 			m_re3_armed = false;
 			m_re3_coords = 0;
-			if (re3_is_fixed(m_re3[1][5]) && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
+			if (m_hq[HQ_ATTRJMP] == 0x304)
 			{
 				// IRIX: the row count (the first write after a command), then
 				// the rows themselves, top down; the microcode writes a fixed
 				// number per block, and those past the count are ignored
+				// (X sends fixed-point coordinates, GL's lrectwrite floats)
 				if (m_re3_count_next)
 				{
 					m_re3_count_next = false;
 					m_re3_rows = int(data);
 					m_re3_y = int(std::floor(re3_coord(m_re3[1][5])));
-					// an 8-bit image (host to frame buffer, no pattern bits):
-					// the count is in words, each row padded to whole words
-					m_re3_image = (m_re3[3][7] & 0x180000) == 0x180000 && !(m_re3[3][7] & 0x7008);
+					// an image (host to frame buffer): 3.07 bits 4-3 give the
+					// host pixel size (0 32-bit, 1 16-bit, 2 8-bit, 3 one bit:
+					// a pattern); the count is in words, each row padded to
+					// whole words
+					m_re3_image = (m_re3[3][7] & 0x180000) == 0x180000 && BIT(m_re3[3][7], 3, 2) != 3;
 					m_re3_x = int(std::ceil(re3_coord(m_re3[1][0])));
 					m_re3_byte = BIT(m_re3[3][7], 10, 2);
 				}
@@ -3185,14 +3212,29 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 	m_re3_rows--;
 	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
 	int const x1 = int(std::ceil(re3_coord(m_re3[1][1]))) - 1;
-	for (int i = m_re3_byte; i < 4 && m_re3_x <= x1; i++, m_re3_x++)
+	// pixels a word by the host pixel size (3.07 bits 4-3: 0 32-bit, 1
+	// 16-bit, 2 8-bit), the first in the high bits
+	unsigned const size = BIT(m_re3[3][7], 3, 2);
+	unsigned const ppw = (size == 2) ? 4 : (size == 1) ? 2 : 1;
+	unsigned const bits = 32 / ppw;
+	for (unsigned i = m_re3_byte * ppw / 4; i < ppw && m_re3_x <= x1; i++, m_re3_x++)
 	{
 		int const x = m_re3_x;
 		int const y = m_re3_y;
 		if (x < 0 || x >= int(FB_WIDTH) || y < 0 || y >= int(FB_HEIGHT))
 			continue;
 		u32 &px = m_fb[y * FB_WIDTH + x];
-		re3_put(px, BIT(pixels, 24 - 8 * i, 8));
+		u32 v = BIT(pixels, 32 - bits * (i + 1), bits);
+		if (size == 0 && BIT(m_re3[3][7], 16))
+		{
+			// a 32-bit RGB pixel (GL's lrectwrite: ABGR) packed into the
+			// 8-bit RGB pixel, red 7-5, blue 4-3, green 2-0
+			u32 const r = BIT(pixels, 0, 8), g = BIT(pixels, 8, 8), b = BIT(pixels, 16, 8);
+			v = (r & 0xe0) | ((b >> 3) & 0x18) | (g >> 5);
+		}
+		m_re3_host = true;
+		re3_put(px, v);
+		m_re3_host = false;
 		if (tmp_tile() || (x == 370 && y >= 1023 - 262 && y <= 1023 - 240)) logerror("TEMPIMG %d,%d = %02x token %03x 3.07 %08x\n", x, 1023 - y, BIT(pixels, 24 - 8 * i, 8), m_hq_token, m_re3[3][7]); // TEMP
 	}
 	m_re3_byte = 0;
@@ -3341,6 +3383,23 @@ void sgi_gr2_device::funnel_tile()
  */
 void sgi_gr2_device::re3_put(u32 &px, u32 src)
 {
+	u8 &c = m_cid[&px - m_fb.get()];
+	// 3.09 bits 15-12: the clip-ID planes written, not the colour; the value
+	// is 3.09 bits 11-8 for a fill (X: 0xf000 outside, 0xf100 a GL window's
+	// visible rectangles) and the pixel's low bits for host data (IDE
+	// gr2_chkcidpixels: 0xf000, then host pixels)
+	if (BIT(m_re3[3][9], 12, 4))
+	{
+		u8 const cm = BIT(m_re3[3][9], 12, 4);
+		u8 const cv = m_re3_host ? u8(src) : u8(BIT(m_re3[3][9], 8, 4));
+		c = (c & ~cm) | (cv & cm);
+		return;
+	}
+	// bit 4: a pixel is written only where its clip ID matches 3.0d in the
+	// bits of the mask in bits 3-0 (GL draws with 0x1f, its window's
+	// visible rectangles carrying the ID the kernel loads into 3.0d)
+	if (BIT(m_re3[3][9], 4) && ((c ^ m_re3[3][0xd]) & BIT(m_re3[3][9], 0, 4)))
+		return;
 	u32 const mask = m_re3[3][0];
 	u32 v = src;
 	if (BIT(m_re3[3][3], 4))
@@ -3410,9 +3469,13 @@ u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 		u32 &px = m_fb[m_dma_y * FB_WIDTH + m_dma_x];
 		if (m_dma_write && write)
 		{
+			m_re3_host = true;
 			re3_put(px, data);
+			m_re3_host = false;
 			if (m_dma_x == 170 && m_dma_y >= 1023 - 80 && m_dma_y <= 1023 - 20) { static unsigned n; if (n++ < 400) logerror("TEMPCOL dma %d = %08x token %03x 3.07 %08x\n", 1023 - m_dma_y, data, m_hq_token, m_re3[3][7]); } // TEMP
 		}
+		else if (m_re3[3][0xb] == 3)
+			result = m_cid[m_dma_y * FB_WIDTH + m_dma_x]; // read source: the clip-ID planes
 		else
 			result = px;
 	}

@@ -240,6 +240,7 @@ private:
 	// RE3
 	u32 m_re3[4][32];
 	std::unique_ptr<u32[]> m_fb;      // 1280x1024, 24 bitplanes
+	std::unique_ptr<u8[]> m_cid;      // the 4 clip-ID planes
 	bool m_re3_armed;                 // a span command waits for its colour
 	bool m_re3_line;                  // a line span command waits for its end (1.02)
 	bool m_re3_tri = false;            // a GL triangle waits for its last write (2.10)
@@ -253,6 +254,8 @@ private:
 	int m_re3_rows;                   // pattern rows still to come
 	int m_re3_y;                      // next pattern row
 	bool m_re3_image;                 // the words are 8-bit image pixels
+	bool m_re3_host = false;          // the pixel being written came from the host
+	bool m_hq_skipdata = false;       // a token ended before its trailing data word arrived
 	int m_re3_x;                      // next image column
 	int m_re3_byte;                   // first pixel byte of the next image word
 	bool m_re3_count_next = false;    // the next 2.1e is a row count (IRIX)
