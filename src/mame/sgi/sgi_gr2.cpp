@@ -383,7 +383,6 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_attr_ret));
 	save_item(NAME(m_hq_attr_ctl));
 	save_item(NAME(m_hq_vlatch));
-	save_item(NAME(m_hq_loadslot));
 	save_item(NAME(m_hq_ctl));
 	save_item(NAME(m_hq_disp));
 	save_item(NAME(m_hq_moved));
@@ -444,7 +443,6 @@ void sgi_gr2_device::device_reset()
 	m_hq_rel = 0;
 	m_hq_vc = 0;
 	m_hq_vlatch = 0;
-	m_hq_loadslot = -1;
 	m_hq_attr_run = false;
 	m_hq_attr_left = 0;
 	m_hq_ctl = 0;
@@ -1250,8 +1248,7 @@ void sgi_gr2_device::hq_run()
 			m_hq_consumed = false;
 			m_hq_plain = false;
 			m_hq_ctl = 0;
-			m_hq_loadslot = -1;
-			m_funnel_armed = -1;
+					m_funnel_armed = -1;
 			m_hq_sp = 0;
 			m_hq_disp = 0;
 			m_hq_moved = false;
@@ -1550,10 +1547,7 @@ void sgi_gr2_device::hq_run()
 				for (unsigned k = 0; k < 16; k++)
 					if (m_hq_ram[0x180 + k])
 						m_hq_attr_left |= 1U << k;
-				// (after a vertex was loaded at a slot in this routine, that
-				// slot's block: the v3f vertex 0x045 loads before its
-				// attribute word and keeps a full buffer as a ring)
-				m_hq_attr_ret = m_hq_pc + 1 + 8 * ((m_hq_loadslot >= 0) ? unsigned(m_hq_loadslot) : m_hq_vc);
+				m_hq_attr_ret = m_hq_pc + 1 + 8 * m_hq_vc;
 				m_hq_attr_ctl = w;
 			}
 			if (BIT(w, 15) || BIT(w, 16))
@@ -1579,8 +1573,6 @@ void sgi_gr2_device::hq_run()
 			}
 			m_hq_ctl = BIT(w, 0, 21);
 			hq_slot(w);
-			if ((w & 0x100100) == 0x100100)
-				m_hq_loadslot = BIT(m_hq_rel, 5, 2);
 			m_hq_pc++;
 			break;
 
@@ -1612,19 +1604,14 @@ void sgi_gr2_device::hq_run()
  * step to the next slot (after each vertex), bit 2 empties the buffer
  * (begin polygon 0x1c, X lines 0x74, the end of a polygon or of a v3f
  * batch 0x64d/0x4c), bit 4 alone (0x611 after a dispatch) selects slot 0,
- * bit 7 alone slot 1; 0x100100 loads at the next free slot. A step with the buffer full goes round the slots.
+ * bit 7 alone slot 1; 0x100100 loads at the next free slot.
  */
 void sgi_gr2_device::hq_slot(u32 w)
 {
 	if ((w & 0x90) == 0x90)
 	{
-		if (m_hq_vc >= 4)
-			m_hq_rel = (m_hq_rel + 0x20) & 0x7f; // full: the slots as a ring
-		else
-		{
-			m_hq_vc++;
-			m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
-		}
+		m_hq_vc = std::min(m_hq_vc + 1, 4U);
+		m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
 	}
 	else if (BIT(w, 2))
 		m_hq_vc = m_hq_rel = 0;

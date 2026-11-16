@@ -203,7 +203,6 @@ private:
 	u16 m_hq_attr_ret = 0;             // where the sequence goes on
 	u32 m_hq_attr_ctl = 0;             // the control word that started it
 	u16 m_hq_vlatch = 0;               // routine for USEV vertices (LOADV, HQ command 0x32)
-	int m_hq_loadslot = -1;            // slot a vertex was loaded at in this routine
 	u32 m_hq_ctl;                     // the last control word's bits
 	u16 m_hq_disp;                    // the last dispatch's GE address
 	bool m_hq_moved;                  // a MOVE since the last dispatch
