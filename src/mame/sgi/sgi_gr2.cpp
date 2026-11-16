@@ -14,6 +14,7 @@
  *   0x68000-0x69fff  GE7 register windows, 0x400 bytes each (eight); a window
  *                    holds the GE's RAM0, 256 words
  *   0x6a000-0x6a11f  HQ2 registers
+ *   0x6b000          write: clear finish flag 3
  *   0x6c000-0x6c00f  board straps RD0-RD3
  *   0x6c020          clock
  *   0x6c040-0x6c05b  VC1
@@ -91,7 +92,6 @@ enum hq_reg : unsigned
 	HQ_UNSTALL = 0x1e,
 	HQ_MYSTERY = 0x1f,
 	HQ_REFRESH = 0x20,
-	HQ_FIN3 = 0x40,
 };
 
 char const *const hq_name[0x48] =
@@ -136,7 +136,7 @@ constexpr unsigned FB_HEIGHT = 1024;
  *            vector, and 0x160-0x17f reach it and attribute register
  *            dst - 0x20), H[4:0] source (0 FIFO data, 1 0xffff, 2 0, 4 GE
  *            number, 5 NUMGE, 16-31 attribute registers 0x140-0x14f)
- *   control: bit 0 finish flag 2, bit 1 finish flag 3; bit 7 without bit 4
+ *   control: bit 0 finish flag 2; bit 7 without bit 4
  *            puts the relative vector at RAM0 word 0x20, bit 4 at word 0;
  *            0x60 steps to the next GE
  *   dispatch: H[15:0] GE microcode address
@@ -508,6 +508,7 @@ void sgi_gr2_device::map(address_map &map)
 		NAME([this](offs_t offset) { if (!machine().side_effects_disabled()) LOGMASKED(LOG_UNKNOWN, "read 0x%05x (%s)\n", 0x6a120 + offset * 4, machine().describe_context()); return u32(0); }),
 		NAME([this](offs_t offset, u32 data) { LOGMASKED(LOG_UNKNOWN, "write 0x%05x 0x%08x (%s)\n", 0x6a120 + offset * 4, data, machine().describe_context()); }));
 	// (later entries take precedence over the logged stubs)
+	map(0x6b000, 0x6b003).lw32(NAME([this](u32 data) { m_hq[HQ_VERSION] &= ~STATUS_FIN3; }));
 	map(0x6c000, 0x6c7ff).rw(FUNC(sgi_gr2_device::misc_r), FUNC(sgi_gr2_device::misc_w));
 	map(0x6c000, 0x6c00f).r(FUNC(sgi_gr2_device::bdvers_r));
 	// byte registers, one per word, in the word's first byte (bits 31-24
@@ -960,10 +961,6 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 
 	case HQ_FIN2:
 		m_hq[HQ_VERSION] &= ~STATUS_FIN2;
-		break;
-
-	case HQ_FIN3:
-		m_hq[HQ_VERSION] &= ~STATUS_FIN3;
 		break;
 
 	case HQ_GEDMA:
@@ -1548,12 +1545,10 @@ void sgi_gr2_device::hq_run()
 
 		case 4:
 			// control bits: bit 0 sets finish flag 2 (the routines the host
-			// waits for end with one: 0x601, 0x41f), bit 1 finish flag 3
-			// (0x603, which X waits for after loading a colour map)
+			// waits for end with it: 0x401, 0x41f, 0x601, or 0x600 then
+			// 0x001)
 			if (BIT(w, 0))
 				m_hq[HQ_VERSION] |= STATUS_FIN2;
-			if (BIT(w, 1))
-				m_hq[HQ_VERSION] |= STATUS_FIN3;
 			if (BIT(w, 15) && !m_hq_attr_run)
 			{
 				// the attribute sequence: the routine of every active
@@ -2300,6 +2295,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 					else
 						word = re3_dma_word(0);
 				}
+				// a funnel transfer reports through finish flag 3 (the host
+				// waits on it after GL readback and finish, X readback and
+				// colour-map load, and clears it at 0x6b000); host DMA
+				// spans report through finish flag 1
+				m_hq[HQ_VERSION] |= STATUS_FIN3;
 			}
 		}
 	}
