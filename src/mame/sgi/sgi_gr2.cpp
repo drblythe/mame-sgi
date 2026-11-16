@@ -2003,8 +2003,10 @@ void sgi_gr2_device::ge_flush(unsigned ge)
 	}
 	// a triangle mesh swap (HQ flag 0x89, GE condition 0x21) drops the
 	// deferred RAM1 receives, the vertex window's RAM1 <- RAM2 shift, so
-	// the older vertex stays (swaptmesh: fans)
-	bool const swap = BIT(g.cflags, 1);
+	// the older vertex stays (swaptmesh: fans); so does the mesh flush's
+	// re-dispatch of the newest vertex (HQ flag 0xea, condition 0x3a),
+	// which leaves the window as it is
+	bool const swap = BIT(g.cflags, 1) || BIT(g.cflags, 26);
 	for (auto const &[ram, a, v] : g.deferred)
 	{
 		if (ram == 2)
