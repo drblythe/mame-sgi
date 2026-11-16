@@ -219,6 +219,8 @@ private:
 	u32 m_hq_ctl;                     // the last control word's bits
 	u16 m_hq_disp;                    // the last dispatch's GE address
 	bool m_hq_moved;                  // a MOVE since the last dispatch
+	u16 m_hq_lastrun;                 // one GE: the routine it last ran (any token)
+	bool m_hq_movedrun;               // a MOVE since then
 	u8 m_hq_rot;                      // the GE rotator: the GE MOVEs go to
 	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)
 	bool m_hq_bcast;                  // control 0x1000/0x800: the next dispatch starts the loaded GEs

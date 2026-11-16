@@ -388,6 +388,8 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_ctl));
 	save_item(NAME(m_hq_disp));
 	save_item(NAME(m_hq_moved));
+	save_item(NAME(m_hq_lastrun));
+	save_item(NAME(m_hq_movedrun));
 	save_item(NAME(m_hq_rot));
 	save_item(NAME(m_hq_wrapped));
 	save_item(NAME(m_hq_bcast));
@@ -459,6 +461,8 @@ void sgi_gr2_device::device_reset()
 	m_hq_ctl = 0;
 	m_hq_disp = 0;
 	m_hq_moved = false;
+	m_hq_lastrun = 0xffff;
+	m_hq_movedrun = false;
 	m_hq_rot = 0;
 	m_hq_wrapped = true;
 	m_hq_bcast = false;
@@ -1378,8 +1382,18 @@ void sgi_gr2_device::hq_run()
 			// batch)
 			if ((m_hq_ctl & 0x1020) && u16(w) == m_hq_disp && !m_hq_moved)
 				continue;
-			m_hq_disp = u16(w);
-			m_hq_moved = false;
+			// so has a dispatch armed by control 0x1000/0x800 (start the GEs
+			// loaded since) of the routine it last ran with nothing moved
+			// since, from any token: the triangle mesh end's hand-over of
+			// the newest vertex (on several GEs it reaches the next GE; here
+			// it would redo a vertex whose slot the clipper's emitter has
+			// since overwritten)
+			bool const bcast = m_hq_bcast;
+			m_hq_bcast = false;
+			if (bcast && u16(w) == m_hq_lastrun && !m_hq_movedrun)
+				continue;
+			m_hq_disp = m_hq_lastrun = u16(w);
+			m_hq_moved = m_hq_movedrun = false;
 			ge_run(0, u16(w));
 			// the per-dispatch flags (GE conditions 0x20-0x3f) are taken
 			// by the GE
@@ -1551,7 +1565,7 @@ void sgi_gr2_device::hq_run()
 								hq_ram0_write(tg, slot + ad - 0x120, m_hq_ram[0x140 + as - 16]);
 						}
 					}
-					m_hq_moved = true;
+					m_hq_moved = m_hq_movedrun = true;
 					m_hq_pc++;
 					break;
 				}
@@ -1576,7 +1590,7 @@ void sgi_gr2_device::hq_run()
 				u8 const tg = hq_targets(w);
 				if (dst < 128 || (dst >= 0x120 && dst < 0x140) || (dst >= 0x160 && dst < 0x180))
 				{
-					m_hq_moved = true;
+					m_hq_moved = m_hq_movedrun = true;
 					m_hq_loaded |= tg;
 					if (!BIT(w, 14))
 						m_hq_lastload = m_hq_rot;
@@ -1664,6 +1678,8 @@ void sgi_gr2_device::hq_run()
 			hq_slot(w);
 			if (ges() > 1)
 				hq_rotator(w);
+			else if (w & 0x1800)
+				m_hq_bcast = true; // one GE: only the broadcast latch matters
 			m_hq_pc++;
 			break;
 
@@ -2001,17 +2017,11 @@ void sgi_gr2_device::ge_flush(unsigned ge)
 		ge_ram0_commit(g, &m_ram0[ge * 256]);
 		g.ram0_wa = -1;
 	}
-	// a triangle mesh swap (HQ flag 0x89, GE condition 0x21) drops the
-	// deferred RAM1 receives, the vertex window's RAM1 <- RAM2 shift, so
-	// the older vertex stays (swaptmesh: fans); so does the mesh flush's
-	// re-dispatch of the newest vertex (HQ flag 0xea, condition 0x3a),
-	// which leaves the window as it is
-	bool const swap = BIT(g.cflags, 1) || BIT(g.cflags, 26);
 	for (auto const &[ram, a, v] : g.deferred)
 	{
 		if (ram == 2)
 			g.ram2[a] = v;
-		else if (!swap)
+		else
 			g.ram1[a] = v;
 	}
 	g.deferred.clear();
@@ -2351,6 +2361,16 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 				g.ccv = g.ccn = 0;
 			}
 		}
+		else if (sel == 0x74)
+		{
+			// merge the word this one drives onto the bus into the
+			// outcodes: a stored vertex's outcode word (RAM2 / RAM1 0x18 in
+			// the strip vertex), so the strip's clip test sees the whole
+			// triangle
+			u32 const v = (w.drive == 1) ? g.ram2[w.ram2a] : (w.drive == 2) ? g.ram1[w.ram1a] : g.o;
+			g.cor |= v & 0x3f;
+			g.cand &= v & 0x3f;
+		}
 		else if (sel == 0x6a && w.d58)
 		{
 			// start of a transform: clear the outcodes
@@ -2366,7 +2386,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// each vertex into slot 1)
 	if ((w.alua == 0 || w.alub == 0 || w.ram0we) && sel != 0x7b)
 		g.ra0slot = (ram0a ^ ((g.sort_mode == 2) ? g.vswap : 0)) & 0x60;
-	g.annul = false;
+	// a return by ctl b annuls the whole run of conditional calls or jumps
+	// at the return address (the abort idiom: the draw and the clip call
+	// after it)
+	g.annul = g.annul && cond_ctl;
 	g.entry = false;
 	// sort controls: D91 toggles the triangle sort (on/off pairs), D90
 	// selects the quad sort; both last for the routine
@@ -2474,7 +2497,14 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	}
 	if (w.flags & ge7_word::RX1)
 	{
-		if (BIT(sort, 2))
+		// a triangle mesh swap (HQ flag 0x89, GE condition 0x21) and the
+		// mesh flush's re-dispatch of the newest vertex (HQ flag 0xea,
+		// condition 0x3a) keep the window's older vertex: its deferred
+		// RAM1 receive takes RAM1's own value, so a RAM1 write meanwhile
+		// (the strip clipper's emitter) does not stay
+		if (BIT(sort, 2) && (BIT(g.cflags, 1) || BIT(g.cflags, 26)))
+			g.deferred.emplace_back(1, ram1a, g.ram1[ram1a]);
+		else if (BIT(sort, 2))
 			g.deferred.emplace_back(1, ram1a, rx);
 		else
 			g.ram1[ram1a] = rx;
