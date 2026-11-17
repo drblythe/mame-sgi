@@ -503,10 +503,10 @@ void sgi_gr2_device::device_reset()
 		g.base = g.ptr = 0xff;
 	}
 
-	std::fill(&m_re3[0][0], &m_re3[0][0] + 4 * 32, 0);
+	std::fill(std::begin(m_re3), std::end(m_re3), 0);
 	// the screen masks start at the whole screen (the PROM's INIT values)
-	m_re3[3][0x13] = 1279 << 11;
-	m_re3[3][0x14] = 1023 << 10;
+	m_re3[RE3_SCRMASK_X] = 1279 << 11;
+	m_re3[RE3_SCRMASK_Y] = 1023 << 10;
 	m_re3_armed = false;
 	m_re3_coords = 0;
 	m_re3_tri = false;
@@ -644,7 +644,7 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 		m_ci_pens[i] = rgb_t(m_dac[0].ram[e[0]], m_dac[1].ram[e[1]], m_dac[2].ram[e[2]]);
 	}
 
-	if (!(screen.frame_number() % 600) && cliprect.min_y == 0) logerror("TEMPFB %08x %08x %08x %08x wmask %08x\n", m_fb[(1023 - 245) * FB_WIDTH + 370], m_fb[(1023 - 250) * FB_WIDTH + 370], m_fb[(1023 - 245) * FB_WIDTH + 360], m_fb[(1023 - 300) * FB_WIDTH + 370], m_re3[3][0]); // TEMP
+	if (!(screen.frame_number() % 600) && cliprect.min_y == 0) logerror("TEMPFB %08x %08x %08x %08x wmask %08x\n", m_fb[(1023 - 245) * FB_WIDTH + 370], m_fb[(1023 - 250) * FB_WIDTH + 370], m_fb[(1023 - 245) * FB_WIDTH + 360], m_fb[(1023 - 300) * FB_WIDTH + 370], m_re3[RE3_PLANEMASK]); // TEMP
 	if (!(screen.frame_number() % 900) && cliprect.min_y == 0) { for (unsigned i = 0; i < 0x2000; i++) { rgb_t const c = m_ci_pens[i]; if (c == rgb_t(233, 155, 255) || c == rgb_t(209, 233, 201) || c == rgb_t(125, 158, 192) || c == rgb_t(211, 181, 181)) logerror("TEMPPEN %04x = %02x %02x %02x -> %06x\n", i, x.clut[i][0], x.clut[i][1], x.clut[i][2], u32(c) & 0xffffff); } logerror("TEMPDAC %02x %02x %02x | %02x %02x %02x | %02x %02x %02x\n", m_dac[0].ram[0x10], m_dac[0].ram[0x80], m_dac[0].ram[0xe9], m_dac[1].ram[0x10], m_dac[1].ram[0x80], m_dac[1].ram[0xe9], m_dac[2].ram[0x10], m_dac[2].ram[0x80], m_dac[2].ram[0xe9]); } // TEMP
 	// every 300 frames: the planes in use and the display-ID runs of every
 	// 64th line, with each run's mode
@@ -2896,7 +2896,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	}
 
 	if (w.flags & ge7_word::RE3)
-		re3_write(w.re3_group, w.re3_reg, ov);
+		re3_write(w.re3_group << 5 | w.re3_reg, ov);
 
 	if (tmp_tile()) m_tt_left--; // TEMP
 	if (tmp_tile() && m_hq_token == 0x1f0 && ((pc >= 0x2b14 && pc <= 0x2b24) || (pc >= 0x2bf0 && pc <= 0x2c0f) || (pc >= 0x2b90 && pc <= 0x2b9a))) logerror("TTR pc %04x sv %08x bus %08x r0-f %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n", pc, sv, g.bus, g.reg[0], g.reg[1], g.reg[2], g.reg[3], g.reg[4], g.reg[5], g.reg[6], g.reg[7], g.reg[8], g.reg[9], g.reg[10], g.reg[11], g.reg[12], g.reg[13], g.reg[14], g.reg[15]); // TEMP
@@ -2963,62 +2963,58 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 }
 
 /*
- * RE3, as far as the textport needs it. Registers known from the PROM's
- * drawing routines:
- *   group 1: 0 x start, 1 x end, 3/4 y start - 1, 5 y end (IEEE single)
- *   group 2: 0 colour (colour index << 11), 0x1e pattern rows, 0x1f
- *            command
- *   group 3: 0 plane write mask, 7 mode, 0xf pattern colour
- *   group 0: pattern data, one row per write, from y end downwards, the
- *            leftmost pixel in bit 31
- * A span command (group 2 register 0x1f) fills the span when its colour
- * (group 2 register 0) follows.
+ * An RE3 register write (reg = group << 5 | register, enum re3_reg). The
+ * set-up registers are buffered; a command (CMD) arms an operation and a
+ * later write starts it: a rectangle by its last coordinate, a triangle by
+ * TRI_START, a span by XA or XC, a GL line or point by the write after the
+ * command. Under the PROM a span fills when its colour (RED) follows.
  */
-void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
+void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 {
-	if (group == 3 && reg != 0x0d && reg != 0x07) { static unsigned n; if (n++ < 300) logerror("TEMPG3 %03x 3.%02x = %08x\n", m_hq_token, reg, data); } // TEMP
-	if (tmp_tile()) logerror("TT %03x re3 %u.%02x = %08x\n", m_hq_token, group, reg, data); // TEMP
-	if (group == 1 && reg == 5 && m_hq_token != 0x130 && m_hq[HQ_ATTRJMP] == 0x304) { static bool once; double const cx = re3_coord(m_re3[1][0]), cy = 1023 - re3_coord(data); if (!once && cx >= 128 && cx <= 220 && cy >= 12 && cy <= 88) { once = true; m_tt_left = 30000; logerror("TEMPHEAD token %03x x %g y %g\n", m_hq_token, cx, cy); } } // TEMP
-	LOGMASKED(LOG_RE3, "re3 %u.%02x = 0x%08x\n", group, reg, data);
+	unsigned const group = reg >> 5;
+	if (group == 3 && reg != RE3_LINESTYLE && reg != RE3_XFERMODE) { static unsigned n; if (n++ < 300) logerror("TEMPG3 %03x 3.%02x = %08x\n", m_hq_token, reg & 31, data); } // TEMP
+	if (tmp_tile()) logerror("TT %03x re3 %u.%02x = %08x\n", m_hq_token, group, reg & 31, data); // TEMP
+	if (reg == RE3_YTOP && m_hq_token != 0x130 && m_hq[HQ_ATTRJMP] == 0x304) { static bool once; double const cx = re3_coord(m_re3[RE3_XA]), cy = 1023 - re3_coord(data); if (!once && cx >= 128 && cx <= 220 && cy >= 12 && cy <= 88) { once = true; m_tt_left = 30000; logerror("TEMPHEAD token %03x x %g y %g\n", m_hq_token, cx, cy); } } // TEMP
+	LOGMASKED(LOG_RE3, "re3 %u.%02x = 0x%08x\n", group, reg & 31, data);
 
 	if (group == 0)
 	{
 		// the PROM's pattern rows; IRIX writes the line steps here (0.00 x,
 		// 0.08 rows)
-		m_re3[0][reg] = data;
+		m_re3[reg] = data;
 		if (m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 			return;
-		if (reg == 0)
+		if (reg == RE3_DXA)
 			re3_pattern(data);
 		else
-			LOGMASKED(LOG_UNKNOWN, "re3 %u.%02x = 0x%08x\n", group, reg, data);
+			LOGMASKED(LOG_UNKNOWN, "re3 %u.%02x = 0x%08x\n", group, reg & 31, data);
 		return;
 	}
 
-	u32 const old = m_re3[group][reg];
-	m_re3[group][reg] = data;
+	u32 const old = m_re3[reg];
+	m_re3[reg] = data;
 	// a new line style starts its pattern from the beginning
-	if (group == 3 && reg == 0xd && data != old)
+	if (reg == RE3_LINESTYLE && data != old)
 		m_ls_pos = 0;
 
 	// a DMA span is placed by x start and y top as they are at its first
 	// pixel: OpenGL's pixel writes (0x0b5) send the command before 1.05
-	if (group == 1 && (reg == 0 || reg == 5) && m_dma_active && m_dma_fresh)
+	if ((reg == RE3_XA || reg == RE3_YTOP) && m_dma_active && m_dma_fresh)
 	{
-		m_dma_x = int(std::ceil(re3_coord(m_re3[1][0])));
-		m_dma_y = int(std::floor(re3_coord(m_re3[1][5])));
+		m_dma_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+		m_dma_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
 	}
 
 	// a GL line or point: its coordinates come before the command (2.1f =
 	// 2) and its colour's last component after it; that write draws it
-	if (m_re3_glline && !(group == 2 && reg == 0x1f))
+	if (m_re3_glline && reg != RE3_CMD)
 	{
 		m_re3_glline = false;
 		// (the write after the command still sets the line up: a new minor
 		// start in 1.00 places it)
-		re3_gl_line(group == 1 && reg == 0, data);
+		re3_gl_line(reg == RE3_XA, data);
 	}
-	if (group == 1 && reg == 0)
+	if (reg == RE3_XA)
 	{
 		if (!m_re3_gln0)
 			m_re3_gl0[0] = data;
@@ -3027,7 +3023,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 		m_re3_gl0[1] = data;
 		m_re3_gln0 = std::min(m_re3_gln0 + 1, 3);
 	}
-	else if (group == 1 && reg == 2)
+	else if (reg == RE3_XC)
 	{
 		m_gl_saved = false;
 		if (!m_re3_gln2)
@@ -3035,7 +3031,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 		m_re3_gl2[1] = data;
 		m_re3_gln2 = std::min(m_re3_gln2 + 1, 2);
 	}
-	else if (group == 1 && reg == 1)
+	else if (reg == RE3_XB)
 	{
 		m_re3_gl1 = true;
 		m_re3_gl1v = data;
@@ -3044,13 +3040,13 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	// a write to the mode registers (3.04, 3.07) sets up another operation:
 	// a span command still waiting for its start is dropped (the context
 	// switch's register writes after a GL line command)
-	if (group == 3 && (reg == 4 || reg == 7))
+	if (reg == RE3_LINEMODE || reg == RE3_XFERMODE)
 		m_re3_line = false;
 
 	// an IRIX span: the first write to x start (1.00) or the end (1.02)
 	// after the command (2.1f = 2) starts it (lines write 1.02 last, the
 	// span list 1.00)
-	if (group == 1 && (reg == 0 || reg == 2) && m_re3_line)
+	if ((reg == RE3_XA || reg == RE3_XC) && m_re3_line)
 	{
 		// X's spans are fixed point; a GE float here belongs to a GL line
 		// (the next one's set-up, or a new start for the wide-line passes)
@@ -3070,9 +3066,9 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	// GL y top (1.05); not in the one-bit pattern mode (3.07 bits 4-3 = 3)
 	if (group == 1)
 	{
-		m_re3_coords |= 1U << reg;
+		m_re3_coords |= 1U << (reg & 31);
 	}
-	if (group == 1 && reg != 2 && (m_re3_coords & RE3_RECT) == RE3_RECT && m_re3_armed && BIT(m_re3[3][7], 3, 2) != 3 && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
+	if (group == 1 && reg != RE3_XC && (m_re3_coords & RE3_RECT) == RE3_RECT && m_re3_armed && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) != 3 && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 	{
 		m_re3_coords = 0;
 		m_re3_tri = false;
@@ -3084,7 +3080,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	{
 		switch (reg)
 		{
-		case 0x10:
+		case RE3_TRI_START:
 			// a GL triangle: the command (2.1f = 1) comes before the
 			// colour slopes, and this, the last write, starts it
 			if (m_re3_tri)
@@ -3097,7 +3093,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 				re3_triangle();
 			}
 			break;
-		case 0x1f:
+		case RE3_CMD:
 			m_re3_tri = data <= 1 && m_hq[HQ_ATTRJMP] == 0x304; // TEMP gate
 			if (data != 0)
 				m_re3_coords = 0;
@@ -3114,7 +3110,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			// a GL point: command 0 after x - 0.5 (1.00), y (1.01) and
 			// x + 0.5 (1.02) as floats with no y range (1.03-1.05): a
 			// one-row span, drawn by the colour's last component after it
-			if (data == 0 && (m_re3_coords & 0x3f) == 0x07 && m_re3_gl1 && !re3_is_fixed(m_re3_gl1v))
+			if (data == 0 && (m_re3_coords & 0x3f) == RE3_EDGES && m_re3_gl1 && !re3_is_fixed(m_re3_gl1v))
 			{
 				m_re3_glline = true;
 				m_re3_coords = 0;
@@ -3132,7 +3128,7 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			// before the command belong to its last operation); 1.02 belongs
 			// to a triangle, and a DMA write (3.07 bit 19: X's 8-bit images,
 			// GL's lrectwrite) brings its own pixels
-			if (data == 0 && (m_re3_coords & (RE3_RECT | 0x04)) == RE3_RECT && (m_re3[1][0] & 0x7f800000) && !BIT(m_re3[3][7], 19) && BIT(m_re3[3][7], 3, 2) != 3 && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
+			if (data == 0 && (m_re3_coords & (RE3_RECT | RE3_EDGES)) == RE3_RECT && (m_re3[RE3_XA] & 0x7f800000) && !BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_TOFB) && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) != 3 && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 			{
 				m_re3_coords = 0;
 				m_re3_tri = false;
@@ -3149,27 +3145,27 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			{
 				// DMA span, direction from the mode register
 				m_dma_active = true;
-				m_dma_write = BIT(m_re3[3][7], 19);
+				m_dma_write = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_TOFB);
 				// the host pixel size (3.07 bits 4-3: 0 32 bits, a pixel a
 				// word, as in the PROM's DMA test and GL lrectread; 1 16
 				// bits, two a word, GL rectread; 2 8 bits, four a word, X
 				// images and readback; 3 one bit, the patterns) is latched
 				// at the span's start: the IRIX host readback (token 0x152)
 				// resets the mode before the host reads
-				m_dma_ppw = 1 << BIT(m_re3[3][7], 3, 2);
-				m_dma_mono = BIT(m_re3[3][7], 3, 2) == 3;
+				m_dma_ppw = 1 << BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2);
+				m_dma_mono = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) == 3;
 				if (m_dma_mono)
 					m_dma_ppw = 1;
 				// the first pixel's byte in the word (bits 11-10), or bit
 				// (bits 14-10) for patterns
-				m_dma_phase = m_dma_mono ? BIT(m_re3[3][7], 10, 5) : BIT(m_re3[3][7], 10, 2) * m_dma_ppw / 4;
-				m_dma_x = int(std::ceil(re3_coord(m_re3[1][0])));
-				m_dma_y = int(std::floor(re3_coord(m_re3[1][5])));
+				m_dma_phase = m_dma_mono ? BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 5) : BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 2) * m_dma_ppw / 4;
+				m_dma_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+				m_dma_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
 				m_dma_fresh = true;
 				LOGMASKED(LOG_RE3, "re3 dma %s from %d,%d\n", m_dma_write ? "write" : "read", m_dma_x, m_dma_y);
 			}
 			break;
-		case 0x1e:
+		case RE3_DATA:
 			m_re3_armed = false;
 			m_re3_coords = 0;
 			if (m_hq[HQ_ATTRJMP] == 0x304)
@@ -3182,14 +3178,14 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 				{
 					m_re3_count_next = false;
 					m_re3_rows = int(data);
-					m_re3_y = int(std::floor(re3_coord(m_re3[1][5])));
+					m_re3_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
 					// an image (host to frame buffer): 3.07 bits 4-3 give the
 					// host pixel size (0 32-bit, 1 16-bit, 2 8-bit, 3 one bit:
 					// a pattern); the count is in words, each row padded to
 					// whole words
-					m_re3_image = (m_re3[3][7] & 0x180000) == 0x180000 && BIT(m_re3[3][7], 3, 2) != 3;
-					m_re3_x = int(std::ceil(re3_coord(m_re3[1][0])));
-					m_re3_byte = BIT(m_re3[3][7], 10, 2);
+					m_re3_image = (m_re3[RE3_XFERMODE] & 0x180000) == 0x180000 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) != 3;
+					m_re3_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+					m_re3_byte = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 2);
 				}
 				else if (m_re3_rows > 0)
 				{
@@ -3201,9 +3197,9 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 				break;
 			}
 			m_re3_rows = int(data);
-			m_re3_y = int(std::floor(re3_coord(m_re3[1][5])));
+			m_re3_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
 			break;
-		case 0x00:
+		case RE3_RED:
 			// the PROM's fill starts on the colour; IRIX's on x start (above),
 			// and it leaves the command armed after images
 			if (m_re3_armed && m_hq[HQ_ATTRJMP] != 0x304) // TEMP gate
@@ -3228,9 +3224,9 @@ static inline u32 re3_comp(u32 v) { return std::min<u32>(BIT(v, 11, 9), 0xff); }
  */
 u32 sgi_gr2_device::re3_colour() const
 {
-	if (BIT(m_re3[3][3], 13))
-		return m_re3[2][0] >> 11;
-	u32 const r = re3_comp(m_re3[2][0]), g = re3_comp(m_re3[2][1]), b = re3_comp(m_re3[2][2]);
+	if (BIT(m_re3[RE3_MODE], RE3_MODE_CI))
+		return m_re3[RE3_RED] >> 11;
+	u32 const r = re3_comp(m_re3[RE3_RED]), g = re3_comp(m_re3[RE3_GREEN]), b = re3_comp(m_re3[RE3_BLUE]);
 	if (rgb4())
 	{
 		u32 const v = (r >> 7) << 3 | (g >> 6) << 1 | (b >> 7);
@@ -3249,9 +3245,9 @@ u32 sgi_gr2_device::re3_colour() const
  */
 u32 sgi_gr2_device::re3_colour(int x, int y) const
 {
-	if (BIT(m_re3[3][3], 13))
+	if (BIT(m_re3[RE3_MODE], RE3_MODE_CI))
 		return re3_colour();
-	return re3_rgb(m_re3[2][0], m_re3[2][1], m_re3[2][2], x, y);
+	return re3_rgb(m_re3[RE3_RED], m_re3[RE3_GREEN], m_re3[RE3_BLUE], x, y);
 }
 
 // an RGB pixel from 8.11 components, dithered or truncated (above)
@@ -3266,7 +3262,7 @@ u32 sgi_gr2_device::re3_rgb(u32 r8, u32 g8, u32 b8, int x, int y) const
 	};
 
 	bool const four = rgb4();
-	if (!BIT(m_re3[3][3], 19))
+	if (!BIT(m_re3[RE3_MODE], RE3_MODE_DITHER))
 	{
 		if (four)
 		{
@@ -3313,21 +3309,21 @@ u32 sgi_gr2_device::re3_rgb(u32 r8, u32 g8, u32 b8, int x, int y) const
  */
 void sgi_gr2_device::re3_triangle()
 {
-	double const ytop = re3_coord(m_re3[1][5]), ymid = re3_coord(m_re3[1][4]), ybot = re3_coord(m_re3[1][3]);
-	double const xa = re3_coord(m_re3[1][0]), sa = s32(m_re3[0][0]) / 32768.0;
-	double const xb = re3_coord(m_re3[1][1]), sb = s32(m_re3[0][8]) / 32768.0;
-	double const xc = re3_coord(m_re3[1][2]), sc = s32(m_re3[0][0x10]) / 32768.0;
+	double const ytop = re3_coord(m_re3[RE3_YTOP]), ymid = re3_coord(m_re3[RE3_YMID]), ybot = re3_coord(m_re3[RE3_YBOT]);
+	double const xa = re3_coord(m_re3[RE3_XA]), sa = s32(m_re3[RE3_DXA]) / 32768.0;
+	double const xb = re3_coord(m_re3[RE3_XB]), sb = s32(m_re3[RE3_DXB]) / 32768.0;
+	double const xc = re3_coord(m_re3[RE3_XC]), sc = s32(m_re3[RE3_DXC]) / 32768.0;
 	u32 const color = re3_colour();
-	bool const rgb = !BIT(m_re3[3][3], 13);
-	bool const dither = rgb && BIT(m_re3[3][3], 19);
-	bool const gouraud = !BIT(m_re3[3][3], 15);
-	double const dir = BIT(m_re3[2][0x1f], 0) ? -1.0 : 1.0;
+	bool const rgb = !BIT(m_re3[RE3_MODE], RE3_MODE_CI);
+	bool const dither = rgb && BIT(m_re3[RE3_MODE], RE3_MODE_DITHER);
+	bool const gouraud = !BIT(m_re3[RE3_MODE], RE3_MODE_FLAT);
+	double const dir = BIT(m_re3[RE3_CMD], RE3_CMD_DIR) ? -1.0 : 1.0;
 	double dcdx[3], dcdrow[3], c0[3];
 	for (int c = 0; c < 3; c++)
 	{
-		dcdx[c] = dir * s32(m_re3[2][0x12 + c]);
-		dcdrow[c] = s32(m_re3[2][0x06 + c]) - std::trunc(sa) * dcdx[c];
-		c0[c] = s32(m_re3[2][c]);
+		dcdx[c] = dir * s32(m_re3[RE3_DX_R + c]);
+		dcdrow[c] = s32(m_re3[RE3_DROW_R + c]) - std::trunc(sa) * dcdx[c];
+		c0[c] = s32(m_re3[RE3_RED + c]);
 	}
 	// the edge x registers hold each edge 1/8 row below its top vertex (the
 	// GE sends 1.05 and 1.04 0.0005 below the vertices)
@@ -3368,10 +3364,10 @@ void sgi_gr2_device::re3_triangle()
 
 void sgi_gr2_device::re3_fill(u32 color)
 {
-	int const x0 = std::max(0, int(std::ceil(re3_coord(m_re3[1][0]))));
-	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::floor(re3_coord(m_re3[1][1]))));
-	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[1][4]))) + 1);
-	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[1][5]))));
+	int const x0 = std::max(0, int(std::ceil(re3_coord(m_re3[RE3_XA]))));
+	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::floor(re3_coord(m_re3[RE3_XB]))));
+	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[RE3_YMID]))) + 1);
+	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[RE3_YTOP]))));
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
 
 	for (int y = y0; y <= y1; y++)
@@ -3390,11 +3386,11 @@ void sgi_gr2_device::re3_fill(u32 color)
  */
 void sgi_gr2_device::re3_fill_fixed(u32 color)
 {
-	int const x0 = std::max(0, int(std::ceil(re3_coord(m_re3[1][0]))));
-	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::ceil(re3_coord(m_re3[1][1]))) - 1);
-	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[1][4]))) + 1);
-	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[1][5]))));
-	{ static unsigned n; if (n++ < 300) logerror("TEMPFILL %d-%d,%d-%d colour %u raw %08x %08x %08x %08x %08x ctx %x: %08x %08x %08x %08x\n", x0, x1, y0, y1, color, m_re3[1][0], m_re3[1][1], m_re3[1][3], m_re3[1][4], m_re3[1][5], m_ge[0].base, ge_mem(m_ge[0].base + 0x2e), ge_mem(m_ge[0].base + 0x2f), ge_mem(m_ge[0].base + 0x30), ge_mem(m_ge[0].base + 0x31)); } // TEMP
+	int const x0 = std::max(0, int(std::ceil(re3_coord(m_re3[RE3_XA]))));
+	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::ceil(re3_coord(m_re3[RE3_XB]))) - 1);
+	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[RE3_YMID]))) + 1);
+	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[RE3_YTOP]))));
+	{ static unsigned n; if (n++ < 300) logerror("TEMPFILL %d-%d,%d-%d colour %u raw %08x %08x %08x %08x %08x ctx %x: %08x %08x %08x %08x\n", x0, x1, y0, y1, color, m_re3[RE3_XA], m_re3[RE3_XB], m_re3[RE3_YBOT], m_re3[RE3_YMID], m_re3[RE3_YTOP], m_ge[0].base, ge_mem(m_ge[0].base + 0x2e), ge_mem(m_ge[0].base + 0x2f), ge_mem(m_ge[0].base + 0x30), ge_mem(m_ge[0].base + 0x31)); } // TEMP
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
 	if (color == 0x77 && x0 == 0) m_tt_left = 20000; // TEMP marker
 	if (x0 <= 370 && x1 >= 370 && y1 >= 1023 - 262 && y0 <= 1023 - 240) logerror("TEMPCOL fill %d-%d,%d-%d colour %x token %03x\n", x0, x1, 1023 - y1, 1023 - y0, color, m_hq_token); // TEMP
@@ -3488,16 +3484,16 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		// 0 first, bits 7-0 the repeat): the position carries on from line
 		// to line and does not advance after a line's last pixel, the
 		// first of the next segment of a polyline (IRIS GL linestyle)
-		bool const stipple = BIT(m_re3[3][4], 8);
-		unsigned const repeat = std::max(1U, unsigned(BIT(m_re3[3][0xd], 0, 8)));
+		bool const stipple = BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_STYLE);
+		unsigned const repeat = std::max(1U, unsigned(BIT(m_re3[RE3_LINESTYLE], RE3_LINESTYLE_REPEAT, 8)));
 		// 3.04 bit 9: two pixels across the minor axis (weighted for
 		// antialiasing by bits 12-10)
-		bool const wide = BIT(m_re3[3][4], 9);
+		bool const wide = BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_WIDE);
 		for (int i = 0; i <= n; i++)
 		{
 			double const t = n ? double(i) / n : 0.0;
 			double const x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
-			if (!stipple || BIT(m_re3[3][0xd], 8 + (m_ls_pos / repeat) % 16))
+			if (!stipple || BIT(m_re3[RE3_LINESTYLE], 8 + (m_ls_pos / repeat) % 16))
 			{
 				if (!wide)
 					re3_gl_plot(re3_line_px(x), re3_line_px(y));
@@ -3512,7 +3508,7 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 	}
 	else if (span)
 	{
-		double const x0 = re3_coord(m_re3[1][0]), x1 = re3_coord(m_re3[1][2]), y = re3_coord(m_re3[1][1]);
+		double const x0 = re3_coord(m_re3[RE3_XA]), x1 = re3_coord(m_re3[RE3_XC]), y = re3_coord(m_re3[RE3_XB]);
 		if (std::isnan(x0) || std::isnan(x1) || std::isnan(y) || std::fabs(x1 - x0) > FB_WIDTH)
 			return;
 		int const row = int(std::floor(y));
@@ -3547,7 +3543,7 @@ void sgi_gr2_device::re3_aa_pair(int major, double m, bool xmajor)
 	double const c = m - 0.5;
 	int const lo = int(std::floor(c));
 	unsigned const f = std::min(7U, unsigned((c - lo) * 8.0));
-	u32 const table = (m_re3[3][0x1e] & 0xffff) << 16 | (m_re3[3][0x1d] & 0xffff);
+	u32 const table = (m_re3[RE3_AAWEIGHT_HI] & 0xffff) << 16 | (m_re3[RE3_AAWEIGHT_LO] & 0xffff);
 	for (int k = 0; k < 2; k++)
 	{
 		int const x = xmajor ? major : lo + k;
@@ -3555,7 +3551,7 @@ void sgi_gr2_device::re3_aa_pair(int major, double m, bool xmajor)
 		if (x < 0 || x >= int(FB_WIDTH) || y < 0 || y >= int(FB_HEIGHT))
 			continue;
 		u32 &px = m_fb[y * FB_WIDTH + x];
-		if (!BIT(m_re3[3][4], 10, 3))
+		if (!BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_AA, 3))
 		{
 			// without the weights both pixels take the colour (the wide-line
 			// passes' two-pixel strokes)
@@ -3563,7 +3559,7 @@ void sgi_gr2_device::re3_aa_pair(int major, double m, bool xmajor)
 			continue;
 		}
 		unsigned const w = BIT(table, 28 - 4 * (k ? f : 7 - f), 4);
-		if (BIT(m_re3[3][3], 13))
+		if (BIT(m_re3[RE3_MODE], RE3_MODE_CI))
 		{
 			re3_put(px, (re3_colour() & ~0xfU) | w);
 			continue;
@@ -3572,20 +3568,20 @@ void sgi_gr2_device::re3_aa_pair(int major, double m, bool xmajor)
 		re3_unpack(px, r, g, b);
 		auto const mix = [w](u32 d, u32 s) -> u32 { return u32(int(d) + (int(re3_comp(s)) - int(d)) * int(w) / 15); };
 		m_re3_noblend = true;
-		re3_put(px, re3_rgb(mix(r, m_re3[2][0]) << 11, mix(g, m_re3[2][1]) << 11, mix(b, m_re3[2][2]) << 11, x, y));
+		re3_put(px, re3_rgb(mix(r, m_re3[RE3_RED]) << 11, mix(g, m_re3[RE3_GREEN]) << 11, mix(b, m_re3[RE3_BLUE]) << 11, x, y));
 		m_re3_noblend = false;
 	}
 }
 
 void sgi_gr2_device::re3_line_fixed()
 {
-	int x = int(std::ceil(re3_coord(m_re3[1][0])));
-	int y = int(std::floor(re3_coord(m_re3[1][1])));
-	int const end = int(std::floor(re3_coord(m_re3[1][2])));
-	int const dx = s32(m_re3[0][0]) / 0x8000;
-	int const dy = s32(m_re3[0][8]) / 0x8000;
+	int x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+	int y = int(std::floor(re3_coord(m_re3[RE3_XB])));
+	int const end = int(std::floor(re3_coord(m_re3[RE3_XC])));
+	int const dx = s32(m_re3[RE3_DXA]) / 0x8000;
+	int const dy = s32(m_re3[RE3_DXB]) / 0x8000;
 	u32 const color = re3_colour();
-	logerror("TEMPLINE %d,%d step %d,%d to %d colour %x mask %x token %03x\n", x, y, dx, dy, end, color, m_re3[3][0], m_hq_token); // TEMP
+	logerror("TEMPLINE %d,%d step %d,%d to %d colour %x mask %x token %03x\n", x, y, dx, dy, end, color, m_re3[RE3_PLANEMASK], m_hq_token); // TEMP
 	if (!dx && !dy)
 		return;
 	for (int n = 0; n < 4096; n++)
@@ -3608,11 +3604,11 @@ void sgi_gr2_device::re3_line_fixed()
 void sgi_gr2_device::re3_image_fixed(u32 pixels)
 {
 	m_re3_rows--;
-	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
-	int const x1 = int(std::ceil(re3_coord(m_re3[1][1]))) - 1;
+	int const x0 = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+	int const x1 = int(std::ceil(re3_coord(m_re3[RE3_XB]))) - 1;
 	// pixels a word by the host pixel size (3.07 bits 4-3: 0 32-bit, 1
 	// 16-bit, 2 8-bit), the first in the high bits
-	unsigned const size = BIT(m_re3[3][7], 3, 2);
+	unsigned const size = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2);
 	unsigned const ppw = (size == 2) ? 4 : (size == 1) ? 2 : 1;
 	unsigned const bits = 32 / ppw;
 	for (unsigned i = m_re3_byte * ppw / 4; i < ppw && m_re3_x <= x1; i++, m_re3_x++)
@@ -3623,7 +3619,7 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 			continue;
 		u32 &px = m_fb[y * FB_WIDTH + x];
 		u32 v = BIT(pixels, 32 - bits * (i + 1), bits);
-		if (size == 0 && BIT(m_re3[3][7], 16))
+		if (size == 0 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR))
 		{
 			// a 32-bit RGB pixel (GL's lrectwrite: ABGR) packed into the
 			// 8-bit RGB pixel, red 7-5, blue 4-3, green 2-0
@@ -3633,14 +3629,14 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 		m_re3_host = true;
 		re3_put(px, v);
 		m_re3_host = false;
-		if (tmp_tile() || (x == 370 && y >= 1023 - 262 && y <= 1023 - 240)) logerror("TEMPIMG %d,%d = %02x token %03x 3.07 %08x\n", x, 1023 - y, BIT(pixels, 24 - 8 * i, 8), m_hq_token, m_re3[3][7]); // TEMP
+		if (tmp_tile() || (x == 370 && y >= 1023 - 262 && y <= 1023 - 240)) logerror("TEMPIMG %d,%d = %02x token %03x 3.07 %08x\n", x, 1023 - y, BIT(pixels, 24 - 8 * i, 8), m_hq_token, m_re3[RE3_XFERMODE]); // TEMP
 	}
 	m_re3_byte = 0;
 	if (m_re3_x > x1)
 	{
 		m_re3_x = x0;
 		m_re3_y--;
-		m_re3_byte = BIT(m_re3[3][7], 10, 2);
+		m_re3_byte = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 2);
 	}
 }
 
@@ -3653,12 +3649,12 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 	m_re3_rows--;
 	int const y = m_re3_y;
 	int const x0 = m_re3_x;
-	int const x1 = int(std::ceil(re3_coord(m_re3[1][1]))) - 1;
+	int const x1 = int(std::ceil(re3_coord(m_re3[RE3_XB]))) - 1;
 	int const w = std::min(x1 - x0 + 1, 32);
 	m_re3_x += 32;
 	if (m_re3_x > x1)
 	{
-		m_re3_x = int(std::ceil(re3_coord(m_re3[1][0])));
+		m_re3_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
 		m_re3_y--;
 	}
 	if (y < 0 || y >= int(FB_HEIGHT) || w <= 0)
@@ -3670,12 +3666,12 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 	// ABGR word (OpenGL's glBitmap: its current raster colour), packed into
 	// the 8-bit RGB pixel
 	u32 color = re3_colour();
-	if (!BIT(m_re3[3][3], 13))
+	if (!BIT(m_re3[RE3_MODE], RE3_MODE_CI))
 	{
-		u32 const c = m_re3[3][0xf];
+		u32 const c = m_re3[RE3_PATCOLOR];
 		color = (BIT(c, 0, 8) & 0xe0) | ((BIT(c, 16, 8) >> 3) & 0x18) | (BIT(c, 8, 8) >> 5);
 	}
-	bool const opaque = BIT(m_re3[3][3], 14);
+	bool const opaque = BIT(m_re3[RE3_MODE], RE3_MODE_OPAQUE);
 	for (int i = 0; i < w; i++)
 	{
 		int const x = x0 + i;
@@ -3683,7 +3679,7 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 			continue;
 		if (x == 370 && y >= 1023 - 262 && y <= 1023 - 240) logerror("TEMPCOL pattern %d colour %x token %03x\n", 1023 - y, color, m_hq_token); // TEMP
 		u32 &px = m_fb[y * FB_WIDTH + x];
-		re3_put(px, BIT(bits, 31 - i) ? color : m_re3[3][0xe]);
+		re3_put(px, BIT(bits, 31 - i) ? color : m_re3[RE3_BGCOLOR]);
 	}
 }
 
@@ -3694,13 +3690,13 @@ void sgi_gr2_device::re3_pattern(u32 bits)
 	m_re3_rows--;
 
 	int const y = m_re3_y--;
-	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
-	int const x1 = int(std::ceil(re3_coord(m_re3[1][1]))) - 1;
+	int const x0 = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+	int const x1 = int(std::ceil(re3_coord(m_re3[RE3_XB]))) - 1;
 	int const w = x1 - x0 + 1;
 	if (y < 0 || y >= int(FB_HEIGHT) || w <= 0 || w > 32)
 		return;
 
-	u32 const color = m_re3[3][0xf];
+	u32 const color = m_re3[RE3_PATCOLOR];
 	LOGMASKED(LOG_RE3, "re3 row %d-%d,%d bits 0x%08x colour %u\n", x0, x1, y, bits, color);
 	for (int i = 0; i < w; i++)
 	{
@@ -3729,9 +3725,9 @@ void sgi_gr2_device::funnel_tile()
 	u32 rowstart = m_funnel_param[0x08];
 	u32 const height = (rowstart - row0) / wpr + m_funnel_param[0x0b] + 1;
 	u32 rowsleft = m_funnel_param[0x0b];
-	unsigned const phase = BIT(m_re3[3][7], 10, 2);
-	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
-	int const x1 = int(std::floor(re3_coord(m_re3[1][1])));
+	unsigned const phase = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 2);
+	int const x0 = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+	int const x1 = int(std::floor(re3_coord(m_re3[RE3_XB])));
 	int const width = x1 - x0 + 1;
 	LOGMASKED(LOG_RE3, "funnel tile from 0x%04x, %u words a row, %u rows, phase %u\n", m_funnel_addr, wpr, height, phase);
 	{ static unsigned n; if (n++ < 40 || m_hq_token == 0x142) logerror("TEMPFT addr %x p08 %x p09 %x p0b %x p0d %x p0a %x wpr %u h %u ph %u x %d-%d dma %d,%d words %08x %08x %08x %08x\n", m_funnel_addr, m_funnel_param[8], m_funnel_param[9], m_funnel_param[0xb], m_funnel_param[0xd], m_funnel_param[0xa], wpr, height, phase, x0, x1, m_dma_x, m_dma_y, ge_mem(row0), ge_mem(row0+1), ge_mem(row0+2), ge_mem(row0+3)); } // TEMP
@@ -3741,7 +3737,7 @@ void sgi_gr2_device::funnel_tile()
 	// (2.00), clear ones are left alone or, opaque (3.03 bit 14), take the
 	// background colour 3.0e
 	u32 const color = re3_colour();
-	bool const opaque = BIT(m_re3[3][3], 14);
+	bool const opaque = BIT(m_re3[RE3_MODE], RE3_MODE_OPAQUE);
 	for (unsigned rows = 0; m_dma_active && width > 0 && rows < 4096; rows++)
 	{
 		u32 w = rowstart + xoff;
@@ -3751,7 +3747,7 @@ void sgi_gr2_device::funnel_tile()
 			for (int i = 0; i < width && m_dma_active; i++)
 			{
 				bool const set = BIT(ge_mem(w), b);
-				re3_dma(set ? color : m_re3[3][0xe], set || opaque);
+				re3_dma(set ? color : m_re3[RE3_BGCOLOR], set || opaque);
 				if (b-- == 0)
 				{
 					b = 31;
@@ -3795,7 +3791,7 @@ void sgi_gr2_device::re3_put(u32 &px, u32 src)
 	// this: IRIS GL text runs past a window's edge)
 	{
 		int const o = int(&px - m_fb.get()), x = o % int(FB_WIDTH), y = o / int(FB_WIDTH);
-		if (x < int(BIT(m_re3[3][0x13], 0, 11)) || x > int(BIT(m_re3[3][0x13], 11, 11)) || y < int(BIT(m_re3[3][0x14], 0, 10)) || y > int(BIT(m_re3[3][0x14], 10, 10)))
+		if (x < int(BIT(m_re3[RE3_SCRMASK_X], RE3_SCRMASK_X_MIN, 11)) || x > int(BIT(m_re3[RE3_SCRMASK_X], RE3_SCRMASK_X_MAX, 11)) || y < int(BIT(m_re3[RE3_SCRMASK_Y], RE3_SCRMASK_Y_MIN, 10)) || y > int(BIT(m_re3[RE3_SCRMASK_Y], RE3_SCRMASK_Y_MAX, 10)))
 			return;
 	}
 	u8 &c = m_cid[&px - m_fb.get()];
@@ -3803,10 +3799,10 @@ void sgi_gr2_device::re3_put(u32 &px, u32 src)
 	// is 3.09 bits 11-8 for a fill (X: 0xf000 outside, 0xf100 a GL window's
 	// visible rectangles) and the pixel's low bits for host data (IDE
 	// gr2_chkcidpixels: 0xf000, then host pixels)
-	if (BIT(m_re3[3][9], 12, 4))
+	if (BIT(m_re3[RE3_CIDCTL], RE3_CIDCTL_WRITE, 4))
 	{
-		u8 const cm = BIT(m_re3[3][9], 12, 4);
-		u8 const cv = m_re3_host ? u8(src) : u8(BIT(m_re3[3][9], 8, 4));
+		u8 const cm = BIT(m_re3[RE3_CIDCTL], RE3_CIDCTL_WRITE, 4);
+		u8 const cv = m_re3_host ? u8(src) : u8(BIT(m_re3[RE3_CIDCTL], RE3_CIDCTL_VALUE, 4));
 		c = (c & ~cm) | (cv & cm);
 		return;
 	}
@@ -3814,16 +3810,16 @@ void sgi_gr2_device::re3_put(u32 &px, u32 src)
 	// bits of the mask in bits 3-0 (GL draws with 0x1f; the kernel's GL
 	// context loads 3.10 with its window's ID, which X writes over the
 	// window's visible rectangles; X's own context loads 0)
-	if (BIT(m_re3[3][9], 4) && ((c ^ m_re3[3][0x10]) & BIT(m_re3[3][9], 0, 4)))
+	if (BIT(m_re3[RE3_CIDCTL], RE3_CIDCTL_TEST) && ((c ^ m_re3[RE3_CIDREF]) & BIT(m_re3[RE3_CIDCTL], RE3_CIDCTL_MASK, 4)))
 		return;
-	u32 const mask = m_re3[3][0];
+	u32 const mask = m_re3[RE3_PLANEMASK];
 	u32 v = src;
-	if (BIT(m_re3[3][3], 21) && !BIT(m_re3[3][3], 13) && !m_re3_host && !m_re3_noblend)
+	if (BIT(m_re3[RE3_MODE], RE3_MODE_BLEND) && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && !m_re3_host && !m_re3_noblend)
 		v = re3_blend(px, src);
-	else if (BIT(m_re3[3][3], 4))
+	else if (BIT(m_re3[RE3_MODE], RE3_MODE_LOGICEN))
 	{
 		u32 const d = px;
-		switch (m_re3[3][3] & 0xf)
+		switch (m_re3[RE3_MODE] & 0xf)
 		{
 		case 0x0: v = 0; break;
 		case 0x1: v = src & d; break;
@@ -3852,7 +3848,7 @@ void sgi_gr2_device::re3_unpack(u32 px, u32 &r, u32 &g, u32 &b) const
 {
 	if (rgb4())
 	{
-		u32 const p = BIT(px, (m_re3[3][0] & 0xf0) ? 4 : 0, 4);
+		u32 const p = BIT(px, (m_re3[RE3_PLANEMASK] & 0xf0) ? 4 : 0, 4);
 		r = BIT(p, 3) * 0xff;
 		g = BIT(p, 1, 2) * 0x55;
 		b = BIT(p, 0) * 0xff;
@@ -3877,7 +3873,7 @@ u32 sgi_gr2_device::re3_blend(const u32 &px, u32 src) const
 	u32 s[3], d[3];
 	re3_unpack(src, s[0], s[1], s[2]);
 	re3_unpack(px, d[0], d[1], d[2]);
-	u32 const sa = std::min<u32>(BIT(m_re3[2][3], 11, 9), 0x100);
+	u32 const sa = std::min<u32>(BIT(m_re3[RE3_ALPHA], 11, 9), 0x100);
 	auto const factor = [sa](unsigned code, u32 other) -> u32
 	{
 		u32 const o = other + (other >> 7);	// 0-255 as 0-256
@@ -3895,7 +3891,7 @@ u32 sgi_gr2_device::re3_blend(const u32 &px, u32 src) const
 	};
 	u32 o[3];
 	for (int i = 0; i < 3; i++)
-		o[i] = std::min<u32>((s[i] * factor(BIT(m_re3[3][3], 4, 3), d[i]) + d[i] * factor(BIT(m_re3[3][3], 7, 3), s[i])) >> 8, 0xff);
+		o[i] = std::min<u32>((s[i] * factor(BIT(m_re3[RE3_MODE], RE3_MODE_SFACTOR, 3), d[i]) + d[i] * factor(BIT(m_re3[RE3_MODE], RE3_MODE_DFACTOR, 3), s[i])) >> 8, 0xff);
 	int const n = int(&px - m_fb.get());
 	return re3_rgb(o[0] << 11, o[1] << 11, o[2] << 11, n % FB_WIDTH, n / FB_WIDTH);
 }
@@ -3911,7 +3907,7 @@ u32 sgi_gr2_device::re3_dma_word(u32 data)
 	if (m_dma_ppw == 1)
 		return re3_dma(data);
 
-	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
+	int const x0 = int(std::ceil(re3_coord(m_re3[RE3_XA])));
 	unsigned const bits = 32 / m_dma_ppw;
 	u32 word = 0;
 	for (unsigned b = (m_dma_x == x0) ? m_dma_phase : 0; b < m_dma_ppw && m_dma_active; b++)
@@ -3932,9 +3928,9 @@ u32 sgi_gr2_device::re3_dma_word(u32 data)
 u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 {
 	m_dma_fresh = false;
-	int const x0 = int(std::ceil(re3_coord(m_re3[1][0])));
-	int const x1 = int(std::floor(re3_coord(m_re3[1][1])));
-	int const ylim = int(std::floor(re3_coord(m_re3[1][4])));
+	int const x0 = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+	int const x1 = int(std::floor(re3_coord(m_re3[RE3_XB])));
+	int const ylim = int(std::floor(re3_coord(m_re3[RE3_YMID])));
 
 	u32 result = 0;
 	if (m_dma_x >= 0 && m_dma_x < int(FB_WIDTH) && m_dma_y >= 0 && m_dma_y < int(FB_HEIGHT))
@@ -3945,18 +3941,18 @@ u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 			m_re3_host = true;
 			re3_put(px, data);
 			m_re3_host = false;
-			if (m_dma_x == 170 && m_dma_y >= 1023 - 80 && m_dma_y <= 1023 - 20) { static unsigned n; if (n++ < 400) logerror("TEMPCOL dma %d = %08x token %03x 3.07 %08x\n", 1023 - m_dma_y, data, m_hq_token, m_re3[3][7]); } // TEMP
+			if (m_dma_x == 170 && m_dma_y >= 1023 - 80 && m_dma_y <= 1023 - 20) { static unsigned n; if (n++ < 400) logerror("TEMPCOL dma %d = %08x token %03x 3.07 %08x\n", 1023 - m_dma_y, data, m_hq_token, m_re3[RE3_XFERMODE]); } // TEMP
 		}
-		else if (m_re3[3][0xb] == 3)
+		else if (m_re3[RE3_READSRC] == 3)
 			result = m_cid[m_dma_y * FB_WIDTH + m_dma_x]; // read source: the clip-ID planes
-		else if (m_board == BOARD_XS && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[3][3], 13) && rgb4())
+		else if (m_board == BOARD_XS && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && rgb4())
 		{
 			// a double-buffered 4-bit pixel (red, green 2 bits, blue), the
 			// back buffer's in bits 7-4 (read source 3.0b bit 3)
-			u32 const p = BIT(px, BIT(m_re3[3][0xb], 3) ? 4 : 0, 4);
+			u32 const p = BIT(px, BIT(m_re3[RE3_READSRC], RE3_READSRC_BACK) ? 4 : 0, 4);
 			result = 0xff000000 | (BIT(p, 0) * 0xff) << 16 | (BIT(p, 1, 2) * 0x55) << 8 | BIT(p, 3) * 0xff;
 		}
-		else if (m_board == BOARD_XS && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[3][3], 13))
+		else if (m_board == BOARD_XS && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI))
 		{
 			// an 8-bit RGB pixel read as a 32-bit host pixel (OpenGL's
 			// glReadPixels; IRIS GL reads four packed pixels a word) comes

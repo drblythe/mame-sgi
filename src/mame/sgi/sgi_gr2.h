@@ -143,7 +143,7 @@ private:
 	u8 hq_targets(u32 w) const { return BIT(w, 14) ? u8((1U << ges()) - 1) : u8(1U << m_hq_rot); }
 	void hq_ram0_write(u8 mask, unsigned a, u32 v);
 	int ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &target);
-	void re3_write(unsigned group, unsigned reg, u32 data);
+	void re3_write(unsigned reg, u32 data);
 	void re3_fill(u32 color);
 	void re3_fill_fixed(u32 color);
 	void re3_triangle();
@@ -172,7 +172,7 @@ private:
 
 	// an RGB pixel of 4 bits a buffer (red, green 2 bits, blue): a
 	// double-buffered window on the 8-bitplane board, RE3 3.03 bit 10 clear
-	bool rgb4() const { return m_board == BOARD_XS && !BIT(m_re3[3][3], 10); }
+	bool rgb4() const { return m_board == BOARD_XS && !BIT(m_re3[RE3_MODE], RE3_MODE_PIX8); }
 		unsigned ges() const { return (m_board == BOARD_ELAN) ? 4 : (m_board == BOARD_XZ) ? 2 : 1; }
 
 	required_device<screen_device> m_screen;
@@ -262,7 +262,84 @@ private:
 	ge7_state m_ge[4];
 
 	// RE3
-	u32 m_re3[4][32];
+	// RE3 registers: group << 5 | register (group.register in the comments)
+	enum re3_reg : u8
+	{
+		RE3_DXA          = 0x00, // 0.00
+		RE3_DXB          = 0x08, // 0.08
+		RE3_DXC          = 0x10, // 0.10
+		RE3_XA           = 0x20, // 1.00
+		RE3_XB           = 0x21, // 1.01
+		RE3_XC           = 0x22, // 1.02
+		RE3_YBOT         = 0x23, // 1.03
+		RE3_YMID         = 0x24, // 1.04
+		RE3_YTOP         = 0x25, // 1.05
+		RE3_RED          = 0x40, // 2.00
+		RE3_GREEN        = 0x41, // 2.01
+		RE3_BLUE         = 0x42, // 2.02
+		RE3_ALPHA        = 0x43, // 2.03
+		RE3_DROW_R       = 0x46, // 2.06
+		RE3_DROW_G       = 0x47, // 2.07
+		RE3_DROW_B       = 0x48, // 2.08
+		RE3_DROW1_R      = 0x4c, // 2.0c
+		RE3_DROW1_G      = 0x4d, // 2.0d
+		RE3_DROW1_B      = 0x4e, // 2.0e
+		RE3_TRI_START    = 0x50, // 2.10
+		RE3_DX_R         = 0x52, // 2.12
+		RE3_DX_G         = 0x53, // 2.13
+		RE3_DX_B         = 0x54, // 2.14
+		RE3_DATA         = 0x5e, // 2.1e
+		RE3_CMD          = 0x5f, // 2.1f
+		RE3_PLANEMASK    = 0x60, // 3.00
+		RE3_MODE         = 0x63, // 3.03
+		RE3_LINEMODE     = 0x64, // 3.04
+		RE3_XFERMODE     = 0x67, // 3.07
+		RE3_CIDCTL       = 0x69, // 3.09
+		RE3_READSRC      = 0x6b, // 3.0b
+		RE3_LINESTYLE    = 0x6d, // 3.0d
+		RE3_BGCOLOR      = 0x6e, // 3.0e
+		RE3_PATCOLOR     = 0x6f, // 3.0f
+		RE3_CIDREF       = 0x70, // 3.10
+		RE3_SCRMASK_X    = 0x73, // 3.13
+		RE3_SCRMASK_Y    = 0x74, // 3.14
+		RE3_AAWEIGHT_LO  = 0x7d, // 3.1d
+		RE3_AAWEIGHT_HI  = 0x7e, // 3.1e
+	};
+	// RE3 register fields: the low bit
+	enum : u8
+	{
+		RE3_MODE_LOGICOP       =  0, // 4 bits
+		RE3_MODE_SFACTOR       =  4, // 3 bits
+		RE3_MODE_DFACTOR       =  7, // 3 bits
+		RE3_MODE_PIX8          = 10,
+		RE3_MODE_CI            = 13,
+		RE3_MODE_OPAQUE        = 14,
+		RE3_MODE_FLAT          = 15,
+		RE3_MODE_DITHER        = 19,
+		RE3_MODE_BLEND         = 21,
+		RE3_MODE_LOGICEN       =  4,
+		RE3_CMD_DIR            =  0,
+		RE3_READSRC_BACK       =  3,
+		RE3_LINESTYLE_REPEAT   =  0, // 8 bits
+		RE3_LINESTYLE_PATTERN  =  8, // 16 bits
+		RE3_SCRMASK_X_MIN      =  0, // 11 bits
+		RE3_SCRMASK_X_MAX      = 11, // 11 bits
+		RE3_SCRMASK_Y_MIN      =  0, // 10 bits
+		RE3_SCRMASK_Y_MAX      = 10, // 10 bits
+		RE3_LINEMODE_STYLE     =  8,
+		RE3_LINEMODE_WIDE      =  9,
+		RE3_LINEMODE_AA        = 10, // 3 bits
+		RE3_XFERMODE_HOSTSIZE  =  3, // 2 bits
+		RE3_XFERMODE_PHASE     = 10, // 5 bits
+		RE3_XFERMODE_ABGR      = 16,
+		RE3_XFERMODE_TOFB      = 19,
+		RE3_XFERMODE_DMA       = 20,
+		RE3_CIDCTL_MASK        =  0, // 4 bits
+		RE3_CIDCTL_TEST        =  4,
+		RE3_CIDCTL_VALUE       =  8, // 4 bits
+		RE3_CIDCTL_WRITE       = 12, // 4 bits
+	};
+	u32 m_re3[4 * 32];                // by re3_reg
 	std::unique_ptr<u32[]> m_fb;      // 1280x1024, 24 bitplanes
 	std::unique_ptr<u8[]> m_cid;      // the 4 clip-ID planes
 	bool m_re3_armed;                 // a span command waits for its colour
@@ -278,7 +355,10 @@ private:
 	u32 m_re3_gl1v = 0;                 // its value
 	bool m_re3_glline = false;          // a GL line or point waits for the next write
 	u32 m_re3_coords;                 // group 1 registers written since the last operation
-	static constexpr u32 RE3_RECT = 0x3b; // 1.00, 1.01, 1.03, 1.04, 1.05
+	// the rectangle's registers, as bits of m_re3_coords
+	static constexpr u32 RE3_RECT = 1U << (RE3_XA & 31) | 1U << (RE3_XB & 31) | 1U << (RE3_YBOT & 31) | 1U << (RE3_YMID & 31) | 1U << (RE3_YTOP & 31);
+	// the edge x registers (a triangle's, or a GL point's x - 0.5, y, x + 0.5)
+	static constexpr u32 RE3_EDGES = 1U << (RE3_XA & 31) | 1U << (RE3_XB & 31) | 1U << (RE3_XC & 31);
 	int m_re3_rows;                   // pattern rows still to come
 	int m_re3_y;                      // next pattern row
 	bool m_re3_image;                 // the words are 8-bit image pixels
