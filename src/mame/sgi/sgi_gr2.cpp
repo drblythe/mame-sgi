@@ -3027,6 +3027,12 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 		m_re3_gl1v = data;
 	}
 
+	// a write to the mode registers (3.04, 3.07) sets up another operation:
+	// a span command still waiting for its start is dropped (the context
+	// switch's register writes after a GL line command)
+	if (group == 3 && (reg == 4 || reg == 7))
+		m_re3_line = false;
+
 	// an IRIX span: the first write to x start (1.00) or the end (1.02)
 	// after the command (2.1f = 2) starts it (lines write 1.02 last, the
 	// span list 1.00)
