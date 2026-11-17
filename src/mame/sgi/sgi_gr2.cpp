@@ -504,6 +504,9 @@ void sgi_gr2_device::device_reset()
 	}
 
 	std::fill(&m_re3[0][0], &m_re3[0][0] + 4 * 32, 0);
+	// the screen masks start at the whole screen (the PROM's INIT values)
+	m_re3[3][0x13] = 1279 << 11;
+	m_re3[3][0x14] = 1023 << 10;
 	m_re3_armed = false;
 	m_re3_coords = 0;
 	m_re3_tri = false;
@@ -3766,6 +3769,15 @@ void sgi_gr2_device::funnel_tile()
  */
 void sgi_gr2_device::re3_put(u32 &px, u32 src)
 {
+	// the screen masks (3.13 x max << 11 | x min, 3.14 y max << 10 | y min):
+	// every pixel write is clipped to them, a GL context's window
+	// rectangle (the GE clips geometry; glyphs and pixel writes rely on
+	// this: IRIS GL text runs past a window's edge)
+	{
+		int const o = int(&px - m_fb.get()), x = o % int(FB_WIDTH), y = o / int(FB_WIDTH);
+		if (x < int(BIT(m_re3[3][0x13], 0, 11)) || x > int(BIT(m_re3[3][0x13], 11, 11)) || y < int(BIT(m_re3[3][0x14], 0, 10)) || y > int(BIT(m_re3[3][0x14], 10, 10)))
+			return;
+	}
 	u8 &c = m_cid[&px - m_fb.get()];
 	// 3.09 bits 15-12: the clip-ID planes written, not the colour; the value
 	// is 3.09 bits 11-8 for a fill (X: 0xf000 outside, 0xf100 a GL window's
