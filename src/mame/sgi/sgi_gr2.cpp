@@ -2165,6 +2165,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		if (w.alub == 4)
 			b = 0x40000000;
 	}
+	else if (aop == 15 && w.alub == 4 && mem == 0x36)
+	{
+		// so is FIXB's with no shared-RAM read: the OpenGL and IRIS GL
+		// wide-line loops count down by it and write it as the line command
+		// (2.1f = 2), the IRIS GL point routine writes it as its command
+		b = 0x40000000;
+	}
 	unsigned const sel = w.sel;
 	u32 r = a;
 	int nin = -1;
