@@ -72,6 +72,7 @@ private:
 		u8 sort_mode, qsam, tsam;
 		bool annul_ret = false;     // ctl b: the return address's conditional call is not taken
 		bool annul = false;
+		bool annul_grace = false;   // the annul may still pass one word that is not a conditional transfer
 		bool entry = false;         // the first word of a dispatched routine
 		u8 vswap, vbase;            // triangle sort: RAM0 slot pair toggle, slot the compares read
 		u8 ra0slot;                 // slot of the last RAM0 access

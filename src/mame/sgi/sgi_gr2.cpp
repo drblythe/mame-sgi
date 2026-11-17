@@ -1978,7 +1978,7 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 			}
 			pc = u16(pending);
 			pending = -1;
-			m_ge[ge].annul = m_ge[ge].annul_ret;
+			m_ge[ge].annul = m_ge[ge].annul_grace = m_ge[ge].annul_ret;
 			m_ge[ge].annul_ret = false;
 			continue;
 		}
@@ -2066,7 +2066,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
 				}
 				r.pc = u16(r.pending);
 				r.pending = -1;
-				g.annul = g.annul_ret;
+				g.annul = g.annul_grace = g.annul_ret;
 				g.annul_ret = false;
 				continue;
 			}
@@ -2564,10 +2564,18 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// each vertex into slot 1)
 	if ((w.alua == 0 || w.alub == 0 || w.ram0we) && sel != 0x7b)
 		g.ra0slot = (ram0a ^ ((g.sort_mode == 2) ? g.vswap : 0)) & 0x60;
-	// a return by ctl b annuls the whole run of conditional calls or jumps
-	// at the return address (the abort idiom: the draw and the clip call
-	// after it)
-	g.annul = g.annul && cond_ctl;
+	// a return by ctl b annuls the run of conditional calls or jumps that
+	// starts at the return address or at the word after it (the abort
+	// idiom: the draw and the clip call after it; the first-vertex helper
+	// 0x3893 and the annul-only routine 0x5e02, whose callers have one
+	// other word before the conditional call they skip)
+	if (g.annul && !cond_ctl)
+	{
+		g.annul = g.annul_grace;
+		g.annul_grace = false;
+	}
+	else if (g.annul)
+		g.annul_grace = false;
 	g.entry = false;
 	// sort controls: D91 toggles the triangle sort (on/off pairs), D90
 	// selects the quad sort; both last for the routine
@@ -2919,8 +2927,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		target = addr;
 		return (ctl == 4) ? 2 : 1;
 	case 9: case 0xb:
-		// b returns with the conditional call (or jump) at the return
-		// address not taken: the abort routines (0x775d, 0x0e71), called
+		// b returns with the conditional calls (or jumps) at the return
+		// address, or after one other word there, not taken: the abort routines (0x775d, 0x0e71), called
 		// from a chain of conditional calls, skip the draw call after
 		// theirs (0x762f-0x7631, 0x0c35-0x0c37); a routine end there still
 		// ends (the X row loop 0x8ad1-0x8ae2)
