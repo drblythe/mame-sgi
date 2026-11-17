@@ -262,6 +262,70 @@ private:
 	ge7_state m_ge[4];
 
 	// RE3
+	// GE7 sequencer control (word bits 25-22)
+	enum : u8
+	{
+		GE7_CTL_CONT       = 0x00,
+		GE7_CTL_JMPD       = 0x01,
+		GE7_CTL_CALLD      = 0x02,
+		GE7_CTL_JCD        = 0x03,
+		GE7_CTL_CCALLD     = 0x04,
+		GE7_CTL_JMP        = 0x05,
+		GE7_CTL_CALL       = 0x06,
+		GE7_CTL_JC         = 0x07,
+		GE7_CTL_CCALL      = 0x08,
+		GE7_CTL_RET        = 0x09,
+		GE7_CTL_END        = 0x0a,
+		GE7_CTL_RETB       = 0x0b,
+	};
+	// GE7 memory codes (bits 21-16)
+	enum : u8
+	{
+		GE7_MEM_NONE       = 0x36,
+		GE7_MEM_RD         = 0x3f,
+		GE7_MEM_PTR_BUS    = 0x01,
+		GE7_MEM_BASE_ST    = 0x02,
+		GE7_MEM_FADDR      = 0x04,
+		GE7_MEM_FCOUNT     = 0x05,
+		GE7_MEM_TILE       = 0x06,
+		GE7_MEM_FWAIT      = 0x34,
+		GE7_MEM_FSTART     = 0x35,
+	};
+	// GE7 condition selects (D57-51 in conditional words; flag registers from MFLAG, CFLAG, SLOT)
+	enum : u8
+	{
+		GE7_COND_MFLAG     = 0x00,
+		GE7_COND_CFLAG     = 0x20,
+		GE7_COND_SLOT      = 0x40,
+		GE7_COND_N         = 0x60,
+		GE7_COND_Z         = 0x62,
+		GE7_COND_NN        = 0x63,
+		GE7_COND_NZ        = 0x64,
+		GE7_COND_NMN       = 0x68,
+		GE7_COND_NMZ       = 0x69,
+		GE7_COND_NP        = 0x6b,
+		GE7_COND_T         = 0x77,
+	};
+	// GE7 clip tests (condition selects with D58)
+	enum : u8
+	{
+		GE7_CLIP_INSIDE    = 0x69,
+		GE7_CLIP_CLIP      = 0x66,
+		GE7_CLIP_REJECT    = 0x67,
+	};
+	// GE7 special functions (D57-51 in other words)
+	enum : u8
+	{
+		GE7_SPF_OUTCODE    = 0x60,
+		GE7_SPF_OUTCLR     = 0x6a,
+		GE7_SPF_PAIRTGL    = 0x6b,
+		GE7_SPF_TLATCH     = 0x72,
+		GE7_SPF_QLATCH     = 0x73,
+		GE7_SPF_OUTMERGE   = 0x74,
+		GE7_SPF_MFSET      = 0x79,
+		GE7_SPF_MFCLR      = 0x7a,
+		GE7_SPF_FLAGREG    = 0x7b,
+	};
 	// RE3 registers: group << 5 | register (group.register in the comments)
 	enum re3_reg : u8
 	{

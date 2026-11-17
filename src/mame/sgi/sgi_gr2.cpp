@@ -2238,7 +2238,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	u16 const addr = w.addr;
 
 	// shared RAM onto the internal bus
-	if (mem == 0x3f)
+	if (mem == GE7_MEM_RD)
 		g.bus = ge_mem(addr);
 	else if (mem & 0x20)
 		g.bus = ge_mem(g.ptr);
@@ -2286,7 +2286,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// words: 0xe1 the modes that need the general polygon path,
 		// 0xe5/0xe6 backface/frontface); the IRIX microcode uses no other
 		// address
-		if (code == 0 && w.sel == 0x7b)
+		if (code == 0 && w.sel == GE7_SPF_FLAGREG)
 		{
 			u32 const *const r = ge_flag_reg(g, ram0a);
 			return r ? *r : 0;
@@ -2301,7 +2301,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			// with no shared-RAM access the bus is undriven and the ALU B
 			// input sees 0 (A sees the latch): FMIN(source 4, source 4)
 			// gives P = 1 (the quad routine's slot 1/3 lighting entries)
-			if (alu_b && mem == 0x36)
+			if (alu_b && mem == GE7_MEM_NONE)
 				return 0;
 			return g.bus;
 		case 5: return g.bus;
@@ -2455,20 +2455,20 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 
 	// conditions test the flags of the word two before
 	u8 const ft = g.pipe[0].flags;
-	bool const cond_ctl = (ctl >= 3 && ctl <= 4) || (ctl >= 7 && ctl <= 8);
+	bool const cond_ctl = ctl == GE7_CTL_JCD || ctl == GE7_CTL_CCALLD || ctl == GE7_CTL_JC || ctl == GE7_CTL_CCALL;
 	bool take = false;
 	if (cond_ctl && g.annul)
 	{
 		// returned to by ctl b: not taken
 	}
-	else if (cond_ctl && g.entry && sel >= 0x60)
+	else if (cond_ctl && g.entry && sel >= GE7_COND_N)
 	{
 		// the first word of a dispatched routine: the flag conditions
 		// (0x60-0x7f, 'always' 0x77 included) have nothing in the condition
 		// pipeline yet and are not taken (the lighting property switch
 		// 0x3d4e starts with a jump to its end on 0x77)
 	}
-	else if (cond_ctl && sel < 0x60)
+	else if (cond_ctl && sel < GE7_COND_N)
 	{
 		// a bit of a flag register, D58 set testing it set and clear
 		// testing it clear: 0x00-0x1f the mode flags; 0x20-0x3f the
@@ -2478,17 +2478,17 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// 0x40-0x5f the slot status, byte s = the active attributes when
 		// slot s was loaded (HQ 0x80 + 0x20s: bit 1 a normal, bit 3 a v3f
 		// vertex), bit 2 once the GE has lit a buffered vertex
-		u32 const reg = (sel < 0x20) ? g.mflags : (sel < 0x40) ? g.cflags : g.sflags;
+		u32 const reg = (sel < GE7_COND_CFLAG) ? g.mflags : (sel < GE7_COND_SLOT) ? g.cflags : g.sflags;
 		take = BIT(reg, sel & 31) == w.d58;
 	}
-	else if (cond_ctl && w.d58 && (sel == 0x66 || sel == 0x67 || sel == 0x69))
+	else if (cond_ctl && w.d58 && (sel == GE7_CLIP_CLIP || sel == GE7_CLIP_REJECT || sel == GE7_CLIP_INSIDE))
 	{
 		// clip tests on the outcodes since the last clear: 0x69 every
 		// vertex inside (draw), 0x66 some vertex outside but no plane with
 		// all of them outside (clip), 0x67 all outside one plane (reject)
-		if (sel == 0x69)
+		if (sel == GE7_CLIP_INSIDE)
 			take = g.cor == 0;
-		else if (sel == 0x66)
+		else if (sel == GE7_CLIP_CLIP)
 			take = g.cor != 0 && g.cand == 0;
 		else
 			take = g.cand != 0;
@@ -2497,11 +2497,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	{
 		switch (sel)
 		{
-		case 0x60: take = ft & F_N; break;
+		case GE7_COND_N: take = ft & F_N; break;
 		case 0x61: take = ft & (F_N | F_Z); break;
-		case 0x62: take = ft & F_Z; break;
-		case 0x63: take = !(ft & F_N); break;
-		case 0x64: // greater than zero: the IRIX dash loop counts down to 0
+		case GE7_COND_Z: take = ft & F_Z; break;
+		case GE7_COND_NN: take = !(ft & F_N); break;
+		case GE7_COND_NZ: // greater than zero: the IRIX dash loop counts down to 0
 			// and must also end for the zero-length dash X sends after every
 			// dashed line (count -1); the IDE condition tests pass either way
 			take = !(ft & (F_Z | F_N));
@@ -2509,12 +2509,12 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		case 0x65: take = !(ft & (F_N | F_Z)); break;
 		case 0x66: take = ft & F_MN; break;
 		case 0x67: take = ft & F_MZ; break;
-		case 0x68: take = !(ft & F_MN); break;
-		case 0x69: take = !(ft & F_MZ); break;
+		case GE7_COND_NMN: take = !(ft & F_MN); break;
+		case GE7_COND_NMZ: take = !(ft & F_MZ); break;
 		case 0x6a: take = ft & F_P; break;
-		case 0x6b: take = !(ft & F_P); break;
+		case GE7_COND_NP: take = !(ft & F_P); break;
 		case 0x6f: take = !(ft & F_Z); break; // not zero (the large polygon path's per-GE section)
-		case 0x77: take = true; break;
+		case GE7_COND_T: take = true; break;
 		default:
 			LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: condition 0x%02x\n", ge, pc, sel);
 			break;
@@ -2526,9 +2526,9 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// (the triangle latch keeps the RAM0 slot register as of that
 		// word); 0x6b with D58 toggles the RAM0 slot pair (slot 1 <-> 3)
 		// for the next triangle of a quad
-		if (sel == 0x73)
+		if (sel == GE7_SPF_QLATCH)
 			g.qsam = (ft & F_P) ? 1 : 0;
-		else if (sel == 0x72)
+		else if (sel == GE7_SPF_TLATCH)
 		{
 			g.tsam = ((g.tsam >> 1) | ((ft & F_P) ? 4 : 0)) & 7;
 			// the RAM0 vertex: the slot the compare read; after a pass
@@ -2536,14 +2536,14 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			// slot 1 with the pair toggle
 			g.vbase = g.pipe[0].pass ? VBASE_SLOT1 : g.pipe[0].slot;
 		}
-		else if (sel == 0x79 || sel == 0x7a)
+		else if (sel == GE7_SPF_MFSET || sel == GE7_SPF_MFCLR)
 		{
 			// mode flags: 0x79 sets, 0x7a clears flag 8g + b, named by the
 			// RAM0 address 0x10 + 0x20g + b (polymode sets 0x11, 0x13, 0x17)
 			unsigned const f = BIT(ram0a, 5, 2) * 8 + BIT(ram0a, 0, 3);
-			g.mflags = (sel == 0x79) ? (g.mflags | (1U << f)) : (g.mflags & ~(1U << f));
+			g.mflags = (sel == GE7_SPF_MFSET) ? (g.mflags | (1U << f)) : (g.mflags & ~(1U << f));
 		}
-		else if (sel >= 0x60 && sel <= 0x65 && w.d58)
+		else if (sel >= GE7_SPF_OUTCODE && sel <= GE7_SPF_OUTCODE + 5 && w.d58)
 		{
 			// clip outcode bit sel - 0x60 of the current vertex: the sign
 			// of the word two before (w - x, w + x, w - y, w + y, w - z,
@@ -2556,7 +2556,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 				g.ccv = g.ccn = 0;
 			}
 		}
-		else if (sel == 0x74)
+		else if (sel == GE7_SPF_OUTMERGE)
 		{
 			// merge the word this one drives onto the bus into the
 			// outcodes: a stored vertex's outcode word (RAM2 / RAM1 0x18 in
@@ -2566,20 +2566,20 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			g.cor |= v & 0x3f;
 			g.cand &= v & 0x3f;
 		}
-		else if (sel == 0x6a && w.d58)
+		else if (sel == GE7_SPF_OUTCLR && w.d58)
 		{
 			// start of a transform: clear the outcodes
 			g.cor = g.ccv = g.ccn = 0;
 			g.cand = 0x3f;
 		}
-		else if (sel == 0x6b && w.d58)
+		else if (sel == GE7_SPF_PAIRTGL && w.d58)
 			g.vswap ^= 0x40;
 	}
 	// the RAM0 slot register: the slot of the last RAM0 access, an ALU
 	// operand read or a write (not a 0x7b flag-register access), with the pair toggle in
 	// effect (the polymode edge loop latches its compares while it loads
 	// each vertex into slot 1)
-	if ((w.alua == 0 || w.alub == 0 || w.ram0we) && sel != 0x7b)
+	if ((w.alua == 0 || w.alub == 0 || w.ram0we) && sel != GE7_SPF_FLAGREG)
 		g.ra0slot = (ram0a ^ ((g.sort_mode == 2) ? g.vswap : 0)) & 0x60;
 	// a return by ctl b annuls the run of conditional calls or jumps that
 	// starts at the return address or at the word after it (the abort
@@ -2657,7 +2657,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	{
 		g.ram0_wa = qmux(ram0a);
 		g.ram0_wv = ov;
-		g.ram0_wreg = (w.sel == 0x7b) ? int(ram0a) : -1;
+		g.ram0_wreg = (w.sel == GE7_SPF_FLAGREG) ? int(ram0a) : -1;
 	}
 	switch (w.ram2we)
 	{
@@ -2723,7 +2723,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		g.secoff = (m_sec_carry >= 0) ? int(u32(m_sec_carry) - g.ptr) : 0;
 	// shared-RAM write and pointer update; codes 0x03-0x05 and 0x34/0x35
 	// drive the shared-RAM <-> RE3 data funnel instead
-	if (mem == 0x05)
+	if (mem == GE7_MEM_FCOUNT)
 	{
 		// the count word steps the pointer too (GL's pixel write, token
 		// 0x0b5, reads the window's y origin from the context word after
@@ -2731,15 +2731,15 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		m_funnel_count = sv;
 		g.ptr++;
 	}
-	else if (mem == 0x03 || mem == 0x04)
+	else if (mem == 0x03 || mem == GE7_MEM_FADDR)
 	{
 		m_funnel_addr = sv;
 		// 0x04 also steps the pointer (GL's large read, token 0x0ac,
 		// reaches the context's 3.07 word past the one it addressed)
-		if (mem == 0x04)
+		if (mem == GE7_MEM_FADDR)
 			g.ptr++;
 	}
-	else if (mem == 0x35)
+	else if (mem == GE7_MEM_FSTART)
 	{
 		// S[2] the HQ context: S[3] its dump into shared RAM, else its load
 		// (S[1] the shared-RAM funnel, S[0] the host's, through gedma)
@@ -2753,7 +2753,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		else
 			m_funnel_armed = -1; // the host's funnel replaces it
 	}
-	else if (mem == 0x34)
+	else if (mem == GE7_MEM_FWAIT)
 	{
 		// imm bit 3 (the last word of each IRIX context swap path, after
 		// it sets the base to the incoming context's slot): the base
@@ -2816,14 +2816,14 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			}
 		}
 	}
-	else if (mem == 0x02)
+	else if (mem == GE7_MEM_BASE_ST)
 	{
 		// the base from the stored value (0x01 sets the pointer from the
 		// bus): the IRIX context swap (token 0x1f0) moves the base to the
 		// new context's shared-RAM slot
 		g.base = sv & 0xffff;
 	}
-	else if (mem >= 0x06 && mem <= 0x10)
+	else if (mem >= GE7_MEM_TILE && mem <= 0x10)
 	{
 		// tile funnel parameters (see funnel_tile)
 		m_funnel_param[mem] = sv;
@@ -2832,7 +2832,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// and the pointer/base alone
 		LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: memory code 0x%02x\n", ge, pc, mem);
 	}
-	else if (mem == 0x01)
+	else if (mem == GE7_MEM_PTR_BUS)
 	{
 		// the pointer from the internal bus: a value this word drives onto
 		// it (RAM2, RAM1 or O: the large polygon's vertex ring walk follows
@@ -2856,7 +2856,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		if ((g.ptr & 0xffff) == 0x6427) logerror("TEMP6427 = %08x token %03x pc %04x mem %02x base %x\n", sv, m_hq_token, pc, mem, g.base); // TEMP
 		ge_mem(g.ptr + g.secoff) = sv;
 	}
-	if (mem != 0x3f && mem != 0x01 && !(mem >= 0x02 && mem <= 0x10) && mem != 0x34 && mem != 0x35)
+	if (mem != GE7_MEM_RD && mem != GE7_MEM_PTR_BUS && !(mem >= GE7_MEM_BASE_ST && mem <= 0x10) && mem != GE7_MEM_FWAIT && mem != GE7_MEM_FSTART)
 	{
 		switch (mem & 7)
 		{
@@ -2925,25 +2925,25 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// sequencer
 	switch (ctl)
 	{
-	case 1: case 5:
+	case GE7_CTL_JMPD: case GE7_CTL_JMP:
 		target = addr;
-		return (ctl == 1) ? 2 : 1;
-	case 2: case 6:
-		stack.push_back(pc + ((ctl == 2) ? 2 : 1));
+		return (ctl == GE7_CTL_JMPD) ? 2 : 1;
+	case GE7_CTL_CALLD: case GE7_CTL_CALL:
+		stack.push_back(pc + ((ctl == GE7_CTL_CALLD) ? 2 : 1));
 		target = addr;
-		return (ctl == 2) ? 2 : 1;
-	case 3: case 7:
+		return (ctl == GE7_CTL_CALLD) ? 2 : 1;
+	case GE7_CTL_JCD: case GE7_CTL_JC:
 		if (!take)
 			return 0;
 		target = addr;
-		return (ctl == 3) ? 2 : 1;
-	case 4: case 8:
+		return (ctl == GE7_CTL_JCD) ? 2 : 1;
+	case GE7_CTL_CCALLD: case GE7_CTL_CCALL:
 		if (!take)
 			return 0;
-		stack.push_back(pc + ((ctl == 4) ? 2 : 1));
+		stack.push_back(pc + ((ctl == GE7_CTL_CCALLD) ? 2 : 1));
 		target = addr;
-		return (ctl == 4) ? 2 : 1;
-	case 9: case 0xb:
+		return (ctl == GE7_CTL_CCALLD) ? 2 : 1;
+	case GE7_CTL_RET: case GE7_CTL_RETB:
 		// b returns with the conditional calls (or jumps) at the return
 		// address, or after one other word there, not taken: the abort routines (0x775d, 0x0e71), called
 		// from a chain of conditional calls, skip the draw call after
@@ -2953,9 +2953,9 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			return 3;
 		target = stack.back();
 		stack.pop_back();
-		g.annul_ret = ctl == 0xb;
+		g.annul_ret = ctl == GE7_CTL_RETB;
 		return 2;
-	case 0xa:
+	case GE7_CTL_END:
 		return 3;
 	default:
 		return 0;
