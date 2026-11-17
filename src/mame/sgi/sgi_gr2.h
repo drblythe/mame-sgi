@@ -159,8 +159,9 @@ private:
 	void re3_pattern_fixed(u32 bits);
 	void re3_image_fixed(u32 pixels);
 	void re3_line_fixed();
-	void re3_gl_line();
+	void re3_gl_line(bool trig_minor = false, u32 trig = 0);
 	void re3_aa_pair(int major, double m, bool xmajor);
+	void re3_gl_plot(int x, int y);
 	void re3_unpack(u32 px, u32 &r, u32 &g, u32 &b) const;
 	u32 re3_blend(const u32 &px, u32 src) const;
 	void re3_pattern(u32 bits);
@@ -251,7 +252,11 @@ private:
 	bool m_re3_line;                  // a line span command waits for its end (1.02)
 	bool m_re3_tri = false;            // a GL triangle waits for its last write (2.10)
 	u32 m_re3_gl0[2] = {}, m_re3_gl2[2] = {}; // the first and last writes to 1.00 and 1.02 since the last command
-	u8 m_re3_gln0 = 0, m_re3_gln2 = 0;   // their counts (to 2)
+	u32 m_re3_glc = 0;                  // the second write to 1.00 (a line's minor start)
+	u8 m_re3_gln0 = 0, m_re3_gln2 = 0;   // their counts (1.00 to 3, 1.02 to 2)
+	bool m_gl_saved = false;            // the last GL line, for restarts at a new minor start
+	bool m_gl_svxmajor = false;
+	double m_gl_sv[5] = {};             // its x0, y0, x1, y1 and minor start
 	bool m_re3_gl1 = false;             // 1.01 written since the last command
 	u32 m_re3_gl1v = 0;                 // its value
 	bool m_re3_glline = false;          // a GL line or point waits for the next write

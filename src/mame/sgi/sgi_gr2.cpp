@@ -2823,17 +2823,22 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	if (m_re3_glline && !(group == 2 && reg == 0x1f))
 	{
 		m_re3_glline = false;
-		re3_gl_line();
+		// (the write after the command still sets the line up: a new minor
+		// start in 1.00 places it)
+		re3_gl_line(group == 1 && reg == 0, data);
 	}
 	if (group == 1 && reg == 0)
 	{
 		if (!m_re3_gln0)
 			m_re3_gl0[0] = data;
+		else if (m_re3_gln0 == 1)
+			m_re3_glc = data;
 		m_re3_gl0[1] = data;
-		m_re3_gln0 = std::min(m_re3_gln0 + 1, 2);
+		m_re3_gln0 = std::min(m_re3_gln0 + 1, 3);
 	}
 	else if (group == 1 && reg == 2)
 	{
+		m_gl_saved = false;
 		if (!m_re3_gln2)
 			m_re3_gl2[0] = data;
 		m_re3_gl2[1] = data;
@@ -2850,14 +2855,16 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	// span list 1.00)
 	if (group == 1 && (reg == 0 || reg == 2) && m_re3_line)
 	{
-		// X's spans are fixed point; a GE float here is a GL line restarted
-		// with a new start after its command (the wide-line passes), which
-		// the GL line model doesn't draw yet
-		if (!(data & 0x7f800000))
-			re3_line_fixed();
+		// X's spans are fixed point; a GE float here belongs to a GL line
+		// (the next one's set-up, or a new start for the wide-line passes)
+		// and leaves its state alone
 		m_re3_line = false;
-		m_re3_gln0 = m_re3_gln2 = 0;
-		m_re3_gl1 = false;
+		if (!(data & 0x7f800000))
+		{
+			re3_line_fixed();
+			m_re3_gln0 = m_re3_gln2 = 0;
+			m_re3_gl1 = false;
+		}
 	}
 
 	// the IRIX rectangle fill: armed by the command (2.1f = 0), started by
@@ -2901,6 +2908,8 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 			m_re3_rows = 0;
 			m_re3_armed = data == 0;
 			m_re3_line = data == 2 && m_hq[HQ_ATTRJMP] == 0x304; // TEMP gate
+			if (data != 2)
+				m_gl_saved = false;
 			// GL wrote the line's coordinates before the command, as floats
 			// (X's fixed-point ones that come before it belong to its last
 			// operation; its line takes the ones after the command)
@@ -3214,35 +3223,67 @@ static inline int re3_line_px(double c) { return int(std::ceil(c)) - 1; }
 // in rows (0x8000 = one pixel), to 1.02 on the major axis (x when it steps)
 /*
  * A GL line or point (2.1f = 2 after its coordinates), at the write after
- * the command. With two writes each to 1.00 and 1.02 it is a line: the
- * first writes are x0 and x1, the second 1.02 write y1, and y0 is 1.01 if
- * written (y-major lines, 0.08 bit 0) or else the second 1.00 write
- * (x-major ones); otherwise a span on row 1.01 from 1.00 to 1.02
- * (exclusive), as GL points come. The register roles are read from the
- * microcode's writes, and the pixels are a plain DDA, neither checked
- * against the hardware.
+ * the command (which still belongs to its set-up). With two writes each to
+ * 1.00 and 1.02 it is a line: the first writes are x0 and x1, the second
+ * 1.02 write y1, y0 is 1.01 if written (y-major lines) or else the second
+ * 1.00 write, which is the minor-axis start either way (x-major: y0;
+ * y-major: x at the first row). A later 1.00 write, or one right after the
+ * command, is a new minor start: the line is drawn moved across the minor
+ * axis to it. A command after nothing but new minor starts restarts the
+ * last line there (the wide-line passes); the magnitude is taken (the
+ * passes' last start comes negated). Otherwise a span on row 1.01 from
+ * 1.00 to 1.02 (exclusive), as GL points come. The register roles are read
+ * from the microcode's writes, and the pixels are a plain DDA, neither
+ * checked against the hardware.
  */
-void sgi_gr2_device::re3_gl_line()
+void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 {
 	bool const line = m_re3_gln0 >= 2 && m_re3_gln2 >= 2;
 	// a point writes 1.00, 1.01 and 1.02 afresh; a command after only a new
 	// start (the wide-line passes) is not one
 	bool const span = !line && m_re3_gl1 && m_re3_gln0 && m_re3_gln2;
+	bool const restart = !line && !span && !m_re3_gl1 && !m_re3_gln2 && (m_re3_gln0 || trig_minor) && m_gl_saved;
 	bool const has_y0 = m_re3_gl1;
+	unsigned const n0 = m_re3_gln0;
 	m_re3_gln0 = m_re3_gln2 = 0;
 	m_re3_gl1 = false;
-	auto plot = [&](int x, int y)
+	if (line || restart)
 	{
-		if (x >= 0 && x < int(FB_WIDTH) && y >= 0 && y < int(FB_HEIGHT))
-			re3_put(m_fb[y * FB_WIDTH + x], re3_colour(x, y));
-	};
-	if (line)
-	{
-		double const x0 = re3_coord(m_re3_gl0[0]), y0 = re3_coord(has_y0 ? m_re3_gl1v : m_re3_gl0[1]);
-		double const x1 = re3_coord(m_re3_gl2[0]), y1 = re3_coord(m_re3_gl2[1]);
-		if (std::isnan(x0) || std::isnan(y0) || std::isnan(x1) || std::isnan(y1) ||
-				std::fabs(x1 - x0) > FB_WIDTH || std::fabs(y1 - y0) > FB_WIDTH)
-			return;
+		double x0, y0, x1, y1, c;
+		bool xmajor;
+		if (line)
+		{
+			m_gl_saved = false;
+			c = re3_coord(m_re3_glc);
+			x0 = re3_coord(m_re3_gl0[0]);
+			y0 = has_y0 ? re3_coord(m_re3_gl1v) : c;
+			x1 = re3_coord(m_re3_gl2[0]);
+			y1 = re3_coord(m_re3_gl2[1]);
+			xmajor = !has_y0;
+			if (std::isnan(x0) || std::isnan(y0) || std::isnan(x1) || std::isnan(y1) || std::isnan(c) ||
+					std::fabs(x1 - x0) > FB_WIDTH || std::fabs(y1 - y0) > FB_WIDTH)
+				return;
+			m_gl_saved = true;
+			m_gl_svxmajor = xmajor;
+			m_gl_sv[0] = x0; m_gl_sv[1] = y0; m_gl_sv[2] = x1; m_gl_sv[3] = y1; m_gl_sv[4] = c;
+		}
+		else
+		{
+			x0 = m_gl_sv[0]; y0 = m_gl_sv[1]; x1 = m_gl_sv[2]; y1 = m_gl_sv[3]; c = m_gl_sv[4];
+			xmajor = m_gl_svxmajor;
+		}
+		// a new minor start moves the line across its minor axis
+		if (trig_minor || n0 >= 3 || restart)
+		{
+			double const m = std::fabs(re3_coord(trig_minor ? trig : m_re3_gl0[1]));
+			if (std::isnan(m))
+				return;
+			double const d = m - c;
+			if (xmajor)
+				y0 += d, y1 += d;
+			else
+				x0 += d, x1 += d;
+		}
 		// steps along the major axis, rounded (a 7-pixel segment can
 		// arrive as 6.9999)
 		int const n = int(std::lround(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0))));
@@ -3252,18 +3293,17 @@ void sgi_gr2_device::re3_gl_line()
 		// first of the next segment of a polyline (IRIS GL linestyle)
 		bool const stipple = BIT(m_re3[3][4], 8);
 		unsigned const repeat = std::max(1U, unsigned(BIT(m_re3[3][0xd], 0, 8)));
-		// antialiased (3.04 bit 9, the multi-pixel line, with the weights,
-		// bits 12-10): two pixels across the minor axis
-		bool const aa = BIT(m_re3[3][4], 9) && BIT(m_re3[3][4], 10, 3);
-		bool const xmajor = std::fabs(x1 - x0) >= std::fabs(y1 - y0);
+		// 3.04 bit 9: two pixels across the minor axis (weighted for
+		// antialiasing by bits 12-10)
+		bool const wide = BIT(m_re3[3][4], 9);
 		for (int i = 0; i <= n; i++)
 		{
 			double const t = n ? double(i) / n : 0.0;
 			double const x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
 			if (!stipple || BIT(m_re3[3][0xd], 8 + (m_ls_pos / repeat) % 16))
 			{
-				if (!aa)
-					plot(re3_line_px(x), re3_line_px(y));
+				if (!wide)
+					re3_gl_plot(re3_line_px(x), re3_line_px(y));
 				else if (xmajor)
 					re3_aa_pair(re3_line_px(x), y, true);
 				else
@@ -3282,13 +3322,20 @@ void sgi_gr2_device::re3_gl_line()
 		// pixel centres in [x0, x1), as for the polygon rows (IRIS GL's
 		// smooth points come at integer centres, a little either side)
 		for (int x = int(std::ceil(std::min(x0, x1) - 0.5)); x < int(std::ceil(std::max(x0, x1) - 0.5)); x++)
-			plot(x, row);
+			re3_gl_plot(x, row);
 	}
 }
 
+void sgi_gr2_device::re3_gl_plot(int x, int y)
+{
+	if (x >= 0 && x < int(FB_WIDTH) && y >= 0 && y < int(FB_HEIGHT))
+		re3_put(m_fb[y * FB_WIDTH + x], re3_colour(x, y));
+}
+
 /*
- * One step of an antialiased line: the two pixels whose centres straddle
- * the minor coordinate m, weighted by its distance from them. The weights
+ * One step of a two-pixel line (3.04 bit 9): the two pixels whose centres
+ * straddle the minor coordinate m, both in the colour, or for antialiasing
+ * (bits 12-10) weighted by its distance from them. The weights
  * are a table of eight 4-bit intensities in 3.1e:3.1d (entry 0 in 3.1e
  * bits 15-12), indexed by the top three bits of the fraction f of m - 0.5:
  * entry f for the far pixel, 7 - f for the near one (IRIS GL loads 2, 4,
@@ -3310,8 +3357,15 @@ void sgi_gr2_device::re3_aa_pair(int major, double m, bool xmajor)
 		int const y = xmajor ? lo + k : major;
 		if (x < 0 || x >= int(FB_WIDTH) || y < 0 || y >= int(FB_HEIGHT))
 			continue;
-		unsigned const w = BIT(table, 28 - 4 * (k ? f : 7 - f), 4);
 		u32 &px = m_fb[y * FB_WIDTH + x];
+		if (!BIT(m_re3[3][4], 10, 3))
+		{
+			// without the weights both pixels take the colour (the wide-line
+			// passes' two-pixel strokes)
+			re3_put(px, re3_colour(x, y));
+			continue;
+		}
+		unsigned const w = BIT(table, 28 - 4 * (k ? f : 7 - f), 4);
 		if (BIT(m_re3[3][3], 13))
 		{
 			re3_put(px, (re3_colour() & ~0xfU) | w);
