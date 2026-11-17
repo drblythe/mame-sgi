@@ -160,6 +160,9 @@ private:
 	void re3_image_fixed(u32 pixels);
 	void re3_line_fixed();
 	void re3_gl_line();
+	void re3_aa_pair(int major, double m, bool xmajor);
+	void re3_unpack(u32 px, u32 &r, u32 &g, u32 &b) const;
+	u32 re3_blend(const u32 &px, u32 src) const;
 	void re3_pattern(u32 bits);
 	void re3_put(u32 &px, u32 src);
 	u32 re3_dma_word(u32 data);
@@ -258,6 +261,7 @@ private:
 	int m_re3_y;                      // next pattern row
 	bool m_re3_image;                 // the words are 8-bit image pixels
 	bool m_re3_host = false;          // the pixel being written came from the host
+	bool m_re3_noblend = false;       // an antialiased line pixel, already blended by its weight
 	bool m_hq_skipdata = false;       // a token ended before its trailing data word arrived
 	int m_re3_x;                      // next image column
 	int m_re3_byte;                   // first pixel byte of the next image word

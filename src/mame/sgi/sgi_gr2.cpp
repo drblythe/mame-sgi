@@ -3008,6 +3008,10 @@ void sgi_gr2_device::re3_write(unsigned group, unsigned reg, u32 data)
 	}
 }
 
+// a colour component (8.11 fixed point) as 8 bits: GL writes a component c
+// as the float 16 + c, so 1.0 arrives as 256, which saturates
+static inline u32 re3_comp(u32 v) { return std::min<u32>(BIT(v, 11, 9), 0xff); }
+
 /*
  * The IRIX drawing colour: 2.00-2.02 hold 8.11 fixed point (GL writes
  * c + 16.0 as a float, whose low mantissa bits are that format). In colour
@@ -3020,7 +3024,7 @@ u32 sgi_gr2_device::re3_colour() const
 {
 	if (BIT(m_re3[3][3], 13))
 		return m_re3[2][0] >> 11;
-	u32 const r = BIT(m_re3[2][0], 11, 8), g = BIT(m_re3[2][1], 11, 8), b = BIT(m_re3[2][2], 11, 8);
+	u32 const r = re3_comp(m_re3[2][0]), g = re3_comp(m_re3[2][1]), b = re3_comp(m_re3[2][2]);
 	if (rgb4())
 	{
 		u32 const v = (r >> 7) << 3 | (g >> 6) << 1 | (b >> 7);
@@ -3060,10 +3064,10 @@ u32 sgi_gr2_device::re3_rgb(u32 r8, u32 g8, u32 b8, int x, int y) const
 	{
 		if (four)
 		{
-			u32 const v = (BIT(r8, 11, 8) >> 7) << 3 | (BIT(g8, 11, 8) >> 6) << 1 | (BIT(b8, 11, 8) >> 7);
+			u32 const v = (re3_comp(r8) >> 7) << 3 | (re3_comp(g8) >> 6) << 1 | (re3_comp(b8) >> 7);
 			return v | v << 4;
 		}
-		return (BIT(r8, 11, 8) & 0xe0) | ((BIT(b8, 11, 8) >> 3) & 0x18) | (BIT(g8, 11, 8) >> 5);
+		return (re3_comp(r8) & 0xe0) | ((re3_comp(b8) >> 3) & 0x18) | (re3_comp(g8) >> 5);
 	}
 	unsigned const d = matrix[y & 3][x & 3];
 	auto const component = [d](u32 p, unsigned n) -> u32
@@ -3073,12 +3077,12 @@ u32 sgi_gr2_device::re3_rgb(u32 r8, u32 g8, u32 b8, int x, int y) const
 	};
 	if (four)
 	{
-		u32 const v = component(BIT(r8, 11, 8), 1) << 3 | component(BIT(g8, 11, 8), 2) << 1 | component(BIT(b8, 11, 8), 1);
+		u32 const v = component(re3_comp(r8), 1) << 3 | component(re3_comp(g8), 2) << 1 | component(re3_comp(b8), 1);
 		return v | v << 4;
 	}
-	u32 const r = component(BIT(r8, 11, 8), 3);
-	u32 const g = component(BIT(g8, 11, 8), 3);
-	u32 const b = component(BIT(b8, 11, 8), 2);
+	u32 const r = component(re3_comp(r8), 3);
+	u32 const g = component(re3_comp(g8), 3);
+	u32 const b = component(re3_comp(b8), 2);
 	return (r << 5) | (b << 3) | g;
 }
 
@@ -3248,11 +3252,23 @@ void sgi_gr2_device::re3_gl_line()
 		// first of the next segment of a polyline (IRIS GL linestyle)
 		bool const stipple = BIT(m_re3[3][4], 8);
 		unsigned const repeat = std::max(1U, unsigned(BIT(m_re3[3][0xd], 0, 8)));
+		// antialiased (3.04 bit 9, the multi-pixel line, with the weights,
+		// bits 12-10): two pixels across the minor axis
+		bool const aa = BIT(m_re3[3][4], 9) && BIT(m_re3[3][4], 10, 3);
+		bool const xmajor = std::fabs(x1 - x0) >= std::fabs(y1 - y0);
 		for (int i = 0; i <= n; i++)
 		{
 			double const t = n ? double(i) / n : 0.0;
+			double const x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
 			if (!stipple || BIT(m_re3[3][0xd], 8 + (m_ls_pos / repeat) % 16))
-				plot(re3_line_px(x0 + (x1 - x0) * t), re3_line_px(y0 + (y1 - y0) * t));
+			{
+				if (!aa)
+					plot(re3_line_px(x), re3_line_px(y));
+				else if (xmajor)
+					re3_aa_pair(re3_line_px(x), y, true);
+				else
+					re3_aa_pair(re3_line_px(y), x, false);
+			}
 			if (stipple && i < n)
 				m_ls_pos++;
 		}
@@ -3267,6 +3283,46 @@ void sgi_gr2_device::re3_gl_line()
 		// smooth points come at integer centres, a little either side)
 		for (int x = int(std::ceil(std::min(x0, x1) - 0.5)); x < int(std::ceil(std::max(x0, x1) - 0.5)); x++)
 			plot(x, row);
+	}
+}
+
+/*
+ * One step of an antialiased line: the two pixels whose centres straddle
+ * the minor coordinate m, weighted by its distance from them. The weights
+ * are a table of eight 4-bit intensities in 3.1e:3.1d (entry 0 in 3.1e
+ * bits 15-12), indexed by the top three bits of the fraction f of m - 0.5:
+ * entry f for the far pixel, 7 - f for the near one (IRIS GL loads 2, 4,
+ * 6, 7, 8, 9, 11, 13, the ramp its LG1 back end loads for the same
+ * two-pixel passes). In colour index modes the weight replaces the low four
+ * bits of the index (a 16-entry ramp in the colour map); RGB pixels are
+ * blended towards the colour by weight / 15. The RE3's slope correction
+ * and endpoint filtering are not modelled.
+ */
+void sgi_gr2_device::re3_aa_pair(int major, double m, bool xmajor)
+{
+	double const c = m - 0.5;
+	int const lo = int(std::floor(c));
+	unsigned const f = std::min(7U, unsigned((c - lo) * 8.0));
+	u32 const table = (m_re3[3][0x1e] & 0xffff) << 16 | (m_re3[3][0x1d] & 0xffff);
+	for (int k = 0; k < 2; k++)
+	{
+		int const x = xmajor ? major : lo + k;
+		int const y = xmajor ? lo + k : major;
+		if (x < 0 || x >= int(FB_WIDTH) || y < 0 || y >= int(FB_HEIGHT))
+			continue;
+		unsigned const w = BIT(table, 28 - 4 * (k ? f : 7 - f), 4);
+		u32 &px = m_fb[y * FB_WIDTH + x];
+		if (BIT(m_re3[3][3], 13))
+		{
+			re3_put(px, (re3_colour() & ~0xfU) | w);
+			continue;
+		}
+		u32 r, g, b;
+		re3_unpack(px, r, g, b);
+		auto const mix = [w](u32 d, u32 s) -> u32 { return u32(int(d) + (int(re3_comp(s)) - int(d)) * int(w) / 15); };
+		m_re3_noblend = true;
+		re3_put(px, re3_rgb(mix(r, m_re3[2][0]) << 11, mix(g, m_re3[2][1]) << 11, mix(b, m_re3[2][2]) << 11, x, y));
+		m_re3_noblend = false;
 	}
 }
 
@@ -3502,7 +3558,9 @@ void sgi_gr2_device::re3_put(u32 &px, u32 src)
 		return;
 	u32 const mask = m_re3[3][0];
 	u32 v = src;
-	if (BIT(m_re3[3][3], 4))
+	if (BIT(m_re3[3][3], 21) && !BIT(m_re3[3][3], 13) && !m_re3_host && !m_re3_noblend)
+		v = re3_blend(px, src);
+	else if (BIT(m_re3[3][3], 4))
 	{
 		u32 const d = px;
 		switch (m_re3[3][3] & 0xf)
@@ -3526,6 +3584,60 @@ void sgi_gr2_device::re3_put(u32 &px, u32 src)
 		}
 	}
 	px = (px & ~mask) | (v & mask);
+}
+
+// an RGB pixel's components widened to 8 bits (a 4-bit pixel from the
+// buffer the write mask selects)
+void sgi_gr2_device::re3_unpack(u32 px, u32 &r, u32 &g, u32 &b) const
+{
+	if (rgb4())
+	{
+		u32 const p = BIT(px, (m_re3[3][0] & 0xf0) ? 4 : 0, 4);
+		r = BIT(p, 3) * 0xff;
+		g = BIT(p, 1, 2) * 0x55;
+		b = BIT(p, 0) * 0xff;
+		return;
+	}
+	u32 const r3 = BIT(px, 5, 3), g3 = BIT(px, 0, 3);
+	r = (r3 << 5) | (r3 << 2) | (r3 >> 1);
+	g = (g3 << 5) | (g3 << 2) | (g3 >> 1);
+	b = BIT(px, 3, 2) * 0x55;
+}
+
+/*
+ * Blending (3.03 bit 21, GL's blend enable): source factor in bits 6-4,
+ * destination factor in bits 9-7, as GL's blend function tokens send them
+ * (0 zero, 1 one, 2 the other's colour, 3 one minus it, 4 source alpha, 5
+ * one minus it); the source alpha is 2.03 (8.11, 1.0 = 256). The 8-bit
+ * board has no alpha planes: destination alpha (6, 7) reads as 1. The
+ * source colour is the pixel as it would have been written.
+ */
+u32 sgi_gr2_device::re3_blend(const u32 &px, u32 src) const
+{
+	u32 s[3], d[3];
+	re3_unpack(src, s[0], s[1], s[2]);
+	re3_unpack(px, d[0], d[1], d[2]);
+	u32 const sa = std::min<u32>(BIT(m_re3[2][3], 11, 9), 0x100);
+	auto const factor = [sa](unsigned code, u32 other) -> u32
+	{
+		u32 const o = other + (other >> 7);	// 0-255 as 0-256
+		switch (code)
+		{
+		case 0: return 0;
+		case 1: return 0x100;
+		case 2: return o;
+		case 3: return 0x100 - o;
+		case 4: return sa;
+		case 5: return 0x100 - sa;
+		case 6: return 0x100;
+		default: return 0;
+		}
+	};
+	u32 o[3];
+	for (int i = 0; i < 3; i++)
+		o[i] = std::min<u32>((s[i] * factor(BIT(m_re3[3][3], 4, 3), d[i]) + d[i] * factor(BIT(m_re3[3][3], 7, 3), s[i])) >> 8, 0xff);
+	int const n = int(&px - m_fb.get());
+	return re3_rgb(o[0] << 11, o[1] << 11, o[2] << 11, n % FB_WIDTH, n / FB_WIDTH);
 }
 
 /*
