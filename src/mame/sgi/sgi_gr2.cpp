@@ -1772,7 +1772,21 @@ void sgi_gr2_device::hq_run()
 					hq_ram0_write(tg, (m_hq_rel + dst - 0x160) & 0x7f, v);
 				}
 				else if (dst >= 0x80 && dst < 0x100)
+				{
 					hq_flag_write(tg, dst, v);
+					// a one-shot flag (0x88-0x8f: set for the next dispatch,
+					// rarely cleared) is new work for the GE, so a repeated
+					// dispatch after it runs: the IRIX glyph routine's second
+					// dispatch (0x03e1, 0x88) finishing the glyph, OpenGL's
+					// texture spans (0x02a, 0x8f); the other blocks hold
+					// state the microcode sets and clears (0xaa the polygon
+					// path, 0xce-0xe9 the context switch's). (Not the
+					// broadcast re-dispatch below: the mesh's hand-over.)
+					if (dst >= 0x88 && dst <= 0x8f)
+					{
+						m_hq_moved = true;
+					}
+				}
 				else
 				{
 					// the attribute-state bits 0x190-0x197 (0x190 colour,
