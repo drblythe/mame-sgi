@@ -223,6 +223,22 @@ private:
 	u16 m_hq_attr_ret = 0;             // where the sequence goes on
 	u32 m_hq_attr_ctl = 0;             // the control word that started it
 	u16 m_hq_vlatch = 0;               // routine for USEV vertices (LOADV, HQ command 0x32)
+	// the HQ2 context (the IDE's 29-word image; IRIX keeps it at words
+	// 0x163-0x17f of each context slot): dumped and loaded by the GE's
+	// data funnel (start word bit 2), see hq_ctx_dump/hq_ctx_load
+	static constexpr unsigned HQ_CTX_WORDS = 29;
+	void hq_ctx_dump(u32 *img) const;
+	void hq_ctx_load(u32 const *img);
+	bool hq_swap_head() const;
+	bool hq_swap_stop();
+	u16 m_hq_cmdstore[6] = {};          // the command store (HQ command 0x34)
+	u8 m_hq_cmdptr = 0;                 // its pointer
+	u32 m_hq_datareg = 0;               // the last FIFO data word moved
+	bool m_hq_susp = false;             // a routine waits for its operands (a context swap interrupted it)
+	u16 m_hq_susp_pc = 0;               // where it goes on (the MOVE that met the swap)
+	u16 m_hq_susp_token = 0;
+	bool m_hq_susp_consumed = false, m_hq_susp_pending = false;
+	int m_funnel_hq = -1;               // the HQ context funnel: -1 idle, 0 load, 1 dump
 	u32 m_hq_ctl;                     // the last control word's bits
 	u16 m_hq_disp;                    // the last dispatch's GE address
 	bool m_hq_moved;                  // a MOVE since the last dispatch

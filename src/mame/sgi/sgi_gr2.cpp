@@ -393,6 +393,15 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_attr_ret));
 	save_item(NAME(m_hq_attr_ctl));
 	save_item(NAME(m_hq_vlatch));
+	save_item(NAME(m_hq_cmdstore));
+	save_item(NAME(m_hq_cmdptr));
+	save_item(NAME(m_hq_datareg));
+	save_item(NAME(m_hq_susp));
+	save_item(NAME(m_hq_susp_pc));
+	save_item(NAME(m_hq_susp_token));
+	save_item(NAME(m_hq_susp_consumed));
+	save_item(NAME(m_hq_susp_pending));
+	save_item(NAME(m_funnel_hq));
 	save_item(NAME(m_hq_ctl));
 	save_item(NAME(m_hq_disp));
 	save_item(NAME(m_hq_moved));
@@ -515,6 +524,7 @@ void sgi_gr2_device::device_reset()
 	m_funnel_count = 0;
 	m_funnel_addr = 0;
 	m_funnel_armed = -1;
+	m_funnel_hq = -1;
 
 	for (xmap5_state &x : m_xmap)
 	{
@@ -813,14 +823,14 @@ void sgi_gr2_device::fifo_convert(u16 token, u32 data)
 		// routine); queued as a marker, so the HQ's vertex latch changes in
 		// FIFO order, between the routines it runs
 		m_fifo.emplace_back(FIFO_LATCH | (token & 0x1ff), 0);
-		m_fifo_conv = 0;
 		return;
 	}
 	if (!kind)
 	{
+		// a word without a conversion leaves the element count alone (the
+		// kernel's swap tokens can come between a vertex's words)
 		if (itof)
 			data = f2u(float(s32(data)));
-		m_fifo_conv = 0;
 		m_fifo.emplace_back(token, data);
 		return;
 	}
@@ -1248,6 +1258,102 @@ void sgi_gr2_device::misc_w(offs_t offset, u32 data, u32 mem_mask)
 // toggle)
 static constexpr u8 VBASE_SLOT1 = 0xff;
 
+/*
+ * The HQ2 context image, as the IDE's context switch test reads it (29
+ * words): 0-15 the attribute store (0x140-0x14f), 16-21 the command
+ * store, 22 the command register (the current token) with the vector
+ * register (the vertex latch) in bits 24-16, 23 the data register (the last
+ * FIFO word), 24-26 the active attributes, current attributes and flags
+ * (0x180, 0x190, 0x1a0: a bit each), 27 the pc with the command-store
+ * pointer in bits 18-16, the vertex counter in 22-20 and the FIFO state in
+ * 25-24, 28 the microcode word with the finish flags in bits 25-24. The
+ * pc and microcode word are a routine's that waits for its operands, or
+ * the end-of-token word when the engine is idle; the FIFO state is its
+ * operand state (bit 0 the current word read but not consumed, bit 1 its
+ * own word consumed). The vertex counter is the FIFO input's count of the
+ * words of the element being written (a swap can come between a vertex's
+ * words), with the element kind in bits 28-26; bits 31-29 hold the
+ * vertex-buffer slot count and bits 14-13 the slot the next vertex goes
+ * to (the relative vector), both HQ state a polygon split by a swap needs.
+ * The call stack is not part of it.
+ */
+
+void sgi_gr2_device::hq_ctx_dump(u32 *img) const
+{
+	for (unsigned i = 0; i < 16; i++)
+		img[i] = m_hq_ram[0x140 + i];
+	for (unsigned i = 0; i < 6; i++)
+		img[16 + i] = m_hq_cmdstore[i];
+	u16 const token = m_hq_susp ? m_hq_susp_token : m_hq_token;
+	img[22] = (token & 0x1ff) | u32(m_hq_vlatch & 0x1ff) << 16;
+	img[23] = m_hq_datareg;
+	for (unsigned b = 0; b < 3; b++)
+	{
+		u32 bits = 0;
+		for (unsigned k = 0; k < 16; k++)
+			if (m_hq_ram[0x180 + 16 * b + k])
+				bits |= 1U << k;
+		img[24 + b] = bits;
+	}
+	u16 const pc = m_hq_susp ? m_hq_susp_pc : m_hq_pc;
+	u32 const fifo = m_hq_susp ? ((m_hq_susp_pending ? 1 : 0) | (m_hq_susp_consumed ? 2 : 0)) : 0;
+	img[27] = (pc & 0x1fff) | u32(BIT(m_hq_rel, 5, 2)) << 13 | u32(m_hq_cmdptr & 7) << 16 | u32(m_fifo_conv & 7) << 20 | fifo << 24 | u32(m_fifo_conv_kind & 7) << 26 | u32(std::min(m_hq_vc, 7U)) << 29;
+	img[28] = (m_hq_susp ? (m_hqucode[pc & 0x1fff] & 0xffffff) : HQ_END_TOKEN) | (m_hq[HQ_VERSION] & 3) << 24;
+}
+
+void sgi_gr2_device::hq_ctx_load(u32 const *img)
+{
+	for (unsigned i = 0; i < 16; i++)
+		m_hq_ram[0x140 + i] = img[i];
+	for (unsigned i = 0; i < 6; i++)
+		m_hq_cmdstore[i] = img[16 + i] & 0x1ff;
+	m_hq_vlatch = BIT(img[22], 16, 9);
+	m_hq_datareg = img[23];
+	for (unsigned b = 0; b < 3; b++)
+		for (unsigned k = 0; k < 16; k++)
+			m_hq_ram[0x180 + 16 * b + k] = BIT(img[24 + b], k) ? 0xffff : 0;
+	m_hq_cmdptr = BIT(img[27], 16, 3) % 6;
+	m_fifo_conv = BIT(img[27], 20, 3);
+	m_fifo_conv_kind = BIT(img[27], 26, 3);
+	m_hq_vc = BIT(img[27], 29, 3);
+	m_hq_rel = BIT(img[27], 13, 2) << 5;
+	m_hq[HQ_VERSION] = (m_hq[HQ_VERSION] & ~3U) | BIT(img[28], 24, 2);
+	// a routine that was waiting for its operands goes on when they come
+	// (a slot never dumped holds zeros: idle)
+	m_hq_susp = (img[28] & 0xffffff) != HQ_END_TOKEN && (img[28] & 0xffffff) != 0;
+	if (m_hq_susp)
+	{
+		m_hq_susp_pc = img[27] & 0x1fff;
+		m_hq_susp_token = img[22] & 0x1ff;
+		m_hq_susp_pending = BIT(img[27], 24);
+		m_hq_susp_consumed = BIT(img[27], 25);
+	}
+}
+
+// the kernel's context swap token (IRIX) at the FIFO's head while another
+// routine runs
+bool sgi_gr2_device::hq_swap_head() const
+{
+	return !m_fifo.empty() && (m_fifo.front().first & 0x1ff) == 0x1f0 && m_hq_token != 0x1f0 && m_hq[HQ_ATTRJMP] == 0x304;
+}
+
+// a word that would read or step past a FIFO word stops before the swap
+// token: the routine's pc and operand state are what the context dump
+// saves, and the swap is taken (a swap can come between any two words a
+// process writes, in the middle of a command's operands)
+bool sgi_gr2_device::hq_swap_stop()
+{
+	if (!hq_swap_head())
+		return false;
+	m_hq_susp = true;
+	m_hq_susp_pc = m_hq_pc;
+	m_hq_susp_token = m_hq_token;
+	m_hq_susp_consumed = m_hq_consumed;
+	m_hq_susp_pending = m_hq_pending;
+	m_hq_active = false;
+	return true;
+}
+
 void sgi_gr2_device::hq_run()
 {
 	if (!m_hq_running)
@@ -1266,6 +1372,25 @@ void sgi_gr2_device::hq_run()
 			}
 			if (m_fifo.empty())
 				return;
+			// a routine a context swap interrupted (or a loaded context's)
+			// goes on with the first word that is not one of the kernel's
+			// swap tokens (0x1f0 out, 0x1e0-0x1e6 in, which run first): the
+			// rest of its operands
+			if (m_hq_susp)
+			{
+				u16 const t = m_fifo.front().first & 0x1ff;
+				if (t != 0x1f0 && (t < 0x1e0 || t > 0x1e6))
+				{
+					m_hq_susp = false;
+					m_hq_active = true;
+					m_hq_pc = m_hq_susp_pc;
+					m_hq_token = m_hq_susp_token;
+					m_hq_consumed = m_hq_susp_consumed;
+					m_hq_pending = m_hq_susp_pending;
+					m_hq_sp = 0;
+					continue;
+				}
+			}
 			if (m_hq_skipdata)
 			{
 				m_hq_skipdata = false;
@@ -1316,7 +1441,7 @@ void sgi_gr2_device::hq_run()
 			// alpha with 0x200000 and reads on, so its end sees a token
 			// (or the next word written, if that is one: the host may still
 			// be writing it)
-			if (m_hq_pending && !m_fifo.empty())
+			if (m_hq_pending && !m_fifo.empty() && !hq_swap_head())
 				m_fifo.pop_front();
 			else if (m_fifo.empty())
 				m_hq_skipdata = true;
@@ -1331,6 +1456,8 @@ void sgi_gr2_device::hq_run()
 			// bit 21 on a flow word (0x200000, the burst-class jumps)
 			if (m_fifo.empty())
 				return;
+			if (hq_swap_stop())
+				continue;
 			m_fifo.pop_front();
 			m_hq_consumed = true;
 			m_hq_pending = false;
@@ -1348,6 +1475,8 @@ void sgi_gr2_device::hq_run()
 			// operands from the data words that follow
 			if (m_fifo.empty())
 				return;
+			if (hq_swap_stop())
+				continue;
 			m_fifo.pop_front();
 			m_hq_consumed = true;
 			m_hq_pending = false;
@@ -1530,11 +1659,14 @@ void sgi_gr2_device::hq_run()
 				unsigned const src = BIT(w, 0, 5);
 				unsigned const dst = BIT(w, 5, 9);
 				u32 v = 0;
+				if ((src == 0 || BIT(w, 21)) && hq_swap_stop())
+					break;
 				if (src == 0)
 				{
 					if (m_fifo.empty())
 						return; // wait for data
 					v = m_fifo.front().second;
+					m_hq_datareg = v;
 					if (m_fifo.front().first >> 9)
 						LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: data 0x%08x with FIFO modifiers 0x%04x\n", m_hq_pc, v, m_fifo.front().first & ~0x1ffU);
 					if (BIT(w, 21))
@@ -1715,6 +1847,15 @@ void sgi_gr2_device::hq_run()
 			break;
 
 		case 6:
+			if (BIT(w, 18, 6) == 0x34)
+			{
+				// a command-store entry (the IDE context switch test's
+				// Cmds_store; IRIX's init clears all six)
+				m_hq_cmdstore[m_hq_cmdptr] = w & 0x1ff;
+				m_hq_cmdptr = (m_hq_cmdptr + 1) % 6;
+				m_hq_pc++;
+				break;
+			}
 			if (BIT(w, 18, 6) == 0x32)
 			{
 				// the vertex latch becomes token n's routine (strips and
@@ -2575,8 +2716,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	}
 	else if (mem == 0x35)
 	{
-		// S[1] the shared-RAM funnel (S[0] is the host's, through gedma)
-		if (BIT(addr, 1))
+		// S[2] the HQ context: S[3] its dump into shared RAM, else its load
+		// (S[1] the shared-RAM funnel, S[0] the host's, through gedma)
+		if (BIT(addr, 2))
+			m_funnel_hq = BIT(addr, 3) ? 1 : 0;
+		else if (BIT(addr, 1))
 		{
 			m_funnel_armed = BIT(addr, 3) ? 1 : 0;
 			m_funnel_tile = BIT(addr, 6);
@@ -2591,6 +2735,30 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// becomes the context base the context window maps to
 		if (BIT(addr, 3))
 			m_ctx_base = g.base & 0xffff;
+		// the HQ context funnel: count + 1 words at the address, relative to
+		// the context base (IRIX: words 0x163-0x17f of the outgoing slot in
+		// the swap, of the incoming one in token 0x1e6)
+		if (m_funnel_hq >= 0)
+		{
+			u32 img[HQ_CTX_WORDS];
+			unsigned const n = std::min<unsigned>(m_funnel_count + 1, HQ_CTX_WORDS);
+			if (m_funnel_hq)
+			{
+				hq_ctx_dump(img);
+				for (unsigned i = 0; i < n; i++)
+					ge_mem((g.base + m_funnel_addr + i) & 0xffff) = img[i];
+				// an interrupted routine leaves with its context
+				m_hq_susp = false;
+			}
+			else
+			{
+				hq_ctx_dump(img);
+				for (unsigned i = 0; i < n; i++)
+					img[i] = ge_mem((g.base + m_funnel_addr + i) & 0xffff);
+				hq_ctx_load(img);
+			}
+			m_funnel_hq = -1;
+		}
 		// wait for the funnel: it runs when its registers are all set
 		if (m_funnel_armed >= 0)
 		{
@@ -2660,7 +2828,6 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	else if (!(mem & 0x20))
 	{
 		if ((g.ptr & 0xffff) >= 0x6450 && (g.ptr & 0xffff) <= 0x6453) { static unsigned n; if (n++ < 60) logerror("TEMPORG sh[%x] = %08x token %03x pc %04x mem %02x\n", g.ptr, sv, m_hq_token, pc, mem); } // TEMP
-		if ((g.ptr & 0xffff) >= 0x300 && (g.ptr & 0xffff) < 0x380 && m_hq_token != 0x1f0) { static unsigned n; if (n++ < 200) logerror("TEMPSLOT sh[%x] = %08x token %03x pc %04x mem %02x base %x ctx %x\n", g.ptr, sv, m_hq_token, pc, mem, g.base, m_ctx_base); } // TEMP
 		if ((g.ptr & 0xffff) == 0x6427) logerror("TEMP6427 = %08x token %03x pc %04x mem %02x base %x\n", sv, m_hq_token, pc, mem, g.base); // TEMP
 		ge_mem(g.ptr + g.secoff) = sv;
 	}
