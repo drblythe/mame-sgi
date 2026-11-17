@@ -295,10 +295,15 @@ inline bool f_isfloat_op(unsigned op)
  *              1.00 or 1.02 after the command starts it (lines, span lists)
  *   tile       a DMA span (2.1f = 0x200000) fed by the GE's tile funnel
  */
+// a GE value: a float (exponent bits set), or zero, the same in every
+// format (the GE's 0.0; the microcode's unbiased fixed point; the biased
+// fixed point of the PROM and X puts x 0 at 0x400000, never at 0)
+inline bool re3_from_ge(u32 v) { return (v & 0x7f800000) || !(v & 0x7fffffff); }
+
 inline bool re3_is_fixed(u32 v)
 {
 	if (!(v & 0x7f800000))
-		return true;
+		return (v & 0x7fffffff) != 0;
 	// a positive float NaN or infinity (the GE's 0x7fc00000 'no position',
 	// e.g. the line command a move2i sends from the previous point) is a
 	// float, never fixed point (those leave bits 30-23 clear)
@@ -3052,7 +3057,7 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 		// (the next one's set-up, or a new start for the wide-line passes)
 		// and leaves its state alone
 		m_re3_line = false;
-		if (!(data & 0x7f800000))
+		if (!re3_from_ge(data))
 		{
 			re3_line_fixed();
 			m_re3_gln0 = m_re3_gln2 = 0;
@@ -3128,7 +3133,7 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 			// before the command belong to its last operation); 1.02 belongs
 			// to a triangle, and a DMA write (3.07 bit 19: X's 8-bit images,
 			// GL's lrectwrite) brings its own pixels
-			if (data == 0 && (m_re3_coords & (RE3_RECT | RE3_EDGES)) == RE3_RECT && (m_re3[RE3_XA] & 0x7f800000) && !BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_TOFB) && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) != 3 && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
+			if (data == 0 && (m_re3_coords & (RE3_RECT | RE3_EDGES)) == RE3_RECT && re3_from_ge(m_re3[RE3_XA]) && !BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_TOFB) && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) != 3 && m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 			{
 				m_re3_coords = 0;
 				m_re3_tri = false;
