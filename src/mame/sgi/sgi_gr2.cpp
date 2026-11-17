@@ -2156,21 +2156,20 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	unsigned const aop = w.aluop;
 	u32 a = src(w.alua, g.reg[w.alua_reg], true);
 	u32 b = src(w.alub, g.reg[w.alub_reg], false, true);
-	if (aop == 9)
+	// the ops with B as their main operand (FRSUB, FIXB, FPASSB) see source
+	// 4 as the constant 2.0, unless the word stores to shared RAM (memory
+	// codes 0x1x), when the bus carries the store data: the IRIX microcode's
+	// Newton-Raphson reciprocal steps (FRSUB, 2 - x * y), the wide-line
+	// loops' stroke width (FIXB: the countdown and the line command 2.1f =
+	// 2) and step (FPASSB: each pass moves the stroke by it), the IRIS GL
+	// point command (FIXB); FIXB of a store word's data clears the line
+	// command at the start of a line token
+	if (aop == 9 || aop == 15 || aop == 6)
 	{
-		// FRSUB's source 4 is the constant 2.0: the IRIX microcode's
-		// Newton-Raphson reciprocal steps (2 - x * y, 233 words) use it
-		if (w.alua == 4)
+		if (aop == 9 && w.alua == 4)
 			a = 0x40000000;
 		if (w.alub == 4)
 			b = 0x40000000;
-	}
-	else if (aop == 15 && w.alub == 4 && mem == 0x36)
-	{
-		// so is FIXB's with no shared-RAM read: the OpenGL and IRIS GL
-		// wide-line loops count down by it and write it as the line command
-		// (2.1f = 2), the IRIS GL point routine writes it as its command
-		b = 0x40000000;
 	}
 	unsigned const sel = w.sel;
 	u32 r = a;
