@@ -262,6 +262,18 @@ private:
 	ge7_state m_ge[4];
 
 	// RE3
+	// HQ2 state (MOVE destinations, m_hq_ram): the first address of each region
+	enum : u16
+	{
+		HQS_SLOTFLAG   = 0x080, // to 0x0ff
+		HQS_CFLAG      = 0x088, // to 0x0ff
+		HQS_RAM0       = 0x120, // to 0x13f
+		HQS_ATTR       = 0x140, // to 0x14f
+		HQS_ATTR_RAM0  = 0x160, // to 0x17f
+		HQS_ACT_ATTR   = 0x180, // to 0x18f
+		HQS_CUR_ATTR   = 0x190, // to 0x19f
+		HQS_FLAG_REG   = 0x1a0, // to 0x1af
+	};
 	// GE7 sequencer control (word bits 25-22)
 	enum : u8
 	{

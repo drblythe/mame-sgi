@@ -1284,7 +1284,7 @@ static constexpr u8 VBASE_SLOT1 = 0xff;
 void sgi_gr2_device::hq_ctx_dump(u32 *img) const
 {
 	for (unsigned i = 0; i < 16; i++)
-		img[i] = m_hq_ram[0x140 + i];
+		img[i] = m_hq_ram[HQS_ATTR + i];
 	for (unsigned i = 0; i < 6; i++)
 		img[16 + i] = m_hq_cmdstore[i];
 	u16 const token = m_hq_susp ? m_hq_susp_token : m_hq_token;
@@ -1294,7 +1294,7 @@ void sgi_gr2_device::hq_ctx_dump(u32 *img) const
 	{
 		u32 bits = 0;
 		for (unsigned k = 0; k < 16; k++)
-			if (m_hq_ram[0x180 + 16 * b + k])
+			if (m_hq_ram[HQS_ACT_ATTR + 16 * b + k])
 				bits |= 1U << k;
 		img[24 + b] = bits;
 	}
@@ -1307,14 +1307,14 @@ void sgi_gr2_device::hq_ctx_dump(u32 *img) const
 void sgi_gr2_device::hq_ctx_load(u32 const *img)
 {
 	for (unsigned i = 0; i < 16; i++)
-		m_hq_ram[0x140 + i] = img[i];
+		m_hq_ram[HQS_ATTR + i] = img[i];
 	for (unsigned i = 0; i < 6; i++)
 		m_hq_cmdstore[i] = img[16 + i] & 0x1ff;
 	m_hq_vlatch = BIT(img[22], 16, 9);
 	m_hq_datareg = img[23];
 	for (unsigned b = 0; b < 3; b++)
 		for (unsigned k = 0; k < 16; k++)
-			m_hq_ram[0x180 + 16 * b + k] = BIT(img[24 + b], k) ? 0xffff : 0;
+			m_hq_ram[HQS_ACT_ATTR + 16 * b + k] = BIT(img[24 + b], k) ? 0xffff : 0;
 	m_hq_cmdptr = BIT(img[27], 16, 3) % 6;
 	m_fifo_conv = BIT(img[27], 20, 3);
 	m_fifo_conv_kind = BIT(img[27], 26, 3);
@@ -1575,7 +1575,7 @@ void sgi_gr2_device::hq_run()
 				// flags: 0x1a1 a vertex sent, 0x1a8 buffer full); the word
 				// jumps when it is set (IDE active attribute test, the
 				// IRIX polygon vertex routines)
-				unsigned const reg = 0x180 + 8 * BIT(w, 16, 5) + BIT(w, 13, 3);
+				unsigned const reg = HQS_ACT_ATTR + 8 * BIT(w, 16, 5) + BIT(w, 13, 3);
 				// 0x19c is the hardware's vertex buffer full status
 				bool const bit = (reg == 0x19c) ? (m_hq_vc >= 4) : (m_hq_ram[reg] != 0);
 				m_hq_pc = bit ? BIT(w, 0, 13) : m_hq_pc + 1;
@@ -1708,7 +1708,7 @@ void sgi_gr2_device::hq_run()
 					// by the v3f vertices, have empty routines)
 					u32 status = 0;
 					for (unsigned k = 0; k < 16; k++)
-						if (m_hq_ram[0x180 + k])
+						if (m_hq_ram[HQS_ACT_ATTR + k])
 							status |= 1U << k;
 					u8 const tg = hq_targets(w);
 					hq_flag_write(tg, dst, status);
@@ -1717,7 +1717,7 @@ void sgi_gr2_device::hq_run()
 						m_hq_lastload = m_hq_rot;
 					for (unsigned k = 0; k < 16; k++)
 					{
-						if (!m_hq_ram[0x180 + k])
+						if (!m_hq_ram[HQS_ACT_ATTR + k])
 							continue;
 						u16 a = m_hq[HQ_ATTRJMP + k] & 0x1fff;
 						for (unsigned i = 0; i < 16; i++, a = (a + 1) & 0x1fff)
@@ -1727,8 +1727,8 @@ void sgi_gr2_device::hq_run()
 							if (acls == 4 && BIT(aw, 16))
 								break;
 							unsigned const as = BIT(aw, 0, 5), ad = BIT(aw, 5, 9);
-							if ((acls == 2 || acls == 3) && as >= 16 && ad >= 0x120 && ad < 0x140)
-								hq_ram0_write(tg, slot + ad - 0x120, m_hq_ram[0x140 + as - 16]);
+							if ((acls == 2 || acls == 3) && as >= 16 && ad >= HQS_RAM0 && ad < HQS_ATTR)
+								hq_ram0_write(tg, slot + ad - HQS_RAM0, m_hq_ram[HQS_ATTR + as - 16]);
 						}
 					}
 					m_hq_moved = m_hq_movedrun = true;
@@ -1744,7 +1744,7 @@ void sgi_gr2_device::hq_run()
 				else if (src == 5)
 					v = m_hq[HQ_NUMGE];
 				else if (src >= 16)
-					v = m_hq_ram[0x140 + src - 16]; // attribute registers
+					v = m_hq_ram[HQS_ATTR + src - 16]; // attribute registers
 				else
 					LOGMASKED(LOG_UNKNOWN, "hq 0x%04x: move source %u to 0x%03x\n", m_hq_pc, src, dst);
 
@@ -1754,7 +1754,7 @@ void sgi_gr2_device::hq_run()
 				// GE (IDE ATTR loads each GE in a loop, ATTR_ALL the same
 				// with bit 14 and no loop)
 				u8 const tg = hq_targets(w);
-				if (dst < 128 || (dst >= 0x120 && dst < 0x140) || (dst >= 0x160 && dst < 0x180))
+				if (dst < 128 || (dst >= HQS_RAM0 && dst < HQS_ATTR) || (dst >= HQS_ATTR_RAM0 && dst < HQS_ACT_ATTR))
 				{
 					m_hq_moved = m_hq_movedrun = true;
 					m_hq_loaded |= tg;
@@ -1763,15 +1763,15 @@ void sgi_gr2_device::hq_run()
 				}
 				if (dst < 128)
 					hq_ram0_write(tg, dst, v);
-				else if (dst >= 0x160 && dst < 0x180)
+				else if (dst >= HQS_ATTR_RAM0 && dst < HQS_ACT_ATTR)
 				{
 					// attribute register dst - 0x20 and the relative vector:
 					// the IRIX polyline loop (token 0x12e) moves each point
 					// here, the GE's line end and the next line's start
-					m_hq_ram[dst - 0x20] = v;
-					hq_ram0_write(tg, (m_hq_rel + dst - 0x160) & 0x7f, v);
+					m_hq_ram[dst - (HQS_ATTR_RAM0 - HQS_ATTR)] = v;
+					hq_ram0_write(tg, (m_hq_rel + dst - HQS_ATTR_RAM0) & 0x7f, v);
 				}
-				else if (dst >= 0x80 && dst < 0x100)
+				else if (dst >= HQS_SLOTFLAG && dst < HQS_SLOTFLAG + 0x80)
 				{
 					hq_flag_write(tg, dst, v);
 					// a one-shot flag (0x88-0x8f: set for the next dispatch,
@@ -1782,7 +1782,7 @@ void sgi_gr2_device::hq_run()
 					// state the microcode sets and clears (0xaa the polygon
 					// path, 0xce-0xe9 the context switch's). (Not the
 					// broadcast re-dispatch below: the mesh's hand-over.)
-					if (dst >= 0x88 && dst <= 0x8f)
+					if (dst >= HQS_CFLAG && dst < HQS_CFLAG + 8)
 					{
 						m_hq_moved = true;
 					}
@@ -1795,13 +1795,13 @@ void sgi_gr2_device::hq_run()
 					// microcode only ever sets them; they guard the calls
 					// that finish a pending primitive before a state change,
 					// which a colour-only, unlit vertex doesn't need)
-					if (dst >= 0x190 && dst < 0x198 && v)
-						std::fill_n(&m_hq_ram[0x190], 8, 0);
+					if (dst >= HQS_CUR_ATTR && dst < HQS_CUR_ATTR + 8 && v)
+						std::fill_n(&m_hq_ram[HQS_CUR_ATTR], 8, 0);
 					m_hq_ram[dst] = v;
 					// 0x120-0x13f also reach the GE's RAM0 (relative vector),
 					// from the word the control bits selected
-					if (dst >= 0x120 && dst < 0x140)
-						hq_ram0_write(tg, (m_hq_rel + dst - 0x120) & 0x7f, v);
+					if (dst >= HQS_RAM0 && dst < HQS_ATTR)
+						hq_ram0_write(tg, (m_hq_rel + dst - HQS_RAM0) & 0x7f, v);
 				}
 				m_hq_pc++;
 			}
@@ -1824,7 +1824,7 @@ void sgi_gr2_device::hq_run()
 				m_hq_attr_run = true;
 				m_hq_attr_left = 0;
 				for (unsigned k = 0; k < 16; k++)
-					if (m_hq_ram[0x180 + k])
+					if (m_hq_ram[HQS_ACT_ATTR + k])
 						m_hq_attr_left |= 1U << k;
 				m_hq_attr_ret = m_hq_pc + 1 + 8 * m_hq_vc;
 				m_hq_attr_ctl = w;
