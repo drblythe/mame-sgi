@@ -3356,7 +3356,13 @@ u32 sgi_gr2_device::re3_rgb_pixel(u32 r8, u32 g8, u32 b8, int x, int y) const
 	};
 	if (four)
 	{
-		u32 const v = component(re3_comp(r8), 1) << 3 | component(re3_comp(g8), 2) << 1 | component(re3_comp(b8), 1);
+		// the 4-bit pixel's 2-bit green is scaled from the top five bits
+		// instead, 3/2 of them, except that from 252 (the top six bits set)
+		// it is 48, the top level everywhere
+		u32 const g9 = BIT(g8, 11, 9);
+		u32 const gs = (g9 >= 252) ? 48 : (g9 >> 3) + (g9 >> 4);
+		u32 const g = std::min<u32>((gs >> 4) + (((gs & 0xfU) > d) ? 1 : 0), 3);
+		u32 const v = component(re3_comp(r8), 1) << 3 | g << 1 | component(re3_comp(b8), 1);
 		return v | v << 4;
 	}
 	u32 const r = component(re3_comp(r8), 3);
