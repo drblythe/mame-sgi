@@ -99,6 +99,7 @@ private:
 		u32 upsnap = 0;
 		u32 idlehist[2] = { 0, 0 };
 		int secoff = 0;
+		bool insec = false;           // between sequencer controls e and f
 	};
 
 	// a GE7 microword with its fields extracted
@@ -271,6 +272,7 @@ private:
 	u8 m_sec_n, m_sec_done;           // how many; which have left their section
 	int m_sec_carry;                  // where the next GE's section stores go on, or -1
 	int m_sec_carry_ge;               // the GE whose section left it
+	int m_sh_owner;                   // several GEs running: the one whose stores outside a section land, or -1
 	u16 m_hq_pc;
 	u16 m_hq_token;
 	u16 m_hq_ret[8];                  // HQ2 call stack

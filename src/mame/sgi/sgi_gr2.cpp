@@ -505,6 +505,7 @@ void sgi_gr2_device::device_reset()
 	m_sec_n = m_sec_done = 0;
 	m_sec_carry = -1;
 	m_sec_carry_ge = -1;
+	m_sh_owner = -1;
 	m_hq_pc = 0;
 	m_hq_token = 0;
 	std::fill(std::begin(m_hq_ret), std::end(m_hq_ret), 0);
@@ -2082,10 +2083,17 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
 		g.running = true;
 		g.idlehist[0] = g.idlehist[1] = 0;
 		g.secoff = 0;
+		g.insec = false;
 		m_sec_order[m_sec_n++] = i;
 		runs.push_back(run_state{ i, pc, {}, -1, true });
 	}
 
+	// the GEs of one dispatch run in lockstep, but outside a per-GE section
+	// only the GE the HQ last loaded alone stores to shared RAM: a light
+	// definition (token 0x07e) dispatches 0x4018 to every GE after loading
+	// the colour into one GE's RAM0, and the other GEs' stale RAM0 must not
+	// replace it
+	m_sh_owner = (runs.size() > 1) ? m_hq_lastload : -1;
 	unsigned alive = runs.size();
 	for (unsigned n = 0; alive && n < 1'000'000; n++)
 	{
@@ -2146,6 +2154,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
 		}
 		m_ge[r.ge].running = false;
 	}
+	m_sh_owner = -1;
 }
 
 // the RAM0 write still in the pipeline and the held GE-bus receives, at
@@ -2779,7 +2788,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// own later section (the quad routine's, then the clipper entry
 	// 0x1e02's) stores where its pointer says
 	if (ctl == 0xe && ges() > 1)
+	{
+		g.insec = true;
 		g.secoff = (m_sec_carry >= 0 && m_sec_carry_ge != int(ge)) ? int(u32(m_sec_carry) - g.ptr) : 0;
+	}
 	// shared-RAM write and pointer update; codes 0x03-0x05 and 0x34/0x35
 	// drive the shared-RAM <-> RE3 data funnel instead
 	if (mem == GE7_MEM_FCOUNT)
@@ -2913,7 +2925,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	{
 		if ((g.ptr & 0xffff) >= 0x6450 && (g.ptr & 0xffff) <= 0x6453) { static unsigned n; if (n++ < 60) logerror("TEMPORG sh[%x] = %08x token %03x pc %04x mem %02x\n", g.ptr, sv, m_hq_token, pc, mem); } // TEMP
 		if ((g.ptr & 0xffff) == 0x6427) logerror("TEMP6427 = %08x token %03x pc %04x mem %02x base %x\n", sv, m_hq_token, pc, mem, g.base); // TEMP
-		ge_mem(g.ptr + g.secoff) = sv;
+		if (m_sh_owner < 0 || g.insec || m_sh_owner == int(ge))
+			ge_mem(g.ptr + g.secoff) = sv;
 	}
 	if (mem != GE7_MEM_RD && mem != GE7_MEM_PTR_BUS && !(mem >= GE7_MEM_BASE_ST && mem <= 0x10) && mem != GE7_MEM_FWAIT && mem != GE7_MEM_FSTART)
 	{
@@ -2953,6 +2966,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		m_sec_carry_ge = ge;
 		m_sec_done |= 1U << ge;
 		g.secoff = 0;
+		g.insec = false;
 	}
 
 	if (w.flags & ge7_word::RE3)
