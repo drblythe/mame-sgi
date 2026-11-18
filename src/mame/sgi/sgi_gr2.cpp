@@ -630,7 +630,7 @@ rgb_t sgi_gr2_device::xmap_pixel(u32 mode, u32 p, rgb_t const *ci) const
 	case 4: case 5: // 12-bit
 		p = BIT(p, (pix_mode & 1) * 12, 12);
 		if (pd_mode == 1)
-			return rgb_t(m_dac[0].ram[BIT(p, 0, 4) * 0x11], m_dac[1].ram[BIT(p, 4, 4) * 0x11], m_dac[2].ram[BIT(p, 8, 4) * 0x11]);
+			return rgb_t(m_dac[0].ram[BIT(p, 4, 4) * 0x11], m_dac[1].ram[BIT(p, 0, 4) * 0x11], m_dac[2].ram[BIT(p, 8, 4) * 0x11]);
 		break;
 	case 6: // 16-bit
 		p &= 0xffff;
@@ -3292,6 +3292,11 @@ u32 sgi_gr2_device::re3_colour() const
 	if (BIT(m_re3[RE3_MODE], RE3_MODE_CI))
 		return m_re3[RE3_RED] >> 11;
 	u32 const r = re3_comp(m_re3[RE3_RED]), g = re3_comp(m_re3[RE3_GREEN]), b = re3_comp(m_re3[RE3_BLUE]);
+	if (rgb12())
+	{
+		u32 const v = (g >> 4) | (r >> 4) << 4 | (b >> 4) << 8;
+		return v | v << 12;
+	}
 	if (rgb4())
 	{
 		u32 const v = (r >> 7) << 3 | (g >> 6) << 1 | (b >> 7);
@@ -3341,6 +3346,11 @@ u32 sgi_gr2_device::re3_rgb_pixel(u32 r8, u32 g8, u32 b8, int x, int y) const
 	bool const four = rgb4();
 	if (!BIT(m_re3[RE3_MODE], RE3_MODE_DITHER))
 	{
+		if (rgb12())
+		{
+			u32 const v = (re3_comp(g8) >> 4) | (re3_comp(r8) >> 4) << 4 | (re3_comp(b8) >> 4) << 8;
+			return v | v << 12;
+		}
 		if (four)
 		{
 			u32 const v = (re3_comp(r8) >> 7) << 3 | (re3_comp(g8) >> 6) << 1 | (re3_comp(b8) >> 7);
@@ -3354,6 +3364,14 @@ u32 sgi_gr2_device::re3_rgb_pixel(u32 r8, u32 g8, u32 b8, int x, int y) const
 		u32 const s = (p >> (4 - n)) - (p >> 4);
 		return (s >> 4) + (((s & 0xfU) > d) ? 1 : 0);
 	};
+	if (rgb12())
+	{
+		// the 12-bit pixel's 4-bit components keep the top four bits and
+		// step up where the next four exceed the entry, with no scaling
+		auto const c4 = [d](u32 p) -> u32 { return std::min<u32>((p >> 4) + (((p & 0xfU) > d) ? 1 : 0), 15); };
+		u32 const v = c4(re3_comp(g8)) | c4(re3_comp(r8)) << 4 | c4(re3_comp(b8)) << 8;
+		return v | v << 12;
+	}
 	if (four)
 	{
 		// the 4-bit pixel's 2-bit green is scaled from the top five bits
@@ -3719,7 +3737,12 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 			continue;
 		u32 &px = m_fb[y * FB_WIDTH + x];
 		u32 v = BIT(pixels, 32 - bits * (i + 1), bits);
-		if (size == 0 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR))
+		if (size == 0 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR) && rgb12())
+		{
+			u32 const w = BIT(pixels, 12, 4) | BIT(pixels, 4, 4) << 4 | BIT(pixels, 20, 4) << 8;
+			v = w | w << 12;
+		}
+		else if (size == 0 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR))
 		{
 			// a 32-bit RGB pixel (GL's lrectwrite: ABGR) packed into the
 			// 8-bit RGB pixel, red 7-5, blue 4-3, green 2-0
@@ -3981,6 +4004,14 @@ void sgi_gr2_device::re3_put_pixel(u32 &px, u32 src)
 // buffer the write mask selects)
 void sgi_gr2_device::re3_unpack(u32 px, u32 &r, u32 &g, u32 &b) const
 {
+	if (rgb12())
+	{
+		u32 const p = BIT(px, (m_re3[RE3_PLANEMASK] & 0xfff000) ? 12 : 0, 12);
+		g = BIT(p, 0, 4) * 0x11;
+		r = BIT(p, 4, 4) * 0x11;
+		b = BIT(p, 8, 4) * 0x11;
+		return;
+	}
 	if (rgb4())
 	{
 		u32 const p = BIT(px, (m_re3[RE3_PLANEMASK] & 0xf0) ? 4 : 0, 4);

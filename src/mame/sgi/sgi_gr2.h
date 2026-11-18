@@ -185,6 +185,10 @@ private:
 	// an RGB pixel of 4 bits a buffer (red, green 2 bits, blue): a
 	// double-buffered window on the 8-bitplane board, RE3 3.03 bit 10 clear
 	bool rgb4() const { return planes8() && !BIT(m_re3[RE3_MODE], RE3_MODE_PIX8); }
+	// an RGB pixel of 12 bits a buffer (green in bits 3-0, red 7-4, blue
+	// 11-8; buffer 1 in bits 23-12): a double-buffered RGB window on a
+	// 24-bitplane board, RE3 3.03 pixel size (bits 11-10) 2
+	bool rgb12() const { return !planes8() && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_MODE], RE3_MODE_PIX8, 2) == 2; }
 	bool planes8() const { return m_board == BOARD_XS || m_board == BOARD_XSZ; }
 		unsigned ges() const { return (m_board == BOARD_ELAN) ? 4 : (m_board == BOARD_XZ) ? 2 : 1; }
 
