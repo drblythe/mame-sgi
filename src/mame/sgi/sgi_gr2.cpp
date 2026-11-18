@@ -428,6 +428,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_sec_n));
 	save_item(NAME(m_sec_done));
 	save_item(NAME(m_sec_carry));
+	save_item(NAME(m_sec_carry_ge));
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
 	save_item(NAME(m_hq_ret));
@@ -503,6 +504,7 @@ void sgi_gr2_device::device_reset()
 	std::fill(std::begin(m_sec_order), std::end(m_sec_order), 0);
 	m_sec_n = m_sec_done = 0;
 	m_sec_carry = -1;
+	m_sec_carry_ge = -1;
 	m_hq_pc = 0;
 	m_hq_token = 0;
 	std::fill(std::begin(m_hq_ret), std::end(m_hq_ret), 0);
@@ -2065,6 +2067,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
 	m_sec_n = 0;
 	m_sec_done = 0;
 	m_sec_carry = -1;
+	m_sec_carry_ge = -1;
 	for (unsigned i = 0; i < ges(); i++)
 	{
 		if (!BIT(mask, i))
@@ -2772,9 +2775,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// a per-GE section (sequencer controls e ... f, several GEs): the GEs'
 	// shared-RAM stores in it are serialised, each going on where the one
 	// before it in the dispatch stopped (IDE GESHRAM: GE n's id at
-	// GE_STATUS + MAXCONS + n; GEBUS: GE n's ten words at + 10n)
+	// GE_STATUS + MAXCONS + n; GEBUS: GE n's ten words at + 10n); a GE's
+	// own later section (the quad routine's, then the clipper entry
+	// 0x1e02's) stores where its pointer says
 	if (ctl == 0xe && ges() > 1)
-		g.secoff = (m_sec_carry >= 0) ? int(u32(m_sec_carry) - g.ptr) : 0;
+		g.secoff = (m_sec_carry >= 0 && m_sec_carry_ge != int(ge)) ? int(u32(m_sec_carry) - g.ptr) : 0;
 	// shared-RAM write and pointer update; codes 0x03-0x05 and 0x34/0x35
 	// drive the shared-RAM <-> RE3 data funnel instead
 	if (mem == GE7_MEM_FCOUNT)
@@ -2945,6 +2950,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	{
 		// a per-GE section ends: the next GE's stores go on from here
 		m_sec_carry = (g.ptr + g.secoff) & 0xffff;
+		m_sec_carry_ge = ge;
 		m_sec_done |= 1U << ge;
 		g.secoff = 0;
 	}

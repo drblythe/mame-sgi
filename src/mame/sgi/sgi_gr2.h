@@ -270,6 +270,7 @@ private:
 	u8 m_sec_order[4];                // per-GE sections: the dispatch's GEs in order
 	u8 m_sec_n, m_sec_done;           // how many; which have left their section
 	int m_sec_carry;                  // where the next GE's section stores go on, or -1
+	int m_sec_carry_ge;               // the GE whose section left it
 	u16 m_hq_pc;
 	u16 m_hq_token;
 	u16 m_hq_ret[8];                  // HQ2 call stack
