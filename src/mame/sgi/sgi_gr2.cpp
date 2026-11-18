@@ -341,6 +341,7 @@ static INPUT_PORTS_START(sgi_gr2)
 	PORT_START("CONFIG")
 	PORT_CONFNAME(0x07, 0x00, "Express board")
 	PORT_CONFSETTING(0x00, "XS (1 GE7, 8 bitplanes)")
+	PORT_CONFSETTING(0x05, "XSZ (1 GE7, 8 bitplanes, Z buffer)")
 	PORT_CONFSETTING(0x01, "XS24 (1 GE7, 24 bitplanes)")
 	PORT_CONFSETTING(0x02, "XS24Z (1 GE7, 24 bitplanes, Z buffer)")
 	PORT_CONFSETTING(0x04, "XZ (2 GE7s, 24 bitplanes, Z buffer)")
@@ -1058,7 +1059,7 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
  */
 u32 sgi_gr2_device::bdvers_r(offs_t offset)
 {
-	bool const planes24 = m_board != BOARD_XS;
+	bool const planes24 = !planes8();
 	bool const zbuffer = has_zbuffer();
 
 	u8 data = 0xff;
@@ -4000,14 +4001,14 @@ u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 			result = m_cid[m_dma_y * FB_WIDTH + m_dma_x]; // read source: the clip-ID planes
 		else if (BIT(m_re3[RE3_READSRC], 0, 3) == 2 && has_zbuffer())
 			result = u32(m_zb[m_dma_y * FB_WIDTH + m_dma_x]); // read source: the Z planes
-		else if (m_board == BOARD_XS && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && rgb4())
+		else if (planes8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && rgb4())
 		{
 			// a double-buffered 4-bit pixel (red, green 2 bits, blue), the
 			// back buffer's in bits 7-4 (read source 3.0b bit 3)
 			u32 const p = BIT(px, BIT(m_re3[RE3_READSRC], RE3_READSRC_BACK) ? 4 : 0, 4);
 			result = 0xff000000 | (BIT(p, 0) * 0xff) << 16 | (BIT(p, 1, 2) * 0x55) << 8 | BIT(p, 3) * 0xff;
 		}
-		else if (m_board == BOARD_XS && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI))
+		else if (planes8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI))
 		{
 			// an 8-bit RGB pixel read as a 32-bit host pixel (OpenGL's
 			// glReadPixels; IRIS GL reads four packed pixels a word) comes

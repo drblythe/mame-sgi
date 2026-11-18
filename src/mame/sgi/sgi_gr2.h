@@ -45,6 +45,7 @@ private:
 		BOARD_XS24Z = 2, // one GE7, 24 bitplanes, Z buffer
 		BOARD_ELAN = 3,  // four GE7s, 24 bitplanes, Z buffer
 		BOARD_XZ = 4,    // two GE7s, 24 bitplanes, Z buffer
+		BOARD_XSZ = 5,   // one GE7, 8 bitplanes, Z buffer
 	};
 
 	// one GE7's internal state (RAM0 is in m_ram0, visible to the host)
@@ -172,7 +173,8 @@ private:
 
 	// an RGB pixel of 4 bits a buffer (red, green 2 bits, blue): a
 	// double-buffered window on the 8-bitplane board, RE3 3.03 bit 10 clear
-	bool rgb4() const { return m_board == BOARD_XS && !BIT(m_re3[RE3_MODE], RE3_MODE_PIX8); }
+	bool rgb4() const { return planes8() && !BIT(m_re3[RE3_MODE], RE3_MODE_PIX8); }
+	bool planes8() const { return m_board == BOARD_XS || m_board == BOARD_XSZ; }
 		unsigned ges() const { return (m_board == BOARD_ELAN) ? 4 : (m_board == BOARD_XZ) ? 2 : 1; }
 
 	required_device<screen_device> m_screen;
@@ -433,7 +435,7 @@ private:
 	std::unique_ptr<s32[]> m_zb;      // the Z planes (24-bit signed depth), Z boards only
 	bool m_re3_zpix = false;          // the pixel being written has a depth (a triangle)
 	s32 m_re3_zval = 0;               // its depth
-	bool has_zbuffer() const { return m_board == BOARD_XS24Z || m_board == BOARD_XZ || m_board == BOARD_ELAN; }
+	bool has_zbuffer() const { return m_board == BOARD_XSZ || m_board == BOARD_XS24Z || m_board == BOARD_XZ || m_board == BOARD_ELAN; }
 	bool m_re3_armed;                 // a span command waits for its colour
 	bool m_re3_line;                  // a line span command waits for its end (1.02)
 	bool m_re3_tri = false;            // a GL triangle waits for its last write (2.10)
