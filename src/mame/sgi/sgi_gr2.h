@@ -177,6 +177,7 @@ private:
 	void re3_put(u32 &px, u32 src);
 	u32 re3_dma_word(u32 data);
 	u32 re3_dma(u32 data, bool write = true);
+	u32 re3_dma_pixel(u32 data, bool write);
 
 	// an RGB pixel of 4 bits a buffer (red, green 2 bits, blue): a
 	// double-buffered window on the 8-bitplane board, RE3 3.03 bit 10 clear

@@ -4038,6 +4038,23 @@ u32 sgi_gr2_device::re3_dma_word(u32 data)
  */
 u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 {
+	// a write puts each pixel 3.10 times along x: IRIS GL's rectzoom
+	// sends its x factor to the clip-ID reference register for the pixel
+	// copies that follow (the GE repeats the rows itself for y); values
+	// outside 1-255 (X's init leaves 0x3ff) write it once
+	if (m_dma_write)
+	{
+		unsigned const zoom = (m_re3[RE3_CIDREF] >= 1 && m_re3[RE3_CIDREF] <= 255) ? m_re3[RE3_CIDREF] : 1;
+		u32 result = 0;
+		for (unsigned i = 0; i < zoom && m_dma_active; i++)
+			result = re3_dma_pixel(data, write);
+		return result;
+	}
+	return re3_dma_pixel(data, write);
+}
+
+u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
+{
 	m_dma_fresh = false;
 	int const x0 = int(std::ceil(re3_coord(m_re3[RE3_XA])));
 	int const x1 = int(std::floor(re3_coord(m_re3[RE3_XB])));
