@@ -4053,6 +4053,19 @@ u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 	return re3_dma_pixel(data, write);
 }
 
+// a 32-bit ABGR pixel as the 8-bit board's RGB pixel (red 7-5, blue 4-3,
+// green 2-0), or as a 4-bit one (red, green 2 bits, blue) in both nibbles
+u32 sgi_gr2_device::re3_pack_abgr(u32 p) const
+{
+	u32 const r = BIT(p, 0, 8), g = BIT(p, 8, 8), b = BIT(p, 16, 8);
+	if (rgb4())
+	{
+		u32 const v = (r >> 7) << 3 | (g >> 6) << 1 | (b >> 7);
+		return v | v << 4;
+	}
+	return (r & 0xe0) | ((b >> 3) & 0x18) | (g >> 5);
+}
+
 u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 {
 	m_dma_fresh = false;
@@ -4066,6 +4079,11 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 		u32 &px = m_fb[m_dma_y * FB_WIDTH + m_dma_x];
 		if (m_dma_write && write)
 		{
+			// a 32-bit ABGR host pixel (3.07 bit 16; IRIS GL's rectcopy
+			// writes back what it read) is packed into the 8-bit board's
+			// RGB pixel, or its 4-bit double-buffered one
+			if (planes8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR))
+				data = re3_pack_abgr(data);
 			m_re3_host = true;
 			re3_put(px, data);
 			m_re3_host = false;
