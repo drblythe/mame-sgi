@@ -152,6 +152,7 @@ private:
 	void re3_fill_fixed(u32 color);
 	void re3_triangle();
 	void hq_slot(u32 w);
+	unsigned hq_slot_base() const;
 	u32 re3_colour() const;
 	u32 re3_colour(int x, int y) const;
 	u32 re3_rgb(u32 r, u32 g, u32 b, int x, int y) const;

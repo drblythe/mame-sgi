@@ -1914,12 +1914,21 @@ void sgi_gr2_device::hq_run()
  * batch 0x64d/0x4c), bit 4 alone (0x611 after a dispatch) selects slot 0,
  * bit 7 alone slot 1; 0x100100 loads at the next free slot.
  */
+// the RAM0 slot of the vertex counter: a full buffer (four vertices)
+// stays on slot 3, so the attributes a quad's end copies into the current
+// slot (CTL 0x1807c: the current normal and colour) land on its last
+// vertex, not on the first
+unsigned sgi_gr2_device::hq_slot_base() const
+{
+	return std::min(m_hq_vc, 3U) * 0x20;
+}
+
 void sgi_gr2_device::hq_slot(u32 w)
 {
 	if ((w & 0x90) == 0x90)
 	{
 		m_hq_vc = std::min(m_hq_vc + 1, 4U);
-		m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
+		m_hq_rel = hq_slot_base();
 	}
 	else if (BIT(w, 2))
 		m_hq_vc = m_hq_rel = 0;
@@ -1930,7 +1939,7 @@ void sgi_gr2_device::hq_slot(u32 w)
 	else if (BIT(w, 2))
 		m_hq_rel = 0;
 	if ((w & 0x100100) == 0x100100)
-		m_hq_rel = (m_hq_vc * 0x20) & 0x7f;
+		m_hq_rel = hq_slot_base();
 }
 
 // extract the fields of the microword at pc
