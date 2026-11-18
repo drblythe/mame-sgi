@@ -1983,6 +1983,7 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 {
 	// the vertex sort mode lasts for the routine
 	m_ge[ge].sort_mode = 0;
+	m_ge[ge].qsort = m_ge[ge].tsort = false;
 	m_ge[ge].annul_ret = m_ge[ge].annul = false;
 	m_ge[ge].entry = true;
 	std::vector<u16> stack;
@@ -2045,6 +2046,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
 			continue;
 		ge7_state &g = m_ge[i];
 		g.sort_mode = 0;
+		g.qsort = g.tsort = false;
 		g.annul_ret = g.annul = false;
 		g.entry = true;
 		g.running = true;
@@ -2286,6 +2288,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			unsigned const off = ((code == 0) ? ram0a : (code == 1) ? ram2a : ram1a) & 0x1f;
 			if (v != code)
 				return (v == 0) ? ram0[off | ((g.vbase == VBASE_SLOT1) ? (0x20U ^ g.vswap) : unsigned(g.vbase))] : (v == 1) ? g.ram2[off] : g.ram1[off];
+			// the RAM0 vertex keeping its rank: at the slot the compares
+			// read when they read RAM0 (the IRIX quad's triangles), else
+			// at the word's own slot (IDE SPFCOND compares registers)
+			if (v == 0 && g.vbase_op && g.vbase != VBASE_SLOT1)
+				return ram0[(ram0a & 0x1f) | g.vbase];
 			if (v == 0)
 				return ram0[(ram0a & 0x1f) | ((ram0a & 0x60) ^ g.vswap)];
 		}
@@ -2543,6 +2550,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			// (FPASSA/FPASSB, the outline loops' constant selections)
 			// slot 1 with the pair toggle
 			g.vbase = g.pipe[0].pass ? VBASE_SLOT1 : g.pipe[0].slot;
+			g.vbase_op = g.pipe[0].ra0op;
 		}
 		else if (sel == GE7_SPF_MFSET || sel == GE7_SPF_MFCLR)
 		{
@@ -2584,11 +2592,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			g.vswap ^= 0x40;
 	}
 	// the RAM0 slot register: the slot of the last RAM0 access, an ALU
-	// operand read or a write (not a 0x7b flag-register access), with the pair toggle in
-	// effect (the polymode edge loop latches its compares while it loads
-	// each vertex into slot 1)
+	// operand read or a write (not a 0x7b flag-register access), as
+	// accessed: with the pair toggle under the triangle sort (the
+	// polymode edge loop latches its compares while it loads each vertex
+	// into slot 1), through the quad mux under the quad sort (the IRIX
+	// quad's compares read the swapped pair)
 	if ((w.alua == 0 || w.alub == 0 || w.ram0we) && sel != GE7_SPF_FLAGREG)
-		g.ra0slot = (ram0a ^ ((g.sort_mode == 2) ? g.vswap : 0)) & 0x60;
+		g.ra0slot = ((g.sort_mode == 1) ? qmux(ram0a) : (ram0a ^ ((g.sort_mode == 2) ? g.vswap : 0))) & 0x60;
 	// a return by ctl b annuls the run of conditional calls or jumps that
 	// starts at the return address or at the word after it (the abort
 	// idiom: the draw and the clip call after it; the first-vertex helper
@@ -2602,12 +2612,20 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	else if (g.annul)
 		g.annul_grace = false;
 	g.entry = false;
-	// sort controls: D91 toggles the triangle sort (on/off pairs), D90
-	// selects the quad sort; both last for the routine
+	// sort controls, two latches for the routine: D90 selects the quad
+	// sort and ends a triangle sort, D91 toggles the triangle sort (on/off
+	// pairs); the triangle sort wins while on, then the quad sort applies
+	// again (the lighting entries turn the triangle sort on, then select
+	// the quad sort for the lighting itself)
+	if (BIT(sort, 0))
+	{
+		g.qsort = true;
+		g.tsort = false;
+	}
 	if (BIT(sort, 1))
-		g.sort_mode = (g.sort_mode == 2) ? 0 : 2;
-	else if (BIT(sort, 0))
-		g.sort_mode = 1;
+		g.tsort = !g.tsort;
+	if (BIT(sort, 0, 2))
+		g.sort_mode = g.tsort ? 2 : g.qsort ? 1 : 0;
 
 	// writes, at the end of the word
 	// with D83 the word's writes take the outcodes so far (the clipper's
@@ -2926,6 +2944,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	g.pipe[1].flags = (fn ? F_N : 0) | (fz ? F_Z : 0) | (p ? F_P : 0) | mflags;
 	g.pipe[1].slot = g.ra0slot;
 	g.pipe[1].pass = (w.aluop == 4 || w.aluop == 6);
+	g.pipe[1].ra0op = (w.alua == 0 || w.alub == 0);
 	g.out = r;
 	g.mout = m;
 	g.prev_bus = g.bus;

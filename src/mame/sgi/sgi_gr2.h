@@ -68,14 +68,17 @@ private:
 			u8 flags = 0;      // N, Z, P, MN, MZ
 			u8 slot = 0;       // the RAM0 slot register after it
 			bool pass = false; // a pass (FPASSA/FPASSB)
+			bool ra0op = false; // it read a RAM0 operand
 		} pipe[2];
 		u32 gbus[2];       // GE-bus data driven in the last two words
 		u8 sort_mode, qsam, tsam;
+		bool qsort = false, tsort = false; // sort controls: D90 quad selected, D91 triangle toggled on
 		bool annul_ret = false;     // ctl b: the return address's conditional call is not taken
 		bool annul = false;
 		bool annul_grace = false;   // the annul may still pass one word that is not a conditional transfer
 		bool entry = false;         // the first word of a dispatched routine
 		u8 vswap, vbase;            // triangle sort: RAM0 slot pair toggle, slot the compares read
+		bool vbase_op = false;      // the latched compare read a RAM0 operand
 		u8 ra0slot;                 // slot of the last RAM0 access
 		u32 mflags;                 // mode flags (special functions 0x79/0x7a)
 		u32 cflags = 0;             // condition-flag register (conditions 0x20-0x3f)
