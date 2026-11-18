@@ -372,6 +372,7 @@ void sgi_gr2_device::device_start()
 	m_geucode = std::make_unique<u32[]>(GE_UCODE_WORDS * 5);
 	m_fb = std::make_unique<u32[]>(FB_WIDTH * FB_HEIGHT);
 	m_cid = std::make_unique<u8[]>(FB_WIDTH * FB_HEIGHT);
+	m_zb = std::make_unique<s32[]>(FB_WIDTH * FB_HEIGHT);
 	m_gedecode = std::make_unique<ge7_word[]>(GE_UCODE_WORDS);
 	for (unsigned pc = 0; pc < GE_UCODE_WORDS; pc++)
 		ge_decode(pc);
@@ -383,6 +384,7 @@ void sgi_gr2_device::device_start()
 	save_pointer(NAME(m_geucode), GE_UCODE_WORDS * 5);
 	save_pointer(NAME(m_fb), FB_WIDTH * FB_HEIGHT);
 	save_pointer(NAME(m_cid), FB_WIDTH * FB_HEIGHT);
+	save_pointer(NAME(m_zb), FB_WIDTH * FB_HEIGHT);
 	save_item(NAME(m_hq));
 	save_item(NAME(m_misc));
 	save_item(NAME(m_board));
@@ -1057,7 +1059,7 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 u32 sgi_gr2_device::bdvers_r(offs_t offset)
 {
 	bool const planes24 = m_board != BOARD_XS;
-	bool const zbuffer = m_board == BOARD_XS24Z || m_board == BOARD_XZ || m_board == BOARD_ELAN;
+	bool const zbuffer = has_zbuffer();
 
 	u8 data = 0xff;
 	switch (offset)
@@ -2971,7 +2973,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
  * An RE3 register write (reg = group << 5 | register, enum re3_reg). The
  * set-up registers are buffered; a command (CMD) arms an operation and a
  * later write starts it: a rectangle by its last coordinate, a triangle by
- * TRI_START, a span by XA or XC, a GL line or point by the write after the
+ * the last set-up write (DROW1_ZHI), a span by XA or XC, a GL line or point by the write after the
  * command. Under the PROM a span fills when its colour (RED) follows.
  */
 void sgi_gr2_device::re3_write(unsigned reg, u32 data)
@@ -3085,7 +3087,7 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 	{
 		switch (reg)
 		{
-		case RE3_TRI_START:
+		case RE3_DROW1_ZHI:
 			// a GL triangle: the command (2.1f = 1) comes before the
 			// colour slopes, and this, the last write, starts it
 			if (m_re3_tri)
@@ -3330,6 +3332,14 @@ void sgi_gr2_device::re3_triangle()
 		dcdrow[c] = s32(m_re3[RE3_DROW_R + c]) - std::trunc(sa) * dcdx[c];
 		c0[c] = s32(m_re3[RE3_RED + c]);
 	}
+	// the depth plane, laid out like the colour planes: each value a
+	// 64-bit fixed-point number, the high word (even register) then the
+	// low word, / 2^26 in window depth units
+	auto const zpair = [this] (unsigned hi) { return double(s64(u64(m_re3[hi]) << 32 | m_re3[hi + 1])) / double(1 << 26); };
+	double const dzdx = dir * zpair(RE3_DX_ZHI);
+	double const dzdrow = zpair(RE3_DROW_ZHI) - std::trunc(sa) * dzdx;
+	double const z0 = zpair(RE3_ZHI);
+	bool const depth = has_zbuffer() && BIT(m_re3[RE3_ZMODE], RE3_ZMODE_ENABLE);
 	// the edge x registers hold each edge 1/8 row below its top vertex (the
 	// GE sends 1.05 and 1.04 0.0005 below the vertices)
 	static constexpr double EDGE_REF = 0.125 - 0.0005;
@@ -3363,7 +3373,16 @@ void sgi_gr2_device::re3_triangle()
 		int const p0 = std::max(0, int(std::ceil(fixed(std::min(x1, x2)) - 0.5)));
 		int const p1 = std::min(int(FB_WIDTH), int(std::ceil(fixed(std::max(x1, x2)) - 0.5)));
 		for (int x = p0; x < p1; x++)
+		{
+			if (depth)
+			{
+				double const z = z0 + dzdx * (x + 0.5 - xref) + dzdrow * (yref - yc);
+				m_re3_zval = s32(std::clamp(std::floor(z), -8388608.0, 8388607.0));
+				m_re3_zpix = true;
+			}
 			re3_put(m_fb[r * FB_WIDTH + x], gouraud ? shade(x, r) : dither ? re3_colour(x, r) : color);
+			m_re3_zpix = false;
+		}
 	}
 }
 
@@ -3817,6 +3836,35 @@ void sgi_gr2_device::re3_put(u32 &px, u32 src)
 	// window's visible rectangles; X's own context loads 0)
 	if (BIT(m_re3[RE3_CIDCTL], RE3_CIDCTL_TEST) && ((c ^ m_re3[RE3_CIDREF]) & BIT(m_re3[RE3_CIDCTL], RE3_CIDCTL_MASK, 4)))
 		return;
+	// the Z planes (Z boards): a clear writes BGCOLOR there (ZMODE CLEAR);
+	// a pixel with a depth is compared with the stored one (ZMODE FUNC,
+	// IRIS GL's ZF_ codes) and, passing, stores it, both through ZMASK
+	if (has_zbuffer())
+	{
+		s32 &zs = m_zb[&px - m_fb.get()];
+		u32 const zm = m_re3[RE3_ZMASK] & 0xffffff;
+		if (BIT(m_re3[RE3_ZMODE], RE3_ZMODE_CLEAR))
+			zs = util::sext((u32(zs) & ~zm) | (m_re3[RE3_BGCOLOR] & zm), 24);
+		else if (m_re3_zpix && BIT(m_re3[RE3_ZMODE], RE3_ZMODE_ENABLE))
+		{
+			s32 const z = m_re3_zval;
+			bool pass;
+			switch (BIT(m_re3[RE3_ZMODE], RE3_ZMODE_FUNC, 3))
+			{
+			case 0: pass = false; break;
+			case 1: pass = z < zs; break;
+			case 2: pass = z == zs; break;
+			case 3: pass = z <= zs; break;
+			case 4: pass = z > zs; break;
+			case 5: pass = z != zs; break;
+			case 6: pass = z >= zs; break;
+			default: pass = true; break;
+			}
+			if (!pass)
+				return;
+			zs = util::sext((u32(zs) & ~zm) | (u32(z) & zm), 24);
+		}
+	}
 	u32 const mask = m_re3[RE3_PLANEMASK];
 	u32 v = src;
 	if (BIT(m_re3[RE3_MODE], RE3_MODE_BLEND) && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && !m_re3_host && !m_re3_noblend)
@@ -3950,6 +3998,8 @@ u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 		}
 		else if (m_re3[RE3_READSRC] == 3)
 			result = m_cid[m_dma_y * FB_WIDTH + m_dma_x]; // read source: the clip-ID planes
+		else if (BIT(m_re3[RE3_READSRC], 0, 3) == 2 && has_zbuffer())
+			result = u32(m_zb[m_dma_y * FB_WIDTH + m_dma_x]); // read source: the Z planes
 		else if (m_board == BOARD_XS && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && rgb4())
 		{
 			// a double-buffered 4-bit pixel (red, green 2 bits, blue), the

@@ -354,21 +354,30 @@ private:
 		RE3_GREEN        = 0x41, // 2.01
 		RE3_BLUE         = 0x42, // 2.02
 		RE3_ALPHA        = 0x43, // 2.03
+		RE3_ZHI          = 0x44, // 2.04
+		RE3_ZLO          = 0x45, // 2.05
 		RE3_DROW_R       = 0x46, // 2.06
 		RE3_DROW_G       = 0x47, // 2.07
 		RE3_DROW_B       = 0x48, // 2.08
+		RE3_DROW_ZHI     = 0x4a, // 2.0a
+		RE3_DROW_ZLO     = 0x4b, // 2.0b
 		RE3_DROW1_R      = 0x4c, // 2.0c
 		RE3_DROW1_G      = 0x4d, // 2.0d
 		RE3_DROW1_B      = 0x4e, // 2.0e
-		RE3_TRI_START    = 0x50, // 2.10
+		RE3_DROW1_ZHI    = 0x50, // 2.10
+		RE3_DROW1_ZLO    = 0x51, // 2.11
 		RE3_DX_R         = 0x52, // 2.12
 		RE3_DX_G         = 0x53, // 2.13
 		RE3_DX_B         = 0x54, // 2.14
+		RE3_DX_ZHI       = 0x56, // 2.16
+		RE3_DX_ZLO       = 0x57, // 2.17
 		RE3_DATA         = 0x5e, // 2.1e
 		RE3_CMD          = 0x5f, // 2.1f
 		RE3_PLANEMASK    = 0x60, // 3.00
+		RE3_ZMASK        = 0x61, // 3.01
 		RE3_MODE         = 0x63, // 3.03
 		RE3_LINEMODE     = 0x64, // 3.04
+		RE3_ZMODE        = 0x65, // 3.05
 		RE3_XFERMODE     = 0x67, // 3.07
 		RE3_CIDCTL       = 0x69, // 3.09
 		RE3_READSRC      = 0x6b, // 3.0b
@@ -402,6 +411,9 @@ private:
 		RE3_SCRMASK_X_MAX      = 11, // 11 bits
 		RE3_SCRMASK_Y_MIN      =  0, // 10 bits
 		RE3_SCRMASK_Y_MAX      = 10, // 10 bits
+		RE3_ZMODE_FUNC         =  0, // 3 bits
+		RE3_ZMODE_CLEAR        =  3,
+		RE3_ZMODE_ENABLE       = 10,
 		RE3_LINEMODE_STYLE     =  8,
 		RE3_LINEMODE_WIDE      =  9,
 		RE3_LINEMODE_AA        = 10, // 3 bits
@@ -418,6 +430,10 @@ private:
 	u32 m_re3[4 * 32];                // by re3_reg
 	std::unique_ptr<u32[]> m_fb;      // 1280x1024, 24 bitplanes
 	std::unique_ptr<u8[]> m_cid;      // the 4 clip-ID planes
+	std::unique_ptr<s32[]> m_zb;      // the Z planes (24-bit signed depth), Z boards only
+	bool m_re3_zpix = false;          // the pixel being written has a depth (a triangle)
+	s32 m_re3_zval = 0;               // its depth
+	bool has_zbuffer() const { return m_board == BOARD_XS24Z || m_board == BOARD_XZ || m_board == BOARD_ELAN; }
 	bool m_re3_armed;                 // a span command waits for its colour
 	bool m_re3_line;                  // a line span command waits for its end (1.02)
 	bool m_re3_tri = false;            // a GL triangle waits for its last write (2.10)
