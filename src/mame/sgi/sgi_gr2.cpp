@@ -314,8 +314,12 @@ inline bool re3_is_fixed(u32 v)
 	// 12.11 value; OpenGL's glBitmap raster position)
 	if ((v & 0xff800000) == 0x45800000)
 		return true;
+	// fixed point from the microcode's (v ^ 0x800) * 0x800 keeps the
+	// coordinate's upper bits above bit 22: a far off-screen coordinate
+	// gives a small exponent field; a GE float near 0 (a vertex clipped to
+	// the screen's left edge, x = 0.0019) has an exponent of 0x60 or more
 	float const f = std::fabs(u2f(v));
-	return !(f < 8192.0f && (f == 0.0f || f >= 0.25f));
+	return !(f < 8192.0f && BIT(v, 23, 8) >= 0x40);
 }
 
 inline double re3_coord(u32 v)
