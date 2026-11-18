@@ -1992,11 +1992,22 @@ void sgi_gr2_device::ge_decode(unsigned pc)
  * GE7 sequencer: run from pc until an end of routine (or a return with an
  * empty stack) and its trailing word have executed.
  */
+void sgi_gr2_device::ge_tsort_restore(ge7_state &g)
+{
+	if (g.tsort_restore < 0)
+		return;
+	g.tsort = g.tsort_restore != 0;
+	g.tsort_restore = -1;
+	g.sort_mode = g.tsort ? 2 : g.qsort ? 1 : 0;
+}
+
 void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 {
 	// the vertex sort mode lasts for the routine
 	m_ge[ge].sort_mode = 0;
 	m_ge[ge].qsort = m_ge[ge].tsort = false;
+	m_ge[ge].tsort_stack.clear();
+	m_ge[ge].tsort_restore = -1;
 	m_ge[ge].annul_ret = m_ge[ge].annul = false;
 	m_ge[ge].entry = true;
 	std::vector<u16> stack;
@@ -2017,6 +2028,7 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 			}
 			pc = u16(pending);
 			pending = -1;
+			ge_tsort_restore(m_ge[ge]);
 			m_ge[ge].annul = m_ge[ge].annul_grace = m_ge[ge].annul_ret;
 			m_ge[ge].annul_ret = false;
 			continue;
@@ -2060,6 +2072,8 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
 		ge7_state &g = m_ge[i];
 		g.sort_mode = 0;
 		g.qsort = g.tsort = false;
+		g.tsort_stack.clear();
+		g.tsort_restore = -1;
 		g.annul_ret = g.annul = false;
 		g.entry = true;
 		g.running = true;
@@ -2106,6 +2120,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
 				}
 				r.pc = u16(r.pending);
 				r.pending = -1;
+				ge_tsort_restore(g);
 				g.annul = g.annul_grace = g.annul_ret;
 				g.annul_ret = false;
 				continue;
@@ -2970,6 +2985,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		return (ctl == GE7_CTL_JMPD) ? 2 : 1;
 	case GE7_CTL_CALLD: case GE7_CTL_CALL:
 		stack.push_back(pc + ((ctl == GE7_CTL_CALLD) ? 2 : 1));
+		g.tsort_stack.push_back(g.tsort);
 		target = addr;
 		return (ctl == GE7_CTL_CALLD) ? 2 : 1;
 	case GE7_CTL_JCD: case GE7_CTL_JC:
@@ -2981,6 +2997,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		if (!take)
 			return 0;
 		stack.push_back(pc + ((ctl == GE7_CTL_CCALLD) ? 2 : 1));
+		g.tsort_stack.push_back(g.tsort);
 		target = addr;
 		return (ctl == GE7_CTL_CCALLD) ? 2 : 1;
 	case GE7_CTL_RET: case GE7_CTL_RETB:
@@ -2994,6 +3011,14 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		target = stack.back();
 		stack.pop_back();
 		g.annul_ret = ctl == GE7_CTL_RETB;
+		// the triangle-sort latch is per call level: the caller's comes
+		// back after the delay slot (the lighting entries 0x4302-0x4402
+		// turn it on, and toggle it again in their return's delay slot)
+		if (!g.tsort_stack.empty())
+		{
+			g.tsort_restore = g.tsort_stack.back();
+			g.tsort_stack.pop_back();
+		}
 		return 2;
 	case GE7_CTL_END:
 		return 3;

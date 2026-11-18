@@ -73,6 +73,8 @@ private:
 		u32 gbus[2];       // GE-bus data driven in the last two words
 		u8 sort_mode, qsam, tsam;
 		bool qsort = false, tsort = false; // sort controls: D90 quad selected, D91 triangle toggled on
+		std::vector<bool> tsort_stack;   // the triangle-sort latch of each call level
+		int tsort_restore = -1;          // the caller's latch, back after a return's delay slot
 		bool annul_ret = false;     // ctl b: the return address's conditional call is not taken
 		bool annul = false;
 		bool annul_grace = false;   // the annul may still pass one word that is not a conditional transfer
@@ -142,6 +144,7 @@ private:
 	void hq_run();
 	void ge_decode(unsigned pc);
 	void ge_run(unsigned ge, u16 pc);
+	void ge_tsort_restore(ge7_state &g);
 	void ge_run_set(u8 mask, u16 pc);
 	void hq_rotator(u32 w);
 	u8 hq_targets(u32 w) const { return BIT(w, 14) ? u8((1U << ges()) - 1) : u8(1U << m_hq_rot); }
