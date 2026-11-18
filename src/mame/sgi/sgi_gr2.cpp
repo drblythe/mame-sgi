@@ -3318,6 +3318,18 @@ u32 sgi_gr2_device::re3_colour(int x, int y) const
 // an RGB pixel from 8.11 components, dithered or truncated (above)
 u32 sgi_gr2_device::re3_rgb(u32 r8, u32 g8, u32 b8, int x, int y) const
 {
+	// remembered for blending, which takes the source before its dither
+	u32 const px = re3_rgb_pixel(r8, g8, b8, x, y);
+	m_re3_src[0] = re3_comp(r8);
+	m_re3_src[1] = re3_comp(g8);
+	m_re3_src[2] = re3_comp(b8);
+	m_re3_src_px = px;
+	m_re3_src_valid = true;
+	return px;
+}
+
+u32 sgi_gr2_device::re3_rgb_pixel(u32 r8, u32 g8, u32 b8, int x, int y) const
+{
 	static u8 const matrix[4][4] =
 	{
 		{  0,  8,  2, 10 },
@@ -3867,6 +3879,12 @@ void sgi_gr2_device::funnel_tile()
  */
 void sgi_gr2_device::re3_put(u32 &px, u32 src)
 {
+	re3_put_pixel(px, src);
+	m_re3_src_valid = false;
+}
+
+void sgi_gr2_device::re3_put_pixel(u32 &px, u32 src)
+{
 	// the screen masks (3.13 x max << 11 | x min, 3.14 y max << 10 | y min):
 	// every pixel write is clipped to them, a GL context's window
 	// rectangle (the GE clips geometry; glyphs and pixel writes rely on
@@ -3977,12 +3995,16 @@ void sgi_gr2_device::re3_unpack(u32 px, u32 &r, u32 &g, u32 &b) const
  * (0 zero, 1 one, 2 the other's colour, 3 one minus it, 4 source alpha, 5
  * one minus it); the source alpha is 2.03 (8.11, 1.0 = 256). The 8-bit
  * board has no alpha planes: destination alpha (6, 7) reads as 1. The
- * source colour is the pixel as it would have been written.
+ * source is the colour before dithering (the pixel's own components when
+ * it was not computed from one); the result is dithered.
  */
 u32 sgi_gr2_device::re3_blend(const u32 &px, u32 src) const
 {
 	u32 s[3], d[3];
-	re3_unpack(src, s[0], s[1], s[2]);
+	if (m_re3_src_valid && src == m_re3_src_px)
+		s[0] = m_re3_src[0], s[1] = m_re3_src[1], s[2] = m_re3_src[2];
+	else
+		re3_unpack(src, s[0], s[1], s[2]);
 	re3_unpack(px, d[0], d[1], d[2]);
 	u32 const sa = std::min<u32>(BIT(m_re3[RE3_ALPHA], 11, 9), 0x100);
 	auto const factor = [sa](unsigned code, u32 other) -> u32

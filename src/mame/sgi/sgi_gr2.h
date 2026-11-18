@@ -159,6 +159,7 @@ private:
 	u32 re3_colour() const;
 	u32 re3_colour(int x, int y) const;
 	u32 re3_rgb(u32 r, u32 g, u32 b, int x, int y) const;
+	u32 re3_rgb_pixel(u32 r, u32 g, u32 b, int x, int y) const;
 	bool tmp_tile() const { return m_tt_left > 0; } // TEMP
 	mutable int m_tt_left = 0; // TEMP
 	void ge_flush(unsigned ge);
@@ -175,6 +176,7 @@ private:
 	u32 re3_blend(const u32 &px, u32 src) const;
 	void re3_pattern(u32 bits);
 	void re3_put(u32 &px, u32 src);
+	void re3_put_pixel(u32 &px, u32 src);
 	u32 re3_dma_word(u32 data);
 	u32 re3_dma(u32 data, bool write = true);
 	u32 re3_dma_pixel(u32 data, bool write);
@@ -467,6 +469,9 @@ private:
 	bool m_re3_image;                 // the words are 8-bit image pixels
 	bool m_re3_host = false;          // the pixel being written came from the host
 	bool m_re3_noblend = false;       // an antialiased line pixel, already blended by its weight
+	mutable u32 m_re3_src[3]{};       // the last RGB colour computed, before dithering (8 bits each)
+	mutable u32 m_re3_src_px = 0;     // and the pixel it gave
+	mutable bool m_re3_src_valid = false;
 	bool m_hq_skipdata = false;       // a token ended before its trailing data word arrived
 	int m_re3_x;                      // next image column
 	int m_re3_byte;                   // first pixel byte of the next image word
