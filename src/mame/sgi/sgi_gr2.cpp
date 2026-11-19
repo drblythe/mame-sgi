@@ -3469,6 +3469,9 @@ void sgi_gr2_device::re3_triangle()
 	// GE sends 1.05 and 1.04 0.0005 below the vertices)
 	static constexpr double EDGE_REF = 0.125 - 0.0005;
 	double const xref = xa + 0.5 * dir, yref = ytop - 0.0625;
+	// the depth starts from the top vertex's pixel column, not its exact x
+	// (fitted against the factory ras gold: two nearly coincident surfaces)
+	double const zxref = std::floor(xa) + 0.5 * dir;
 	auto const shade = [&](int x, int r) -> u32
 	{
 		u32 v[3];
@@ -3501,7 +3504,7 @@ void sgi_gr2_device::re3_triangle()
 		{
 			if (depth)
 			{
-				double const z = z0 + dzdx * (x + 0.5 - xref) + dzdrow * (yref - yc);
+				double const z = z0 + dzdx * (x + 0.5 - zxref) + dzdrow * (yref - yc);
 				m_re3_zval = s32(std::clamp(std::floor(z), -8388608.0, 8388607.0));
 				m_re3_zpix = true;
 			}
