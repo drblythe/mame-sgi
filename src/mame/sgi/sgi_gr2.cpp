@@ -378,6 +378,7 @@ void sgi_gr2_device::device_start()
 	m_fb = std::make_unique<u32[]>(FB_WIDTH * FB_HEIGHT);
 	m_cid = std::make_unique<u8[]>(FB_WIDTH * FB_HEIGHT);
 	m_zb = std::make_unique<s32[]>(FB_WIDTH * FB_HEIGHT);
+	m_stencil = std::make_unique<u8[]>(FB_WIDTH * FB_HEIGHT);
 	m_gedecode = std::make_unique<ge7_word[]>(GE_UCODE_WORDS);
 	for (unsigned pc = 0; pc < GE_UCODE_WORDS; pc++)
 		ge_decode(pc);
@@ -390,6 +391,7 @@ void sgi_gr2_device::device_start()
 	save_pointer(NAME(m_fb), FB_WIDTH * FB_HEIGHT);
 	save_pointer(NAME(m_cid), FB_WIDTH * FB_HEIGHT);
 	save_pointer(NAME(m_zb), FB_WIDTH * FB_HEIGHT);
+	save_pointer(NAME(m_stencil), FB_WIDTH * FB_HEIGHT);
 	save_item(NAME(m_hq));
 	save_item(NAME(m_misc));
 	save_item(NAME(m_board));
@@ -3998,12 +4000,65 @@ void sgi_gr2_device::re3_put_pixel(u32 &px, u32 src)
 		return;
 	// the Z planes (Z boards): a clear writes BGCOLOR there (ZMODE CLEAR);
 	// a pixel with a depth is compared with the stored one (ZMODE FUNC,
-	// IRIS GL's ZF_ codes) and, passing, stores it, both through ZMASK
+	// IRIS GL's ZF_ codes) and, passing, stores it, both through ZMASK.
+	// With 3.06 bit 23 the stencil planes are tested first: bits 3-0 the
+	// reference, 6-4 the function (GL's order: never, less, equal, lequal,
+	// greater, notequal, gequal, always; the reference compared with the
+	// stored value), 10-7 the mask; then bits 13-11 the operation when the
+	// stencil test fails, 16-14 when the depth test fails, 19-17 when both
+	// pass (0 keep, 1 invert, 3 replace with the reference, 4 increment,
+	// both clamped; 2 zero and 5 decrement assumed). A clear (ZMODE CLEAR)
+	// writes whatever the stencil test says, which still picks the
+	// operation: GL's depth clear fills with an EQUAL test and replace on
+	// both outcomes, the reference toggled each clear, so a clear leaves
+	// every pixel with the reference its frame then draws with
 	if (has_zbuffer())
 	{
-		s32 &zs = m_zb[&px - m_fb.get()];
+		int const n = int(&px - m_fb.get());
+		s32 &zs = m_zb[n];
 		u32 const zm = m_re3[RE3_ZMASK] & 0xffffff;
-		if (BIT(m_re3[RE3_ZMODE], RE3_ZMODE_CLEAR))
+		u32 const st = m_re3[RE3_STENCIL];
+		bool const stencil = BIT(st, 23);
+		bool const clear = BIT(m_re3[RE3_ZMODE], RE3_ZMODE_CLEAR);
+		bool spass = true;
+		u8 &ss = m_stencil[n];
+		auto const stencil_op = [&ss, st] (unsigned op)
+		{
+			switch (op)
+			{
+			case 1: ss = ~ss & 0xf; break;
+			case 2: ss = 0; break;
+			case 3: ss = st & 0xf; break;
+			case 4: if (ss < 0xf) ss++; break;
+			case 5: if (ss) ss--; break;
+			default: break;
+			}
+		};
+		if (stencil)
+		{
+			u8 const sm = BIT(st, 7, 4);
+			u8 const ref = st & sm, val = ss & sm;
+			bool pass;
+			switch (BIT(st, 4, 3))
+			{
+			case 0: pass = false; break;
+			case 1: pass = ref < val; break;
+			case 2: pass = ref == val; break;
+			case 3: pass = ref <= val; break;
+			case 4: pass = ref > val; break;
+			case 5: pass = ref != val; break;
+			case 6: pass = ref >= val; break;
+			default: pass = true; break;
+			}
+			if (!pass)
+			{
+				stencil_op(BIT(st, 11, 3));
+				if (!clear)
+					return;
+				spass = false;
+			}
+		}
+		if (clear)
 			zs = util::sext((u32(zs) & ~zm) | (m_re3[RE3_BGCOLOR] & zm), 24);
 		else if (m_re3_zpix && BIT(m_re3[RE3_ZMODE], RE3_ZMODE_ENABLE))
 		{
@@ -4021,9 +4076,15 @@ void sgi_gr2_device::re3_put_pixel(u32 &px, u32 src)
 			default: pass = true; break;
 			}
 			if (!pass)
+			{
+				if (stencil)
+					stencil_op(BIT(st, 14, 3));
 				return;
+			}
 			zs = util::sext((u32(zs) & ~zm) | (u32(z) & zm), 24);
 		}
+		if (stencil && spass)
+			stencil_op(BIT(st, 17, 3));
 	}
 	u32 const mask = m_re3[RE3_PLANEMASK];
 	u32 v = src;

@@ -399,6 +399,7 @@ private:
 		RE3_MODE         = 0x63, // 3.03
 		RE3_LINEMODE     = 0x64, // 3.04
 		RE3_ZMODE        = 0x65, // 3.05
+		RE3_STENCIL      = 0x66, // 3.06
 		RE3_XFERMODE     = 0x67, // 3.07
 		RE3_CIDCTL       = 0x69, // 3.09
 		RE3_READSRC      = 0x6b, // 3.0b
@@ -455,6 +456,7 @@ private:
 	std::unique_ptr<u32[]> m_fb;      // 1280x1024, 24 bitplanes
 	std::unique_ptr<u8[]> m_cid;      // the 4 clip-ID planes
 	std::unique_ptr<s32[]> m_zb;      // the Z planes (24-bit signed depth), Z boards only
+	std::unique_ptr<u8[]> m_stencil;  // the 4 stencil planes, Z boards only
 	bool m_re3_zpix = false;          // the pixel being written has a depth (a triangle)
 	s32 m_re3_apix = -1;              // the pixel's interpolated alpha (8.11), -1 for 2.03
 	s32 m_re3_zval = 0;               // its depth
