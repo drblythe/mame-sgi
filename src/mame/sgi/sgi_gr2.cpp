@@ -3954,18 +3954,26 @@ void sgi_gr2_device::re3_put_pixel(u32 &px, u32 src)
 	// this: IRIS GL text runs past a window's edge)
 	{
 		int const o = int(&px - m_fb.get()), x = o % int(FB_WIDTH), y = o / int(FB_WIDTH);
-		if (x < int(BIT(m_re3[RE3_SCRMASK_X], RE3_SCRMASK_X_MIN, 11)) || x > int(BIT(m_re3[RE3_SCRMASK_X], RE3_SCRMASK_X_MAX, 11)) || y < int(BIT(m_re3[RE3_SCRMASK_Y], RE3_SCRMASK_Y_MIN, 10)) || y > int(BIT(m_re3[RE3_SCRMASK_Y], RE3_SCRMASK_Y_MAX, 10)))
-			return;
-		// mask 2 (3.15/3.16, same layout), on with 3.12 bit 1: with bit 2
-		// it excludes its rectangle (the kernel loads a GL window's one
-		// obscured rectangle there when the window needs no clip IDs),
-		// without it the pixel must fall inside (X's GC clip rectangle)
+		bool const in1 = x >= int(BIT(m_re3[RE3_SCRMASK_X], RE3_SCRMASK_X_MIN, 11)) && x <= int(BIT(m_re3[RE3_SCRMASK_X], RE3_SCRMASK_X_MAX, 11)) && y >= int(BIT(m_re3[RE3_SCRMASK_Y], RE3_SCRMASK_Y_MIN, 10)) && y <= int(BIT(m_re3[RE3_SCRMASK_Y], RE3_SCRMASK_Y_MAX, 10));
+		// mask 2 (3.15/3.16, same layout), on with 3.12 bit 1; bits 3-2
+		// combine it with mask 1: 1 = mask 1 minus mask 2 (the kernel loads
+		// a GL window's one obscured rectangle there when the window needs
+		// no clip IDs, 3.12 = 7), 3 = either mask (a window visible in two
+		// rectangles, one in each, 3.12 = 0xf), otherwise both (X's GC clip
+		// rectangle, 3.12 = 0xa)
+		bool pass = in1;
 		if (BIT(m_re3[RE3_SCRMASK_CTL], 1))
 		{
-			bool const inside = x >= int(BIT(m_re3[RE3_SCRMASK2_X], RE3_SCRMASK_X_MIN, 11)) && x <= int(BIT(m_re3[RE3_SCRMASK2_X], RE3_SCRMASK_X_MAX, 11)) && y >= int(BIT(m_re3[RE3_SCRMASK2_Y], RE3_SCRMASK_Y_MIN, 10)) && y <= int(BIT(m_re3[RE3_SCRMASK2_Y], RE3_SCRMASK_Y_MAX, 10));
-			if (inside == BIT(m_re3[RE3_SCRMASK_CTL], 2))
-				return;
+			bool const in2 = x >= int(BIT(m_re3[RE3_SCRMASK2_X], RE3_SCRMASK_X_MIN, 11)) && x <= int(BIT(m_re3[RE3_SCRMASK2_X], RE3_SCRMASK_X_MAX, 11)) && y >= int(BIT(m_re3[RE3_SCRMASK2_Y], RE3_SCRMASK_Y_MIN, 10)) && y <= int(BIT(m_re3[RE3_SCRMASK2_Y], RE3_SCRMASK_Y_MAX, 10));
+			switch (BIT(m_re3[RE3_SCRMASK_CTL], 2, 2))
+			{
+			case 1: pass = in1 && !in2; break;
+			case 3: pass = in1 || in2; break;
+			default: pass = in1 && in2; break;
+			}
 		}
+		if (!pass)
+			return;
 	}
 	u8 &c = m_cid[&px - m_fb.get()];
 	// 3.09 bits 15-12: the clip-ID planes written, not the colour; the value
