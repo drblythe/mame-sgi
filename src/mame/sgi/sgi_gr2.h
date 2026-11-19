@@ -146,7 +146,7 @@ private:
 	void ge_decode(unsigned pc);
 	void ge_run(unsigned ge, u16 pc);
 	void ge_tsort_restore(ge7_state &g);
-	void ge_run_set(u8 mask, u16 pc);
+	void ge_run_set(u8 mask, u16 pc, bool handover = false);
 	void hq_rotator(u32 w);
 	u8 hq_targets(u32 w) const { return BIT(w, 14) ? u8((1U << ges()) - 1) : u8(1U << m_hq_rot); }
 	void hq_ram0_write(u8 mask, unsigned a, u32 v);
@@ -272,7 +272,8 @@ private:
 	u8 m_sec_n, m_sec_done;           // how many; which have left their section
 	int m_sec_carry;                  // where the next GE's section stores go on, or -1
 	int m_sec_carry_ge;               // the GE whose section left it
-	int m_sh_owner;                   // several GEs running: the one whose stores outside a section land, or -1
+	int m_sh_owner;                   // several GEs running: the one whose shared-RAM stores (outside a section) and RE3 writes land, or -1
+	int m_bus_owner;                  // a hand-over to several GEs: the GE whose bus they all hear, or -1
 	u16 m_hq_pc;
 	u16 m_hq_token;
 	u16 m_hq_ret[8];                  // HQ2 call stack

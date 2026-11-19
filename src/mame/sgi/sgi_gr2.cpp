@@ -506,6 +506,7 @@ void sgi_gr2_device::device_reset()
 	m_sec_carry = -1;
 	m_sec_carry_ge = -1;
 	m_sh_owner = -1;
+	m_bus_owner = -1;
 	m_hq_pc = 0;
 	m_hq_token = 0;
 	std::fill(std::begin(m_hq_ret), std::end(m_hq_ret), 0);
@@ -1528,12 +1529,13 @@ void sgi_gr2_device::hq_run()
 				// context switch); they run word by word together
 				m_hq_pc++;
 				u8 const all = u8((1U << ges()) - 1);
+				bool const handover = !m_hq_loaded;
 				u8 const mask = m_hq_loaded ? m_hq_loaded : all;
 				m_hq_loaded &= ~mask;
 				m_hq_bcast = false;
 				m_hq_disp = u16(w);
 				m_hq_moved = false;
-				ge_run_set(mask, u16(w));
+				ge_run_set(mask, u16(w), handover);
 				// the per-dispatch flags (GE conditions 0x20-0x3f) are taken
 				// by the GEs that ran
 				for (unsigned i = 0; i < ges(); i++)
@@ -2054,7 +2056,7 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 // each word a GE receives what its upstream neighbour drove as of the
 // word's start, and a GE reaching a per-GE section (control e) waits until
 // the GEs before it in the dispatch have left theirs
-void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
+void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 {
 	struct run_state
 	{
@@ -2088,12 +2090,17 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
 		runs.push_back(run_state{ i, pc, {}, -1, true });
 	}
 
-	// the GEs of one dispatch run in lockstep, but outside a per-GE section
-	// only the GE the HQ last loaded alone stores to shared RAM: a light
-	// definition (token 0x07e) dispatches 0x4018 to every GE after loading
-	// the colour into one GE's RAM0, and the other GEs' stale RAM0 must not
-	// replace it
+	// the GEs of one dispatch run in lockstep, but only the GE the HQ last
+	// loaded alone writes the RE3 and, outside a per-GE section, stores to
+	// shared RAM: a light definition (token 0x07e) dispatches 0x4018 to
+	// every GE after loading the colour into one GE's RAM0, and the other
+	// GEs' stale RAM0 must not replace it; a line strip's hand-over draws
+	// nothing from the other GEs.  In a hand-over (nothing loaded) every
+	// GE hears that GE's bus instead of its upstream neighbour's, so the
+	// newest vertex reaches every GE's window and the GE that has it keeps
+	// it (a closed line's last segment starts there)
 	m_sh_owner = (runs.size() > 1) ? m_hq_lastload : -1;
+	m_bus_owner = (handover && runs.size() > 1) ? m_hq_lastload : -1;
 	unsigned alive = runs.size();
 	for (unsigned n = 0; alive && n < 1'000'000; n++)
 	{
@@ -2115,7 +2122,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
 				if (wait)
 					continue;
 			}
-			g.upsnap = snap[(r.ge + ges() - 1) % ges()];
+			g.upsnap = snap[(m_bus_owner >= 0) ? unsigned(m_bus_owner) : (r.ge + ges() - 1) % ges()];
 			u16 target = 0;
 			int const act = ge_step(r.ge, r.pc, r.stack, target);
 			if (r.pending >= 0)
@@ -2155,6 +2162,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc)
 		m_ge[r.ge].running = false;
 	}
 	m_sh_owner = -1;
+	m_bus_owner = -1;
 }
 
 // the RAM0 write still in the pipeline and the held GE-bus receives, at
@@ -2748,9 +2756,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// shift stays local) and an undriven one RAM0 of the GE the HQ last
 		// loaded alone (the newest vertex: this GE in its own run, the
 		// previous one in a strip's hand-over)
-		if (m_ge[(ge + ges() - 1) % ges()].running)
+		unsigned const src = (m_bus_owner >= 0) ? unsigned(m_bus_owner) : (ge + ges() - 1) % ges();
+		// (a hand-over's own GE hears itself, as a lone GE does)
+		if (src != ge && m_ge[src].running)
 			rx = g.upsnap;
-		else
+		else if (src != ge)
 		{
 			rx = g.idlehist[0];
 			g.idlehist[0] = g.idlehist[1];
@@ -2969,7 +2979,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		g.insec = false;
 	}
 
-	if (w.flags & ge7_word::RE3)
+	if ((w.flags & ge7_word::RE3) && (m_sh_owner < 0 || m_sh_owner == int(ge)))
 		re3_write(w.re3_group << 5 | w.re3_reg, ov);
 
 	if (tmp_tile()) m_tt_left--; // TEMP
