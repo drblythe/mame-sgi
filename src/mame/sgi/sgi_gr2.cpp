@@ -3887,11 +3887,8 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 		u32 v = BIT(pixels, 32 - bits * (i + 1), bits);
 		if (size == 0 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR) && rgb24())
 			v = pixels & 0xffffff;
-		else if (size == 0 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR) && rgb12())
-		{
-			u32 const w = BIT(pixels, 12, 4) | BIT(pixels, 4, 4) << 4 | BIT(pixels, 20, 4) << 8;
-			v = w | w << 12;
-		}
+		else if (size == 0 && rgb12())
+			v = re3_pack_abgr(pixels); // with or without 3.07 bit 16 (the X server's 12-bit images)
 		else if (size == 0 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR))
 		{
 			// a 32-bit RGB pixel (GL's lrectwrite: ABGR) packed into the
@@ -4367,6 +4364,12 @@ u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 u32 sgi_gr2_device::re3_pack_abgr(u32 p) const
 {
 	u32 const r = BIT(p, 0, 8), g = BIT(p, 8, 8), b = BIT(p, 16, 8);
+	if (rgb12())
+	{
+		// the top four bits of each component, into both buffers
+		u32 const v = (g >> 4) | (r >> 4) << 4 | (b >> 4) << 8;
+		return v | v << 12;
+	}
 	if (rgb4())
 	{
 		u32 const v = (r >> 7) << 3 | (g >> 6) << 1 | (b >> 7);
@@ -4390,9 +4393,12 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 		{
 			// a 32-bit ABGR host pixel (3.07 bit 16; IRIS GL's rectcopy
 			// writes back what it read) is packed into the 8-bit board's
-			// RGB pixel, or its 4-bit double-buffered one
+			// RGB pixel, or its 4-bit double-buffered one; a 12-bit RGB
+			// pixel takes every 32-bit pixel from its components
 			if (pixel8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR))
 				data = re3_pack_abgr(data);
+			else if (rgb12() && m_dma_ppw == 1 && !m_dma_mono)
+				data = re3_pack_abgr(data); // as host pixels: always from components
 			else if (ci12() && m_dma_ppw == 1 && !m_dma_mono)
 				data = ci_pixel(data); // a 12-bit index into both buffers
 			m_re3_host = true;
