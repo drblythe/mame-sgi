@@ -4266,7 +4266,11 @@ void sgi_gr2_device::re3_put_pixel(u32 &px, u32 src)
 		a = (a & ~am) | ((v << shift) & am);
 	}
 	u32 v = src;
-	if (BIT(m_re3[RE3_MODE], RE3_MODE_BLEND) && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && !m_re3_host && !m_re3_noblend)
+	// blending: 3.03 bit 21 (GL's alpha blends), or any factors other than
+	// source one, destination zero (OpenGL's glBlendFunc(GL_ONE, GL_ONE)
+	// comes with bit 21 clear)
+	bool const blend = BIT(m_re3[RE3_MODE], RE3_MODE_BLEND) || BIT(m_re3[RE3_MODE], RE3_MODE_SFACTOR, 6) != 1;
+	if (blend && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && !m_re3_host && !m_re3_noblend)
 		v = re3_blend(px, src);
 	else if (BIT(m_re3[RE3_MODE], RE3_MODE_LOGICEN))
 		v = logic(src, px);
