@@ -406,8 +406,11 @@ private:
 		RE3_BGCOLOR      = 0x6e, // 3.0e
 		RE3_PATCOLOR     = 0x6f, // 3.0f
 		RE3_CIDREF       = 0x70, // 3.10
+		RE3_SCRMASK_CTL  = 0x72, // 3.12
 		RE3_SCRMASK_X    = 0x73, // 3.13
 		RE3_SCRMASK_Y    = 0x74, // 3.14
+		RE3_SCRMASK2_X   = 0x75, // 3.15
+		RE3_SCRMASK2_Y   = 0x76, // 3.16
 		RE3_AAWEIGHT_LO  = 0x7d, // 3.1d
 		RE3_AAWEIGHT_HI  = 0x7e, // 3.1e
 	};

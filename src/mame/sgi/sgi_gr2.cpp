@@ -3956,6 +3956,16 @@ void sgi_gr2_device::re3_put_pixel(u32 &px, u32 src)
 		int const o = int(&px - m_fb.get()), x = o % int(FB_WIDTH), y = o / int(FB_WIDTH);
 		if (x < int(BIT(m_re3[RE3_SCRMASK_X], RE3_SCRMASK_X_MIN, 11)) || x > int(BIT(m_re3[RE3_SCRMASK_X], RE3_SCRMASK_X_MAX, 11)) || y < int(BIT(m_re3[RE3_SCRMASK_Y], RE3_SCRMASK_Y_MIN, 10)) || y > int(BIT(m_re3[RE3_SCRMASK_Y], RE3_SCRMASK_Y_MAX, 10)))
 			return;
+		// mask 2 (3.15/3.16, same layout), on with 3.12 bit 1: with bit 2
+		// it excludes its rectangle (the kernel loads a GL window's one
+		// obscured rectangle there when the window needs no clip IDs),
+		// without it the pixel must fall inside (X's GC clip rectangle)
+		if (BIT(m_re3[RE3_SCRMASK_CTL], 1))
+		{
+			bool const inside = x >= int(BIT(m_re3[RE3_SCRMASK2_X], RE3_SCRMASK_X_MIN, 11)) && x <= int(BIT(m_re3[RE3_SCRMASK2_X], RE3_SCRMASK_X_MAX, 11)) && y >= int(BIT(m_re3[RE3_SCRMASK2_Y], RE3_SCRMASK_Y_MIN, 10)) && y <= int(BIT(m_re3[RE3_SCRMASK2_Y], RE3_SCRMASK_Y_MAX, 10));
+			if (inside == BIT(m_re3[RE3_SCRMASK_CTL], 2))
+				return;
+		}
 	}
 	u8 &c = m_cid[&px - m_fb.get()];
 	// 3.09 bits 15-12: the clip-ID planes written, not the colour; the value
