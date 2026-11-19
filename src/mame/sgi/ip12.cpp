@@ -899,7 +899,7 @@ void ip12_state::indigoe(machine_config &config)
 	m_cpu->set_idle_branch(0x80015ac8, 0x1560fff2);
 
 	ip12(config);
-	config.set_default_layout(layout_sgi_status4x3);
+	config.set_default_layout(layout_sgi_status5x4); // 1280x1024
 
 	SGI_GR2(config, m_gr2);
 	m_gr2->write_vblank().set(FUNC(ip12_state::vblank_w));

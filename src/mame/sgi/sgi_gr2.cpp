@@ -365,8 +365,9 @@ void sgi_gr2_device::device_add_mconfig(machine_config &config)
 	SGI_VC1(config, m_vc1, 107'352'000);
 
 	SCREEN(config, m_screen, SCREEN_TYPE_RASTER);
-	// 1280x1024 at 60 Hz
+	// 1280x1024 at 60 Hz; square pixels in every video format
 	m_screen->set_raw(107'352'000, 1680, 0, 1280, 1065, 0, 1024);
+	m_screen->set_native_aspect();
 	m_screen->set_screen_update(FUNC(sgi_gr2_device::screen_update));
 	m_screen->screen_vblank().set([this](int state) { if (state) update_timing(); m_vblank_cb(state); });
 }
