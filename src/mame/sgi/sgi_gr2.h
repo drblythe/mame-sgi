@@ -183,9 +183,13 @@ private:
 	u32 re3_dma_pixel(u32 data, bool write);
 	u32 re3_pack_abgr(u32 p) const;
 
+	// a pixel in the 8-bitplane board's formats (8-bit RGB or colour index,
+	// or 4 bits a buffer): any pixel there, and on a 24-bitplane board a
+	// pixel size (RE3 3.03 bits 11-10) below 2, its low 8 bits
+	bool pixel8() const { return planes8() || BIT(m_re3[RE3_MODE], RE3_MODE_PIX8, 2) < 2; }
 	// an RGB pixel of 4 bits a buffer (red, green 2 bits, blue): a
-	// double-buffered window on the 8-bitplane board, RE3 3.03 bit 10 clear
-	bool rgb4() const { return planes8() && !BIT(m_re3[RE3_MODE], RE3_MODE_PIX8); }
+	// double-buffered window in those formats, RE3 3.03 bit 10 clear
+	bool rgb4() const { return pixel8() && !BIT(m_re3[RE3_MODE], RE3_MODE_PIX8); }
 	// an RGB pixel of 12 bits a buffer (green in bits 3-0, red 7-4, blue
 	// 11-8; buffer 1 in bits 23-12): a double-buffered RGB window on a
 	// 24-bitplane board, RE3 3.03 pixel size (bits 11-10) 2

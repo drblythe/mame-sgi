@@ -4286,7 +4286,7 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 			// a 32-bit ABGR host pixel (3.07 bit 16; IRIS GL's rectcopy
 			// writes back what it read) is packed into the 8-bit board's
 			// RGB pixel, or its 4-bit double-buffered one
-			if (planes8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR))
+			if (pixel8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR))
 				data = re3_pack_abgr(data);
 			m_re3_host = true;
 			re3_put(px, data);
@@ -4299,14 +4299,14 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 			result = m_aux[m_dma_y * FB_WIDTH + m_dma_x] >> 2; // read source 1: the overlay planes
 		else if (BIT(m_re3[RE3_READSRC], 0, 3) == 2 && has_zbuffer())
 			result = u32(m_zb[m_dma_y * FB_WIDTH + m_dma_x]); // read source: the Z planes
-		else if (planes8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && rgb4())
+		else if (pixel8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && rgb4())
 		{
 			// a double-buffered 4-bit pixel (red, green 2 bits, blue), the
 			// back buffer's in bits 7-4 (read source 3.0b bit 3)
 			u32 const p = BIT(px, BIT(m_re3[RE3_READSRC], RE3_READSRC_BACK) ? 4 : 0, 4);
 			result = 0xff000000 | (BIT(p, 0) * 0xff) << 16 | (BIT(p, 1, 2) * 0x55) << 8 | BIT(p, 3) * 0xff;
 		}
-		else if (planes8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI))
+		else if (pixel8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI))
 		{
 			// an 8-bit RGB pixel read as a 32-bit host pixel (OpenGL's
 			// glReadPixels; IRIS GL reads four packed pixels a word) comes
