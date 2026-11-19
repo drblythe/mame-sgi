@@ -264,6 +264,8 @@ bool sgi_vc1_device::timing(video_timing &t) const
 	unsigned const lines = ram16(vid_ep());
 	unsigned y = 0, htotal = 0;
 	int x0 = -1, x1 = 0, y0 = -1, y1 = 0;
+	unsigned active = 0;
+	int last_sync = -1;
 	for (unsigned entries = 0; entries < 256; entries++, fp += 3)
 	{
 		u16 lp = ram16(fp);
@@ -271,7 +273,7 @@ bool sgi_vc1_device::timing(video_timing &t) const
 		if (lp == 0xffff || y >= lines)
 			break;
 		// one line of the list
-		unsigned x = 0;
+		unsigned x = 0, sync = 0;
 		int ax0 = -1, ax1 = 0;
 		for (unsigned steps = 0; steps < RAM_SIZE; )
 		{
@@ -281,6 +283,8 @@ bool sgi_vc1_device::timing(video_timing &t) const
 				state = ram(lp++);
 			u8 const duration = ram(lp++);
 			unsigned const n = (duration & 0x7f) * 5;
+			if (first & 0x20)
+				sync += n;
 			if (first & 0x02)
 			{
 				if (ax0 < 0)
@@ -293,6 +297,11 @@ bool sgi_vc1_device::timing(video_timing &t) const
 				break;
 		}
 		htotal = std::max(htotal, x);
+		// a vertical sync line: sync (bit 5) over more than a quarter of the
+		// line (horizontal sync alone is a few percent; interlaced formats
+		// have half-line sync)
+		if (count && sync * 4 > x)
+			last_sync = y + count;
 		if (ax0 >= 0 && count)
 		{
 			if (y0 < 0)
@@ -302,6 +311,7 @@ bool sgi_vc1_device::timing(video_timing &t) const
 				x1 = ax1;
 			}
 			y1 = y + count;
+			active += count;
 		}
 		y += count;
 	}
@@ -314,5 +324,8 @@ bool sgi_vc1_device::timing(video_timing &t) const
 	t.width = x1 - x0;
 	t.y0 = y0;
 	t.height = y1 - y0;
+	t.active_lines = active;
+	// sync at the end of the frame comes before the next frame's lines
+	t.sync_end = (last_sync > y0) ? last_sync - int(y) : last_sync;
 	return true;
 }

@@ -136,6 +136,8 @@ private:
 	u32 bdvers_r(offs_t offset);
 	void bdvers_w(offs_t offset, u32 data);
 	void update_timing();
+	u32 synth_clock() const;
+	u32 pixel_clock() const;
 	u32 dac_r(offs_t offset);
 	void dac_w(offs_t offset, u32 data, u32 mem_mask);
 	u32 xmap_r(offs_t offset);
@@ -528,11 +530,12 @@ private:
 	static constexpr u16 DATA_TOKEN = 0x1df; // the IRIX microcode's data token
 	static constexpr u16 FIFO_LATCH = 0x8000; // a FIFO entry that sets the vertex latch (LOADV)
 	static constexpr unsigned MAX_RUNS = 64; // display-ID runs a line
-	// VC1 cursor position of the screen's top left pixel (by monitor type)
+	// VC1 cursor position of the screen's top left pixel (from the timing)
 	int m_cursor_x_offset = 0;
 	int m_cursor_y_offset = 35;
 	u8 m_monitor = 0;          // monitor type bit 0 (1: 72 Hz)
-	u32 m_dotclock = 107'352'000; // the crystal selected
+	u8 m_clock_src = 1;           // RD0: 1, 2 the crystals, 4 the synthesizer
+	u8 m_synth[16] = {};          // the clock synthesizer's registers
 
 	// Bt457 DACs: red, green, blue
 	struct bt457_state

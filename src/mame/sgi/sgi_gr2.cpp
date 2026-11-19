@@ -402,7 +402,8 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_misc));
 	save_item(NAME(m_board));
 	save_item(NAME(m_monitor));
-	save_item(NAME(m_dotclock));
+	save_item(NAME(m_clock_src));
+	save_item(NAME(m_synth));
 	save_item(NAME(m_cursor_x_offset));
 	save_item(NAME(m_cursor_y_offset));
 	save_item(NAME(m_hq_running));
@@ -483,13 +484,9 @@ void sgi_gr2_device::device_reset()
 {
 	m_board = m_config->read() & 7;
 	m_monitor = BIT(m_config->read(), 3);
-	// the cursor registers hold the glyph's top left with the kernel's line
-	// offset for the monitor (it sets 35 at 60 Hz, 34 at 72 Hz); its pixel
-	// offsets (250, 240) don't reach the registers (the X server's hotspot
-	// takes them back out)
-	m_cursor_x_offset = 0;
-	m_cursor_y_offset = m_monitor ? 34 : 35;
-	m_dotclock = 107'352'000;
+	m_cursor_y_offset = 35;
+	m_clock_src = 1;
+	std::fill(std::begin(m_synth), std::end(m_synth), 0);
 
 	std::fill_n(m_hq, std::size(m_hq), 0);
 	std::fill_n(m_misc, std::size(m_misc), 0);
@@ -705,11 +702,14 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 	}
 
 	bool const did = m_vc1->sysctl() & 0x08;
+	// frame buffer rows count up from the bottom of the screen; a video
+	// format with fewer lines shows the bottom of the frame buffer (the
+	// kernel maps the cursor so: NTSC shows the lower left 640x485)
+	int const top = screen.visible_area().max_y;
 	for (int y = cliprect.min_y; y <= cliprect.max_y; y++)
 	{
-		// frame buffer rows count up from the bottom of the screen
-		u32 const *src = &m_fb[(FB_HEIGHT - 1 - y) * FB_WIDTH];
-		u8 const *aux = &m_aux[(FB_HEIGHT - 1 - y) * FB_WIDTH];
+		u32 const *src = &m_fb[(top - y) * FB_WIDTH];
+		u8 const *aux = &m_aux[(top - y) * FB_WIDTH];
 		u32 *dst = &bitmap.pix(y);
 
 		u16 rx[MAX_RUNS + 1];
@@ -1097,8 +1097,7 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
  *   RD3  three pairs of bits (1-0, 3-2, 5-4) for the three VRAM banks, 11
  *        when empty: one bank for 8 bitplanes, all three for 24
  * Monitor type 0 is 1280x1024 at 60 Hz, 1 at 72 Hz. Writing RD0 selects
- * the pixel clock crystal (1 107.352 MHz, 2 132 MHz for 72 Hz); RD1 resets
- * the VC1 (0, then 0x40).
+ * the pixel clock (below); RD1 resets the VC1 (0, then 0x40).
  */
 u32 sgi_gr2_device::bdvers_r(offs_t offset)
 {
@@ -1119,20 +1118,46 @@ u32 sgi_gr2_device::bdvers_r(offs_t offset)
 
 void sgi_gr2_device::bdvers_w(offs_t offset, u32 data)
 {
-	if (offset == 0)
+	// RD0: the pixel clock source (1 the 107.352 MHz crystal, 2 the 132 MHz
+	// one, 4 the clock synthesizer; the PROM selects 4 for a while at power
+	// on, the kernel a crystal for the monitor, setmon the synthesizer)
+	if (offset == 0 && BIT(data, 24, 3))
+		m_clock_src = BIT(data, 24, 3);
+}
+
+/*
+ * The clock synthesizer (0x6c020): a byte write sets register bits 7-4 to
+ * bits 3-0 (the PROM and setmon write all sixteen, register 0xc first and
+ * last). Registers 3-0 are the VCO multiplier, 6-4 the reference divider,
+ * 9 the post divider's power of two, from a 27 MHz reference (the IRIX
+ * video formats: 50 Hz 89.46 MHz, 30 Hz 53.68 MHz on the 1680 x 1065
+ * raster).
+ */
+u32 sgi_gr2_device::synth_clock() const
+{
+	u32 const mult = m_synth[0] | m_synth[1] << 4 | m_synth[2] << 8 | m_synth[3] << 12;
+	u32 const div = m_synth[4] | m_synth[5] << 4 | m_synth[6] << 8;
+	if (!mult || !div)
+		return 0;
+	return u32(27'000'000ULL * mult / div >> m_synth[9]);
+}
+
+u32 sgi_gr2_device::pixel_clock() const
+{
+	switch (m_clock_src)
 	{
-		switch (BIT(data, 24, 2))
-		{
-		case 1: m_dotclock = 107'352'000; break;
-		case 2: m_dotclock = 132'000'000; break;
-		}
+	case 2: return 132'000'000;
+	case 4: if (u32 const c = synth_clock()) return c; [[fallthrough]];
+	default: return 107'352'000;
 	}
 }
 
 /*
  * The screen follows the VC1's video timing (its frame table) and the
- * crystal selected: totals and refresh from the table and the clock, the
- * visible area the table's active area from the frame buffer's top left.
+ * pixel clock selected: totals and refresh from the table and the clock,
+ * the visible area the table's active area from the frame buffer's top left
+ * (setmon's formats: 1280x1024 at 30-72 Hz, 1025x768, NTSC 640x485, PAL
+ * 780x575 - an interlaced frame's two fields shown as one picture).
  */
 void sgi_gr2_device::update_timing()
 {
@@ -1140,8 +1165,16 @@ void sgi_gr2_device::update_timing()
 	if (!m_vc1->timing(t) || t.width < 16 || t.height < 16)
 		return;
 	unsigned const width = std::min<unsigned>(t.width, FB_WIDTH);
-	unsigned const height = std::min<unsigned>(t.height, FB_HEIGHT);
-	attoseconds_t const period = HZ_TO_ATTOSECONDS(m_dotclock) * t.htotal * t.vtotal;
+	// the frame buffer's lines shown: an interlaced frame's fields together
+	unsigned const height = std::min<unsigned>(t.active_lines, FB_HEIGHT);
+	// the cursor registers hold the glyph's top left plus the kernel's line
+	// offset for the video format, which is the lines from the end of
+	// vertical sync to the active area (IRIX's formats: 35 at 60 Hz, 34 at
+	// 72 Hz, 14 NTSC, 20 PAL; its 30 Hz and iris3k formats, whose sync the
+	// decode doesn't find, are a few lines off); the kernel's pixel offset
+	// doesn't reach them (the X server's hotspot takes it back out)
+	m_cursor_y_offset = int(t.y0) - t.sync_end;
+	attoseconds_t const period = HZ_TO_ATTOSECONDS(pixel_clock()) * t.htotal * t.vtotal;
 	rectangle const visarea(0, width - 1, 0, height - 1);
 	if (t.htotal != unsigned(m_screen->width()) || t.vtotal != unsigned(m_screen->height()) || visarea != m_screen->visible_area() || period != m_screen->frame_period().attoseconds())
 	{
@@ -1332,6 +1365,8 @@ u32 sgi_gr2_device::misc_r(offs_t offset)
 void sgi_gr2_device::misc_w(offs_t offset, u32 data, u32 mem_mask)
 {
 	LOGMASKED(LOG_MISC, "misc_w 0x%05x 0x%08x (%s)\n", 0x6c000 + offset * 4, data, machine().describe_context());
+	if (offset == 0x20 / 4 && ACCESSING_BITS_24_31)
+		m_synth[BIT(data, 28, 4)] = BIT(data, 24, 4);
 
 	COMBINE_DATA(&m_misc[offset]);
 }

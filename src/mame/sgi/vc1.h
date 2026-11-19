@@ -78,6 +78,8 @@ public:
 	{
 		unsigned htotal, vtotal;
 		unsigned x0, width, y0, height;
+		unsigned active_lines; // lines with active pixels (both fields of an interlaced frame)
+		int sync_end;          // the line after the last vertical sync line before the active area
 	};
 	u16 vid_ep() const { return u16(m_reg[0x00]) << 8 | m_reg[0x01]; }
 	bool timing(video_timing &t) const;
