@@ -693,6 +693,7 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 	{
 		// frame buffer rows count up from the bottom of the screen
 		u32 const *src = &m_fb[(FB_HEIGHT - 1 - y) * FB_WIDTH];
+		u8 const *aux = &m_aux[(FB_HEIGHT - 1 - y) * FB_WIDTH];
 		u32 *dst = &bitmap.pix(y);
 
 		u16 rx[MAX_RUNS + 1];
@@ -724,6 +725,18 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 			else
 				for (int px = x0; px <= x1; px++)
 					dst[px] = xmap_pixel(mode, src[px], m_ci_pens);
+			// the aux planes over them: where the planes the window's mode
+			// enables (OLAYEN) are non-zero, colour-map entry 0x1c00 + 16 x
+			// AUX_PG + the aux value (overlay in bits 3-2, pop-up in 1-0; X
+			// fills the pop-up values for every overlay value, so pop-ups
+			// are on top)
+			if (u8 const en = BIT(mode, 20, 4))
+			{
+				rgb_t const *const pens = &m_ci_pens[0x1c00 | (BIT(mode, 9, 5) << 4)];
+				for (int px = x0; px <= x1; px++)
+					if (u8 const a = aux[px] & en)
+						dst[px] = pens[a];
+			}
 		}
 	}
 
