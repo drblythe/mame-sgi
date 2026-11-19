@@ -377,6 +377,7 @@ void sgi_gr2_device::device_start()
 	m_geucode = std::make_unique<u32[]>(GE_UCODE_WORDS * 5);
 	m_fb = std::make_unique<u32[]>(FB_WIDTH * FB_HEIGHT);
 	m_cid = std::make_unique<u8[]>(FB_WIDTH * FB_HEIGHT);
+	m_aux = std::make_unique<u8[]>(FB_WIDTH * FB_HEIGHT);
 	m_zb = std::make_unique<s32[]>(FB_WIDTH * FB_HEIGHT);
 	m_stencil = std::make_unique<u8[]>(FB_WIDTH * FB_HEIGHT);
 	m_gedecode = std::make_unique<ge7_word[]>(GE_UCODE_WORDS);
@@ -390,6 +391,7 @@ void sgi_gr2_device::device_start()
 	save_pointer(NAME(m_geucode), GE_UCODE_WORDS * 5);
 	save_pointer(NAME(m_fb), FB_WIDTH * FB_HEIGHT);
 	save_pointer(NAME(m_cid), FB_WIDTH * FB_HEIGHT);
+	save_pointer(NAME(m_aux), FB_WIDTH * FB_HEIGHT);
 	save_pointer(NAME(m_zb), FB_WIDTH * FB_HEIGHT);
 	save_pointer(NAME(m_stencil), FB_WIDTH * FB_HEIGHT);
 	save_item(NAME(m_hq));
@@ -4087,32 +4089,45 @@ void sgi_gr2_device::re3_put_pixel(u32 &px, u32 src)
 			stencil_op(BIT(st, 17, 3));
 	}
 	u32 const mask = m_re3[RE3_PLANEMASK];
+	auto const logic = [this] (u32 s, u32 d) -> u32
+	{
+		switch (m_re3[RE3_MODE] & 0xf)
+		{
+		case 0x0: return 0;
+		case 0x1: return s & d;
+		case 0x2: return s & ~d;
+		case 0x3: return s;
+		case 0x4: return ~s & d;
+		case 0x5: return d;
+		case 0x6: return s ^ d;
+		case 0x7: return s | d;
+		case 0x8: return ~(s | d);
+		case 0x9: return ~(s ^ d);
+		case 0xa: return ~d;
+		case 0xb: return s | ~d;
+		case 0xc: return ~s;
+		case 0xd: return ~s | d;
+		case 0xe: return ~(s & d);
+		default: return ~0U;
+		}
+	};
+	// the aux planes (3.02, their write mask): bits 1-0 the pop-up planes,
+	// bits 3-2 the overlay planes; a pixel's index goes into the field the
+	// mask selects (all four with mask 0xf), a logic op's destination being
+	// that field (X clears them with 0xf, GL's OVERDRAW writes 0xc)
+	if (u8 const am = m_re3[RE3_AUXMASK] & 0xf)
+	{
+		u8 &a = m_aux[&px - m_fb.get()];
+		unsigned const shift = (am == 0xc) ? 2 : 0;
+		u32 const d = (a & am) >> shift;
+		u32 const v = BIT(m_re3[RE3_MODE], RE3_MODE_LOGICEN) ? logic(src, d) : src;
+		a = (a & ~am) | ((v << shift) & am);
+	}
 	u32 v = src;
 	if (BIT(m_re3[RE3_MODE], RE3_MODE_BLEND) && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && !m_re3_host && !m_re3_noblend)
 		v = re3_blend(px, src);
 	else if (BIT(m_re3[RE3_MODE], RE3_MODE_LOGICEN))
-	{
-		u32 const d = px;
-		switch (m_re3[RE3_MODE] & 0xf)
-		{
-		case 0x0: v = 0; break;
-		case 0x1: v = src & d; break;
-		case 0x2: v = src & ~d; break;
-		case 0x3: v = src; break;
-		case 0x4: v = ~src & d; break;
-		case 0x5: v = d; break;
-		case 0x6: v = src ^ d; break;
-		case 0x7: v = src | d; break;
-		case 0x8: v = ~(src | d); break;
-		case 0x9: v = ~(src ^ d); break;
-		case 0xa: v = ~d; break;
-		case 0xb: v = src | ~d; break;
-		case 0xc: v = ~src; break;
-		case 0xd: v = ~src | d; break;
-		case 0xe: v = ~(src & d); break;
-		case 0xf: v = ~0U; break;
-		}
-	}
+		v = logic(src, px);
 	px = (px & ~mask) | (v & mask);
 }
 
@@ -4267,6 +4282,8 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 		}
 		else if (m_re3[RE3_READSRC] == 3)
 			result = m_cid[m_dma_y * FB_WIDTH + m_dma_x]; // read source: the clip-ID planes
+		else if (BIT(m_re3[RE3_READSRC], 0, 3) == 1)
+			result = m_aux[m_dma_y * FB_WIDTH + m_dma_x] >> 2; // read source 1: the overlay planes
 		else if (BIT(m_re3[RE3_READSRC], 0, 3) == 2 && has_zbuffer())
 			result = u32(m_zb[m_dma_y * FB_WIDTH + m_dma_x]); // read source: the Z planes
 		else if (planes8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && rgb4())

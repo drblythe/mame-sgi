@@ -396,6 +396,7 @@ private:
 		RE3_CMD          = 0x5f, // 2.1f
 		RE3_PLANEMASK    = 0x60, // 3.00
 		RE3_ZMASK        = 0x61, // 3.01
+		RE3_AUXMASK      = 0x62, // 3.02
 		RE3_MODE         = 0x63, // 3.03
 		RE3_LINEMODE     = 0x64, // 3.04
 		RE3_ZMODE        = 0x65, // 3.05
@@ -455,6 +456,7 @@ private:
 	u32 m_re3[4 * 32];                // by re3_reg
 	std::unique_ptr<u32[]> m_fb;      // 1280x1024, 24 bitplanes
 	std::unique_ptr<u8[]> m_cid;      // the 4 clip-ID planes
+	std::unique_ptr<u8[]> m_aux;      // the 4 aux planes (pop-up 1-0, overlay 3-2)
 	std::unique_ptr<s32[]> m_zb;      // the Z planes (24-bit signed depth), Z boards only
 	std::unique_ptr<u8[]> m_stencil;  // the 4 stencil planes, Z boards only
 	bool m_re3_zpix = false;          // the pixel being written has a depth (a triangle)
