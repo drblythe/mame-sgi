@@ -3456,10 +3456,11 @@ void sgi_gr2_device::re3_triangle()
 		dcdrow[c] = s32(m_re3[RE3_DROW_R + c]) - std::trunc(sa) * dcdx[c];
 		c0[c] = s32(m_re3[RE3_RED + c]);
 	}
-	// the depth plane, laid out like the colour planes: each value a
-	// 64-bit fixed-point number, the high word (even register) then the
-	// low word, / 2^26 in window depth units
-	auto const zpair = [this] (unsigned hi) { return double(s64(u64(m_re3[hi]) << 32 | m_re3[hi + 1])) / double(1 << 26); };
+	// the depth plane, laid out like the colour planes: the low word (odd
+	// register) holds the value with 12 fraction bits, its low 32 bits; the
+	// high word the value / 64, whose bits from 14 up extend the low word
+	// (the GE writes FIX(v * 4096) and FIX(v / 64))
+	auto const zpair = [this] (unsigned hi) { return double((s64(s32(m_re3[hi])) >> 14) * (s64(1) << 32) + m_re3[hi + 1]) / 4096.0; };
 	double const dzdx = dir * zpair(RE3_DX_ZHI);
 	double const dzdrow = zpair(RE3_DROW_ZHI) - std::trunc(sa) * dzdx;
 	double const z0 = zpair(RE3_ZHI);
