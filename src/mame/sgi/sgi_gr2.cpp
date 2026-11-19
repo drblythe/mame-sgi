@@ -350,6 +350,9 @@ static INPUT_PORTS_START(sgi_gr2)
 	PORT_CONFSETTING(0x02, "XS24Z (1 GE7, 24 bitplanes, Z buffer)")
 	PORT_CONFSETTING(0x04, "XZ (2 GE7s, 24 bitplanes, Z buffer)")
 	PORT_CONFSETTING(0x03, "Elan (4 GE7s, 24 bitplanes, Z buffer)")
+	PORT_CONFNAME(0x08, 0x00, "Monitor")
+	PORT_CONFSETTING(0x00, "1280x1024 60 Hz")
+	PORT_CONFSETTING(0x08, "1280x1024 72 Hz")
 INPUT_PORTS_END
 
 ioport_constructor sgi_gr2_device::device_input_ports() const
@@ -365,7 +368,7 @@ void sgi_gr2_device::device_add_mconfig(machine_config &config)
 	// 1280x1024 at 60 Hz
 	m_screen->set_raw(107'352'000, 1680, 0, 1280, 1065, 0, 1024);
 	m_screen->set_screen_update(FUNC(sgi_gr2_device::screen_update));
-	m_screen->screen_vblank().set([this](int state) { m_vblank_cb(state); });
+	m_screen->screen_vblank().set([this](int state) { if (state) update_timing(); m_vblank_cb(state); });
 }
 
 void sgi_gr2_device::device_start()
@@ -397,6 +400,10 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq));
 	save_item(NAME(m_misc));
 	save_item(NAME(m_board));
+	save_item(NAME(m_monitor));
+	save_item(NAME(m_dotclock));
+	save_item(NAME(m_cursor_x_offset));
+	save_item(NAME(m_cursor_y_offset));
 	save_item(NAME(m_hq_running));
 	save_item(NAME(m_hq_active));
 	save_item(NAME(m_hq_consumed));
@@ -474,6 +481,14 @@ void sgi_gr2_device::device_post_load()
 void sgi_gr2_device::device_reset()
 {
 	m_board = m_config->read() & 7;
+	m_monitor = BIT(m_config->read(), 3);
+	// the cursor registers hold the glyph's top left with the kernel's line
+	// offset for the monitor (it sets 35 at 60 Hz, 34 at 72 Hz); its pixel
+	// offsets (250, 240) don't reach the registers (the X server's hotspot
+	// takes them back out)
+	m_cursor_x_offset = 0;
+	m_cursor_y_offset = m_monitor ? 34 : 35;
+	m_dotclock = 107'352'000;
 
 	std::fill_n(m_hq, std::size(m_hq), 0);
 	std::fill_n(m_misc, std::size(m_misc), 0);
@@ -576,7 +591,7 @@ void sgi_gr2_device::map(address_map &map)
 	// (later entries take precedence over the logged stubs)
 	map(0x6b000, 0x6b003).lw32(NAME([this](u32 data) { m_hq[HQ_VERSION] &= ~STATUS_FIN3; }));
 	map(0x6c000, 0x6c7ff).rw(FUNC(sgi_gr2_device::misc_r), FUNC(sgi_gr2_device::misc_w));
-	map(0x6c000, 0x6c00f).r(FUNC(sgi_gr2_device::bdvers_r));
+	map(0x6c000, 0x6c00f).rw(FUNC(sgi_gr2_device::bdvers_r), FUNC(sgi_gr2_device::bdvers_w));
 	// byte registers, one per word, in the word's first byte (bits 31-24
 	// on this big-endian bus); the command, xmap mode and SRAM ports (+0,
 	// +4, +8) also take 16 bits in bits 31-16, two bytes in sequence (the
@@ -745,8 +760,8 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 	// (0 transparent) into the colour map at the XMAP5 page register x 512
 	if (m_vc1->cursor_enabled())
 	{
-		int const cx = int(m_vc1->cursor_x()) - CURSOR_X_OFFSET;
-		int const cy = int(m_vc1->cursor_y()) - CURSOR_Y_OFFSET;
+		int const cx = int(m_vc1->cursor_x()) - m_cursor_x_offset;
+		int const cy = int(m_vc1->cursor_y()) - m_cursor_y_offset;
 		u16 const ep = m_vc1->cursor_ep();
 		rgb_t const *const pens = &m_ci_pens[(x.misc[3] << 9) & 0x1fff];
 		for (int row = 0; row < 32; row++)
@@ -1080,7 +1095,9 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
  *        bits 2-1
  *   RD3  three pairs of bits (1-0, 3-2, 5-4) for the three VRAM banks, 11
  *        when empty: one bank for 8 bitplanes, all three for 24
- * Monitor type 0 is 1280x1024 at 60 Hz.
+ * Monitor type 0 is 1280x1024 at 60 Hz, 1 at 72 Hz. Writing RD0 selects
+ * the pixel clock crystal (1 107.352 MHz, 2 132 MHz for 72 Hz); RD1 resets
+ * the VC1 (0, then 0x40).
  */
 u32 sgi_gr2_device::bdvers_r(offs_t offset)
 {
@@ -1091,12 +1108,45 @@ u32 sgi_gr2_device::bdvers_r(offs_t offset)
 	switch (offset)
 	{
 	case 0: data = 0xe0 | (~3U & 0x0fU); break;           // revision 3
-	case 1: data = 0xf0 | (zbuffer ? 0x00 : 0x0c); break;  // monitor bit 0 = 0
+	case 1: data = 0xf0 | (zbuffer ? 0x00 : 0x0c) | m_monitor; break; // monitor type bit 0
 	case 2: data = 0xf0 | ((~1U & 0x3U) << 2); break;      // backend revision 1, monitor bits 0
 	case 3: data = 0xc0 | (planes24 ? 0x00 : 0x3c); break;
 	}
 
 	return u32(data) << 24;
+}
+
+void sgi_gr2_device::bdvers_w(offs_t offset, u32 data)
+{
+	if (offset == 0)
+	{
+		switch (BIT(data, 24, 2))
+		{
+		case 1: m_dotclock = 107'352'000; break;
+		case 2: m_dotclock = 132'000'000; break;
+		}
+	}
+}
+
+/*
+ * The screen follows the VC1's video timing (its frame table) and the
+ * crystal selected: totals and refresh from the table and the clock, the
+ * visible area the table's active area from the frame buffer's top left.
+ */
+void sgi_gr2_device::update_timing()
+{
+	sgi_vc1_device::video_timing t;
+	if (!m_vc1->timing(t) || t.width < 16 || t.height < 16)
+		return;
+	unsigned const width = std::min<unsigned>(t.width, FB_WIDTH);
+	unsigned const height = std::min<unsigned>(t.height, FB_HEIGHT);
+	attoseconds_t const period = HZ_TO_ATTOSECONDS(m_dotclock) * t.htotal * t.vtotal;
+	rectangle const visarea(0, width - 1, 0, height - 1);
+	if (t.htotal != unsigned(m_screen->width()) || t.vtotal != unsigned(m_screen->height()) || visarea != m_screen->visible_area() || period != m_screen->frame_period().attoseconds())
+	{
+		LOG("video timing %ux%u, %ux%u active, %.3f Hz\n", t.htotal, t.vtotal, width, height, ATTOSECONDS_TO_HZ(period));
+		m_screen->configure(t.htotal, t.vtotal, visarea, period);
+	}
 }
 
 /*

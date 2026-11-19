@@ -244,3 +244,75 @@ void sgi_vc1_device::write(offs_t offset, u8 data)
 		break;
 	}
 }
+
+/*
+ * Video timing. The frame table at VID_EP is a word (the line count: the
+ * VC1 stops there, the IRIX tables' end marker being lost when an odd-sized
+ * table is loaded a word at a time), then
+ * entries of a 16-bit line list address and an 8-bit count of lines that
+ * use it, ending with address 0xffff. A line list is entries of state bytes
+ * (more follow while bit 7 is clear) and a duration byte: bits 6-0 the
+ * duration in 5-pixel units, bit 7 set on the line's last entry. Bit 1 of
+ * an entry's first state byte is set over the active pixels. (The IRIX
+ * PROM's tables: 1680 x 1065 with 1280 x 1024 active from pixel 350, line
+ * 34, at 60 Hz; 1690 x 1064, from 360, 33, at 72 Hz.)
+ */
+bool sgi_vc1_device::timing(video_timing &t) const
+{
+	unsigned const RAM_SIZE = 0x8000;
+	u16 fp = vid_ep() + 2;
+	unsigned const lines = ram16(vid_ep());
+	unsigned y = 0, htotal = 0;
+	int x0 = -1, x1 = 0, y0 = -1, y1 = 0;
+	for (unsigned entries = 0; entries < 256; entries++, fp += 3)
+	{
+		u16 lp = ram16(fp);
+		unsigned const count = ram(fp + 2);
+		if (lp == 0xffff || y >= lines)
+			break;
+		// one line of the list
+		unsigned x = 0;
+		int ax0 = -1, ax1 = 0;
+		for (unsigned steps = 0; steps < RAM_SIZE; )
+		{
+			u8 state = ram(lp++);
+			u8 const first = state;
+			while (!(state & 0x80) && steps++ < RAM_SIZE)
+				state = ram(lp++);
+			u8 const duration = ram(lp++);
+			unsigned const n = (duration & 0x7f) * 5;
+			if (first & 0x02)
+			{
+				if (ax0 < 0)
+					ax0 = x;
+				ax1 = x + n;
+			}
+			x += n;
+			steps++;
+			if (duration & 0x80)
+				break;
+		}
+		htotal = std::max(htotal, x);
+		if (ax0 >= 0 && count)
+		{
+			if (y0 < 0)
+			{
+				y0 = y;
+				x0 = ax0;
+				x1 = ax1;
+			}
+			y1 = y + count;
+		}
+		y += count;
+	}
+	// a table being loaded, or not one: its first word is the line count
+	if (y0 < 0 || y != lines || htotal < 256 || htotal > 4096 || y < 256 || y > 2048)
+		return false;
+	t.htotal = htotal;
+	t.vtotal = y;
+	t.x0 = x0;
+	t.width = x1 - x0;
+	t.y0 = y0;
+	t.height = y1 - y0;
+	return true;
+}

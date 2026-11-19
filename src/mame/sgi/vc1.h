@@ -71,6 +71,16 @@ public:
 	u16 cursor_x() const { return u16(m_reg[0x22]) << 8 | m_reg[0x23]; }
 	u16 cursor_y() const { return u16(m_reg[0x24]) << 8 | m_reg[0x25]; }
 	u16 cursor_mode() const { return u16(m_reg[0x26]) << 8 | m_reg[0x27]; }
+	// the video timing the frame table at VID_EP describes (see vc1.cpp):
+	// totals and the active area, in pixels and lines; false when the table
+	// doesn't describe a frame with an active area
+	struct video_timing
+	{
+		unsigned htotal, vtotal;
+		unsigned x0, width, y0, height;
+	};
+	u16 vid_ep() const { return u16(m_reg[0x00]) << 8 | m_reg[0x01]; }
+	bool timing(video_timing &t) const;
 	u8 ram(u16 address) const { return m_ram[address & 0x7fffU]; }
 	u16 ram16(u16 address) const { return u16(ram(address)) << 8 | ram(address + 1); }
 

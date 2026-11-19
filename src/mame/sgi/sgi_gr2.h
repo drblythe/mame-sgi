@@ -134,6 +134,8 @@ private:
 	void shram_w(offs_t offset, u32 data, u32 mem_mask);
 	void shram_log_flush();
 	u32 bdvers_r(offs_t offset);
+	void bdvers_w(offs_t offset, u32 data);
+	void update_timing();
 	u32 dac_r(offs_t offset);
 	void dac_w(offs_t offset, u32 data, u32 mem_mask);
 	u32 xmap_r(offs_t offset);
@@ -526,12 +528,11 @@ private:
 	static constexpr u16 DATA_TOKEN = 0x1df; // the IRIX microcode's data token
 	static constexpr u16 FIFO_LATCH = 0x8000; // a FIFO entry that sets the vertex latch (LOADV)
 	static constexpr unsigned MAX_RUNS = 64; // display-ID runs a line
-	// VC1 cursor position of the screen's top left pixel: the registers hold
-	// the glyph's top left with the kernel's line offset (35 at 60 Hz); its
-	// pixel offset (250) doesn't reach them (the X server's hotspot takes it
-	// back out)
-	static constexpr int CURSOR_X_OFFSET = 0;
-	static constexpr int CURSOR_Y_OFFSET = 35;
+	// VC1 cursor position of the screen's top left pixel (by monitor type)
+	int m_cursor_x_offset = 0;
+	int m_cursor_y_offset = 35;
+	u8 m_monitor = 0;          // monitor type bit 0 (1: 72 Hz)
+	u32 m_dotclock = 107'352'000; // the crystal selected
 
 	// Bt457 DACs: red, green, blue
 	struct bt457_state
