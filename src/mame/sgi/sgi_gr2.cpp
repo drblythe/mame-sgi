@@ -3429,7 +3429,7 @@ u32 sgi_gr2_device::re3_rgb_pixel(u32 r8, u32 g8, u32 b8, int x, int y) const
  * triangle tiles against the reference coverage). Pixel centres (x + 0.5,
  * row + 0.5) inside [left, right) and (bottom, top] are drawn, in the flat colour, or with 3.03 bit 15 clear (GL's shademodel
  * GOURAUD; X and FLAT set it) with the colour plane the GE
- * sends: per component 2.00 + c the start, 2.12 + c the step per pixel
+ * sends: per component (red, green, blue, alpha) 2.00 + c the start, 2.12 + c the step per pixel
  * along a span away from the long edge (leftward when 2.1f = 1), 2.06 + c
  * the step per row when the edge moves the long-edge slope's integer part
  * (towards zero) in x (2.0c + c is the step for one pixel more in the
@@ -3449,8 +3449,9 @@ void sgi_gr2_device::re3_triangle()
 	bool const dither = rgb && BIT(m_re3[RE3_MODE], RE3_MODE_DITHER);
 	bool const gouraud = !BIT(m_re3[RE3_MODE], RE3_MODE_FLAT);
 	double const dir = BIT(m_re3[RE3_CMD], RE3_CMD_DIR) ? -1.0 : 1.0;
-	double dcdx[3], dcdrow[3], c0[3];
-	for (int c = 0; c < 3; c++)
+	// red, green, blue and alpha
+	double dcdx[4], dcdrow[4], c0[4];
+	for (int c = 0; c < 4; c++)
 	{
 		dcdx[c] = dir * s32(m_re3[RE3_DX_R + c]);
 		dcdrow[c] = s32(m_re3[RE3_DROW_R + c]) - std::trunc(sa) * dcdx[c];
@@ -3474,12 +3475,13 @@ void sgi_gr2_device::re3_triangle()
 	double const zxref = std::floor(xa) + 0.5 * dir;
 	auto const shade = [&](int x, int r) -> u32
 	{
-		u32 v[3];
-		for (int c = 0; c < 3; c++)
+		u32 v[4];
+		for (int c = 0; c < 4; c++)
 		{
 			double const f = c0[c] + dcdx[c] * (x + 0.5 - xref) + dcdrow[c] * (yref - (r + 0.5));
 			v[c] = u32(std::clamp(f, 0.0, double(0xff << 11 | 0x7ff)));
 		}
+		m_re3_apix = s32(v[3]);
 		// colour index: plane 0 is the index
 		return rgb ? re3_rgb(v[0], v[1], v[2], x, r) : (v[0] >> 11);
 	};
@@ -3510,6 +3512,7 @@ void sgi_gr2_device::re3_triangle()
 			}
 			re3_put(m_fb[r * FB_WIDTH + x], gouraud ? shade(x, r) : dither ? re3_colour(x, r) : color);
 			m_re3_zpix = false;
+			m_re3_apix = -1;
 		}
 	}
 }
@@ -4082,7 +4085,8 @@ void sgi_gr2_device::re3_unpack(u32 px, u32 &r, u32 &g, u32 &b) const
  * Blending (3.03 bit 21, GL's blend enable): source factor in bits 6-4,
  * destination factor in bits 9-7, as GL's blend function tokens send them
  * (0 zero, 1 one, 2 the other's colour, 3 one minus it, 4 source alpha, 5
- * one minus it); the source alpha is 2.03 (8.11, 1.0 = 256). The 8-bit
+ * one minus it); the source alpha is 2.03 (8.11, 1.0 = 256), interpolated
+ * across a Gouraud polygon like the colour (2.09/2.0f/2.15). The 8-bit
  * board has no alpha planes: destination alpha (6, 7) reads as 1. The
  * source is the colour before dithering (the pixel's own components when
  * it was not computed from one); the result is dithered.
@@ -4095,7 +4099,7 @@ u32 sgi_gr2_device::re3_blend(const u32 &px, u32 src) const
 	else
 		re3_unpack(src, s[0], s[1], s[2]);
 	re3_unpack(px, d[0], d[1], d[2]);
-	u32 const sa = std::min<u32>(BIT(m_re3[RE3_ALPHA], 11, 9), 0x100);
+	u32 const sa = std::min<u32>(BIT((m_re3_apix >= 0) ? u32(m_re3_apix) : m_re3[RE3_ALPHA], 11, 9), 0x100);
 	auto const factor = [sa](unsigned code, u32 other) -> u32
 	{
 		u32 const o = other + (other >> 7);	// 0-255 as 0-256

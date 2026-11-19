@@ -456,6 +456,7 @@ private:
 	std::unique_ptr<u8[]> m_cid;      // the 4 clip-ID planes
 	std::unique_ptr<s32[]> m_zb;      // the Z planes (24-bit signed depth), Z boards only
 	bool m_re3_zpix = false;          // the pixel being written has a depth (a triangle)
+	s32 m_re3_apix = -1;              // the pixel's interpolated alpha (8.11), -1 for 2.03
 	s32 m_re3_zval = 0;               // its depth
 	bool has_zbuffer() const { return m_board == BOARD_XSZ || m_board == BOARD_XS24Z || m_board == BOARD_XZ || m_board == BOARD_ELAN; }
 	bool m_re3_armed;                 // a span command waits for its colour
