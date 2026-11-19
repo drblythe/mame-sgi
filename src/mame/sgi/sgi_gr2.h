@@ -175,7 +175,8 @@ private:
 	void re3_image_fixed(u32 pixels);
 	void re3_line_fixed();
 	void re3_gl_line(bool trig_minor = false, u32 trig = 0);
-	void re3_aa_pair(int major, double m, bool xmajor);
+	void re3_aa_pair(int major, double m, bool xmajor, u32 const *shade = nullptr);
+	void re3_shaded_put(u32 &px, u32 const *v, int x, int y);
 	void re3_gl_plot(int x, int y);
 	void re3_unpack(u32 px, u32 &r, u32 &g, u32 &b) const;
 	u32 re3_blend(const u32 &px, u32 src) const;

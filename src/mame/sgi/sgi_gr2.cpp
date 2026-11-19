@@ -3755,18 +3755,36 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		// 3.04 bit 9: two pixels across the minor axis (weighted for
 		// antialiasing by bits 12-10)
 		bool const wide = BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_WIDE);
+		// a shaded line (3.03 bit 15 clear): 2.00-2.03 hold the first
+		// pixel's colour as GL's float (16 + c for a component, 1 + i /
+		// 4096 for an index), whose mantissa is the 8.11 value, and
+		// 2.12-2.15 the step per pixel along the major axis (8.11); a flat
+		// line comes with zero steps
+		bool const gouraud = !BIT(m_re3[RE3_MODE], RE3_MODE_FLAT);
+		bool const rgb = !BIT(m_re3[RE3_MODE], RE3_MODE_CI);
+		double const cmax = rgb ? double(0xff << 11 | 0x7ff) : double(0xfff << 11 | 0x7ff);
 		for (int i = 0; i <= n; i++)
 		{
 			double const t = n ? double(i) / n : 0.0;
 			double const x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
 			if (!stipple || BIT(m_re3[RE3_LINESTYLE], 8 + (m_ls_pos / repeat) % 16))
 			{
-				if (!wide)
+				u32 v[4];
+				if (gouraud)
+					for (int c = 0; c < 4; c++)
+						v[c] = u32(std::clamp(double(m_re3[RE3_RED + c] & 0x7fffff) + double(s32(m_re3[RE3_DX_R + c])) * i, 0.0, cmax));
+				if (!wide && gouraud)
+				{
+					int const px = re3_line_px(x), py = re3_line_px(y);
+					if (px >= 0 && px < int(FB_WIDTH) && py >= 0 && py < int(FB_HEIGHT))
+						re3_shaded_put(m_fb[py * FB_WIDTH + px], v, px, py);
+				}
+				else if (!wide)
 					re3_gl_plot(re3_line_px(x), re3_line_px(y));
 				else if (xmajor)
-					re3_aa_pair(re3_line_px(x), y, true);
+					re3_aa_pair(re3_line_px(x), y, true, gouraud ? v : nullptr);
 				else
-					re3_aa_pair(re3_line_px(y), x, false);
+					re3_aa_pair(re3_line_px(y), x, false, gouraud ? v : nullptr);
 			}
 			if (stipple && i < n)
 				m_ls_pos++;
@@ -3804,7 +3822,17 @@ void sgi_gr2_device::re3_gl_plot(int x, int y)
  * blended towards the colour by weight / 15. The RE3's slope correction
  * and endpoint filtering are not modelled.
  */
-void sgi_gr2_device::re3_aa_pair(int major, double m, bool xmajor)
+// a pixel from 8.11 components (an index in the first), as a shaded line
+// writes it
+void sgi_gr2_device::re3_shaded_put(u32 &px, u32 const *v, int x, int y)
+{
+	u32 const pix = BIT(m_re3[RE3_MODE], RE3_MODE_CI) ? ci_pixel(v[0] >> 11) : re3_rgb(v[0], v[1], v[2], x, y);
+	m_re3_apix = s32(v[3]);
+	re3_put(px, pix);
+	m_re3_apix = -1;
+}
+
+void sgi_gr2_device::re3_aa_pair(int major, double m, bool xmajor, u32 const *shade)
 {
 	double const c = m - 0.5;
 	int const lo = int(std::floor(c));
@@ -3820,8 +3848,11 @@ void sgi_gr2_device::re3_aa_pair(int major, double m, bool xmajor)
 		if (!BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_AA, 3))
 		{
 			// without the weights both pixels take the colour (the wide-line
-			// passes' two-pixel strokes)
-			re3_put(px, re3_colour(x, y));
+			// passes' two-pixel strokes), shaded or flat
+			if (shade)
+				re3_shaded_put(px, shade, x, y);
+			else
+				re3_put(px, re3_colour(x, y));
 			continue;
 		}
 		unsigned const w = BIT(table, 28 - 4 * (k ? f : 7 - f), 4);
