@@ -3423,7 +3423,7 @@ static inline u32 re3_comp(u32 v) { return std::min<u32>(BIT(v, 11, 9), 0xff); }
 u32 sgi_gr2_device::re3_colour() const
 {
 	if (BIT(m_re3[RE3_MODE], RE3_MODE_CI))
-		return m_re3[RE3_RED] >> 11;
+		return ci_pixel(m_re3[RE3_RED] >> 11);
 	u32 const r = re3_comp(m_re3[RE3_RED]), g = re3_comp(m_re3[RE3_GREEN]), b = re3_comp(m_re3[RE3_BLUE]);
 	if (rgb24())
 		return r | g << 8 | b << 16;
@@ -3581,17 +3581,20 @@ void sgi_gr2_device::re3_triangle()
 	// the depth starts from the top vertex's pixel column, not its exact x
 	// (fitted against the factory ras gold: two nearly coincident surfaces)
 	double const zxref = std::floor(xa) + 0.5 * dir;
+	// components saturate at 255 (8.11), a colour index at the window's
+	// largest (4095 for a 12-bit index)
+	double const cmax = rgb ? double(0xff << 11 | 0x7ff) : double(0xfff << 11 | 0x7ff);
 	auto const shade = [&](int x, int r) -> u32
 	{
 		u32 v[4];
 		for (int c = 0; c < 4; c++)
 		{
 			double const f = c0[c] + dcdx[c] * (x + 0.5 - xref) + dcdrow[c] * (yref - (r + 0.5));
-			v[c] = u32(std::clamp(f, 0.0, double(0xff << 11 | 0x7ff)));
+			v[c] = u32(std::clamp(f, 0.0, cmax));
 		}
 		m_re3_apix = s32(v[3]);
 		// colour index: plane 0 is the index
-		return rgb ? re3_rgb(v[0], v[1], v[2], x, r) : (v[0] >> 11);
+		return rgb ? re3_rgb(v[0], v[1], v[2], x, r) : ci_pixel(v[0] >> 11);
 	};
 	if (std::isnan(ytop) || std::isnan(ybot) || ytop - ybot > FB_HEIGHT)
 		return;
@@ -3896,6 +3899,8 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 			u32 const r = BIT(pixels, 0, 8), g = BIT(pixels, 8, 8), b = BIT(pixels, 16, 8);
 			v = (r & 0xe0) | ((b >> 3) & 0x18) | (g >> 5);
 		}
+		else if (ci12())
+			v = ci_pixel(v);
 		m_re3_host = true;
 		re3_put(px, v);
 		m_re3_host = false;
@@ -4388,6 +4393,8 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 			// RGB pixel, or its 4-bit double-buffered one
 			if (pixel8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR))
 				data = re3_pack_abgr(data);
+			else if (ci12() && m_dma_ppw == 1 && !m_dma_mono)
+				data = ci_pixel(data); // a 12-bit index into both buffers
 			m_re3_host = true;
 			re3_put(px, data);
 			m_re3_host = false;
@@ -4399,6 +4406,8 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 			result = m_aux[m_dma_y * FB_WIDTH + m_dma_x] >> 2; // read source 1: the overlay planes
 		else if (BIT(m_re3[RE3_READSRC], 0, 3) == 2 && has_zbuffer())
 			result = u32(m_zb[m_dma_y * FB_WIDTH + m_dma_x]); // read source: the Z planes
+		else if (ci12() && m_dma_ppw == 1 && !m_dma_mono)
+			result = BIT(px, BIT(m_re3[RE3_READSRC], RE3_READSRC_BACK) ? 12 : 0, 12); // a 12-bit index, the back buffer's in bits 23-12
 		else if (pixel8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && rgb4())
 		{
 			// a double-buffered 4-bit pixel (red, green 2 bits, blue), the

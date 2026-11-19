@@ -202,6 +202,11 @@ private:
 	// server's 24-plane TrueColor visuals): a single-buffered RGB window on
 	// a 24-bitplane board, RE3 3.03 bit 12 (GL's drawmode field 4)
 	bool rgb24() const { return !planes8() && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_MODE], RE3_MODE_PIX24); }
+	// a 12-bit colour index pixel, one a buffer (buffer 1 in bits 23-12): a
+	// colour index window on a 24-bitplane board, RE3 3.03 pixel size 2; an
+	// index is written into both buffers, the write mask picking one
+	bool ci12() const { return !planes8() && BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_MODE], RE3_MODE_PIX8, 2) == 2; }
+	u32 ci_pixel(u32 index) const { return ci12() ? (index & 0xfff) | (index & 0xfff) << 12 : index; }
 	bool planes8() const { return m_board == BOARD_XS || m_board == BOARD_XSZ; }
 		unsigned ges() const { return (m_board == BOARD_ELAN) ? 4 : (m_board == BOARD_XZ) ? 2 : 1; }
 
