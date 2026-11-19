@@ -526,8 +526,11 @@ private:
 	static constexpr u16 DATA_TOKEN = 0x1df; // the IRIX microcode's data token
 	static constexpr u16 FIFO_LATCH = 0x8000; // a FIFO entry that sets the vertex latch (LOADV)
 	static constexpr unsigned MAX_RUNS = 64; // display-ID runs a line
-	// VC1 cursor position of the screen's top left pixel
-	static constexpr int CURSOR_X_OFFSET = 250; // the kernel's values for the 1280x1024 monitors
+	// VC1 cursor position of the screen's top left pixel: the registers hold
+	// the glyph's top left with the kernel's line offset (35 at 60 Hz); its
+	// pixel offset (250) doesn't reach them (the X server's hotspot takes it
+	// back out)
+	static constexpr int CURSOR_X_OFFSET = 0;
 	static constexpr int CURSOR_Y_OFFSET = 35;
 
 	// Bt457 DACs: red, green, blue
