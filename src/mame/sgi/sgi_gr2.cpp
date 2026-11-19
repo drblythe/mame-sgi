@@ -3936,12 +3936,15 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 	// opaque stipples, CopyPlane) take the background colour 3.0e
 	// in RGB mode (3.03 bit 13 clear) the pattern colour is 3.0f, a packed
 	// ABGR word (OpenGL's glBitmap: its current raster colour), packed into
-	// the 8-bit RGB pixel
+	// the RGB pixel; a 12-bit colour index window takes its index from 3.0f
+	// too
 	u32 color = re3_colour();
-	if (!BIT(m_re3[RE3_MODE], RE3_MODE_CI))
+	if (ci12())
+		color = ci_pixel(m_re3[RE3_PATCOLOR]); // GL's glBitmap: the raster colour index
+	else if (!BIT(m_re3[RE3_MODE], RE3_MODE_CI))
 	{
 		u32 const c = m_re3[RE3_PATCOLOR];
-		color = rgb24() ? (c & 0xffffff) : (BIT(c, 0, 8) & 0xe0) | ((BIT(c, 16, 8) >> 3) & 0x18) | (BIT(c, 8, 8) >> 5);
+		color = rgb24() ? (c & 0xffffff) : rgb12() ? re3_pack_abgr(c) : (BIT(c, 0, 8) & 0xe0) | ((BIT(c, 16, 8) >> 3) & 0x18) | (BIT(c, 8, 8) >> 5);
 	}
 	bool const opaque = BIT(m_re3[RE3_MODE], RE3_MODE_OPAQUE);
 	for (int i = 0; i < w; i++)
