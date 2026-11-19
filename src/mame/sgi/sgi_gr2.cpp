@@ -4328,7 +4328,10 @@ u32 sgi_gr2_device::re3_blend(const u32 &px, u32 src) const
 	else
 		re3_unpack(src, s[0], s[1], s[2]);
 	re3_unpack(px, d[0], d[1], d[2]);
-	u32 const sa = std::min<u32>(BIT((m_re3_apix >= 0) ? u32(m_re3_apix) : m_re3[RE3_ALPHA], 11, 9), 0x100);
+	// alpha as 0-256 like the colour factors below (GL's 1.0 arrives as
+	// 255/256 from the FIFO's clamp)
+	u32 const a8 = std::min<u32>(BIT((m_re3_apix >= 0) ? u32(m_re3_apix) : m_re3[RE3_ALPHA], 11, 9), 0x100);
+	u32 const sa = std::min<u32>(a8 + (a8 >> 7), 0x100);
 	auto const factor = [sa](unsigned code, u32 other) -> u32
 	{
 		u32 const o = other + (other >> 7);	// 0-255 as 0-256
