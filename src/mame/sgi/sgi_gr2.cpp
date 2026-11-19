@@ -3425,6 +3425,8 @@ u32 sgi_gr2_device::re3_colour() const
 	if (BIT(m_re3[RE3_MODE], RE3_MODE_CI))
 		return m_re3[RE3_RED] >> 11;
 	u32 const r = re3_comp(m_re3[RE3_RED]), g = re3_comp(m_re3[RE3_GREEN]), b = re3_comp(m_re3[RE3_BLUE]);
+	if (rgb24())
+		return r | g << 8 | b << 16;
 	if (rgb12())
 	{
 		u32 const v = (g >> 4) | (r >> 4) << 4 | (b >> 4) << 8;
@@ -3477,6 +3479,9 @@ u32 sgi_gr2_device::re3_rgb_pixel(u32 r8, u32 g8, u32 b8, int x, int y) const
 	};
 
 	bool const four = rgb4();
+	// 24-bit pixels keep the 8-bit components (no dither)
+	if (rgb24())
+		return re3_comp(r8) | re3_comp(g8) << 8 | re3_comp(b8) << 16;
 	if (!BIT(m_re3[RE3_MODE], RE3_MODE_DITHER))
 	{
 		if (rgb12())
@@ -3877,7 +3882,9 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 			continue;
 		u32 &px = m_fb[y * FB_WIDTH + x];
 		u32 v = BIT(pixels, 32 - bits * (i + 1), bits);
-		if (size == 0 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR) && rgb12())
+		if (size == 0 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR) && rgb24())
+			v = pixels & 0xffffff;
+		else if (size == 0 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR) && rgb12())
 		{
 			u32 const w = BIT(pixels, 12, 4) | BIT(pixels, 4, 4) << 4 | BIT(pixels, 20, 4) << 8;
 			v = w | w << 12;
@@ -3932,7 +3939,7 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 	if (!BIT(m_re3[RE3_MODE], RE3_MODE_CI))
 	{
 		u32 const c = m_re3[RE3_PATCOLOR];
-		color = (BIT(c, 0, 8) & 0xe0) | ((BIT(c, 16, 8) >> 3) & 0x18) | (BIT(c, 8, 8) >> 5);
+		color = rgb24() ? (c & 0xffffff) : (BIT(c, 0, 8) & 0xe0) | ((BIT(c, 16, 8) >> 3) & 0x18) | (BIT(c, 8, 8) >> 5);
 	}
 	bool const opaque = BIT(m_re3[RE3_MODE], RE3_MODE_OPAQUE);
 	for (int i = 0; i < w; i++)
@@ -4234,6 +4241,13 @@ void sgi_gr2_device::re3_put_pixel(u32 &px, u32 src)
 // buffer the write mask selects)
 void sgi_gr2_device::re3_unpack(u32 px, u32 &r, u32 &g, u32 &b) const
 {
+	if (rgb24())
+	{
+		r = BIT(px, 0, 8);
+		g = BIT(px, 8, 8);
+		b = BIT(px, 16, 8);
+		return;
+	}
 	if (rgb12())
 	{
 		u32 const p = BIT(px, (m_re3[RE3_PLANEMASK] & 0xfff000) ? 12 : 0, 12);

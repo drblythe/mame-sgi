@@ -190,7 +190,7 @@ private:
 	// a pixel in the 8-bitplane board's formats (8-bit RGB or colour index,
 	// or 4 bits a buffer): any pixel there, and on a 24-bitplane board a
 	// pixel size (RE3 3.03 bits 11-10) below 2, its low 8 bits
-	bool pixel8() const { return planes8() || BIT(m_re3[RE3_MODE], RE3_MODE_PIX8, 2) < 2; }
+	bool pixel8() const { return planes8() || (BIT(m_re3[RE3_MODE], RE3_MODE_PIX8, 2) < 2 && !BIT(m_re3[RE3_MODE], RE3_MODE_PIX24)); }
 	// an RGB pixel of 4 bits a buffer (red, green 2 bits, blue): a
 	// double-buffered window in those formats, RE3 3.03 bit 10 clear
 	bool rgb4() const { return pixel8() && !BIT(m_re3[RE3_MODE], RE3_MODE_PIX8); }
@@ -198,6 +198,10 @@ private:
 	// 11-8; buffer 1 in bits 23-12): a double-buffered RGB window on a
 	// 24-bitplane board, RE3 3.03 pixel size (bits 11-10) 2
 	bool rgb12() const { return !planes8() && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_MODE], RE3_MODE_PIX8, 2) == 2; }
+	// a 24-bit RGB pixel (red bits 7-0, green 15-8, blue 23-16, as the X
+	// server's 24-plane TrueColor visuals): a single-buffered RGB window on
+	// a 24-bitplane board, RE3 3.03 bit 12 (GL's drawmode field 4)
+	bool rgb24() const { return !planes8() && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_MODE], RE3_MODE_PIX24); }
 	bool planes8() const { return m_board == BOARD_XS || m_board == BOARD_XSZ; }
 		unsigned ges() const { return (m_board == BOARD_ELAN) ? 4 : (m_board == BOARD_XZ) ? 2 : 1; }
 
@@ -431,6 +435,7 @@ private:
 		RE3_MODE_SFACTOR       =  4, // 3 bits
 		RE3_MODE_DFACTOR       =  7, // 3 bits
 		RE3_MODE_PIX8          = 10,
+		RE3_MODE_PIX24         = 12,
 		RE3_MODE_CI            = 13,
 		RE3_MODE_OPAQUE        = 14,
 		RE3_MODE_FLAT          = 15,
