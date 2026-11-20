@@ -3566,10 +3566,12 @@ u32 sgi_gr2_device::re3_rgb_pixel(u32 r8, u32 g8, u32 b8, int x, int y) const
  * along a span away from the long edge (leftward when 2.1f = 1), 2.06 + c
  * the step per row when the edge moves the long-edge slope's integer part
  * (towards zero) in x (2.0c + c is the step for one pixel more in the
- * slope's direction). The start value
- * belongs half a pixel inside the long edge at its top, 1/16 row down
- * (solved from irispolys' Gouraud triangle and quad strip). In colour
- * index mode plane 0 is the index.
+ * slope's direction). The start value is the colour at the pixel
+ * boundary inside the long edge (ceil(x) going right, the boundary below
+ * x going left) on the row the long edge's x refers to: the top y floored
+ * to 1/8 (solved from OpenGL colour-index triangles with a known plane;
+ * pixels sample at their centres). In colour index mode plane 0 is the
+ * index.
  */
 void sgi_gr2_device::re3_triangle()
 {
@@ -3602,10 +3604,10 @@ void sgi_gr2_device::re3_triangle()
 	// the edge x registers hold each edge 1/8 row below its top vertex (the
 	// GE sends 1.05 and 1.04 0.0005 below the vertices)
 	static constexpr double EDGE_REF = 0.125 - 0.0005;
-	double const xref = xa + 0.5 * dir, yref = ytop - 0.0625;
+	double const xref = std::ceil(xa) - (dir < 0.0 ? 1.0 : 0.0), yref = std::floor(ytop * 8.0) / 8.0;
 	// the depth starts from the top vertex's pixel column, not its exact x
 	// (fitted against the factory ras gold: two nearly coincident surfaces)
-	double const zxref = std::floor(xa) + 0.5 * dir;
+	double const zxref = std::floor(xa) + 0.5 * dir, zyref = ytop - 0.0625;
 	// components saturate at 255 (8.11), a colour index at the window's
 	// largest (4095 for a 12-bit index)
 	double const cmax = rgb ? double(0xff << 11 | 0x7ff) : double(0xfff << 11 | 0x7ff);
@@ -3642,7 +3644,7 @@ void sgi_gr2_device::re3_triangle()
 		{
 			if (depth)
 			{
-				double const z = z0 + dzdx * (x + 0.5 - zxref) + dzdrow * (yref - yc);
+				double const z = z0 + dzdx * (x + 0.5 - zxref) + dzdrow * (zyref - yc);
 				m_re3_zval = s32(std::clamp(std::floor(z), -8388608.0, 8388607.0));
 				m_re3_zpix = true;
 			}
