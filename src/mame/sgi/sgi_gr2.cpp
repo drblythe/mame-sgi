@@ -1633,7 +1633,16 @@ void sgi_gr2_device::hq_run()
 				m_hq_pc++;
 				u8 const all = u8((1U << ges()) - 1);
 				bool const handover = !m_hq_loaded;
-				u8 const mask = m_hq_loaded ? m_hq_loaded : all;
+				u8 mask = m_hq_loaded ? m_hq_loaded : all;
+				// a vertex dispatch (after control 0x70: slot step and next
+				// GE) runs on every GE in lockstep: each keeps its own copy
+				// of the previous vertices (RAM1/RAM2, written by its own
+				// run of each vertex), the GEs not loaded taking the vertex
+				// over the bus, and only the loaded GE writes the RE3 (an
+				// OpenGL line's second vertex, on the next GE, draws from
+				// the first vertex in that GE's RAM1)
+				if ((m_hq_ctl & 0x70) == 0x70)
+					mask = all;
 				m_hq_loaded &= ~mask;
 				m_hq_bcast = false;
 				m_hq_disp = u16(w);
