@@ -3605,9 +3605,11 @@ void sgi_gr2_device::re3_triangle()
 	// row (the GE sends 1.05 and 1.04 0.0005 below the vertices)
 	double const ya = std::floor(ytop * 8.0) / 8.0, ym8 = std::floor(ymid * 8.0) / 8.0;
 	double const xref = std::ceil(xa) - (dir < 0.0 ? 1.0 : 0.0), yref = ya;
-	// the depth starts from the top vertex's pixel column, not its exact x
-	// (fitted against the factory ras gold: two nearly coincident surfaces)
-	double const zxref = std::floor(xa) + 0.5 * dir, zyref = ytop - 0.0625;
+	// the depth plane starts at the colour's x; its rows are taken from 1/16
+	// row below the top, not from the 1/8 row the start value belongs to
+	// (fitted against the factory golds: the 1/8 row loses on ras, two
+	// nearly coincident surfaces, and wins on spin)
+	double const zxref = xref, zyref = ytop - 0.0625;
 	// components saturate at 255 (8.11), a colour index at the window's
 	// largest (4095 for a 12-bit index)
 	double const cmax = rgb ? double(0xff << 11 | 0x7ff) : double(0xfff << 11 | 0x7ff);
