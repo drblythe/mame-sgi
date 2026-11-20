@@ -254,6 +254,7 @@ private:
 	bool m_hq_consumed;               // the token's own data word was moved
 	bool m_hq_pending;               // the current FIFO word is still to be consumed (a plain MOVE read it, or the token's own word)
 	u8 m_hq_rel;                      // GE RAM0 word of MOVE destination 0x120
+	bool m_hq_chunk;                  // the last CTL 0x80's 16 words were all loaded, no dispatch since
 	unsigned m_hq_vc = 0;              // vertices in the vertex buffer (0-4)
 	bool m_hq_attr_run = false;        // in the attribute sequence
 	u32 m_hq_attr_left = 0;            // active attributes still to run

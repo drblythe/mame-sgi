@@ -412,6 +412,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_pending));
 	save_item(NAME(m_hq_skipdata));
 	save_item(NAME(m_hq_rel));
+	save_item(NAME(m_hq_chunk));
 	save_item(NAME(m_hq_vc));
 	save_item(NAME(m_hq_attr_run));
 	save_item(NAME(m_hq_attr_left));
@@ -504,6 +505,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_pending = false;
 	m_hq_skipdata = false;
 	m_hq_rel = 0;
+	m_hq_chunk = false;
 	m_hq_vc = 0;
 	m_hq_vlatch = 0;
 	m_hq_attr_run = false;
@@ -1633,6 +1635,7 @@ void sgi_gr2_device::hq_run()
 				m_hq_pc++;
 				u8 const all = u8((1U << ges()) - 1);
 				bool const handover = !m_hq_loaded;
+				m_hq_chunk = false;
 				u8 mask = m_hq_loaded ? m_hq_loaded : all;
 				// a vertex dispatch (after control 0x70: slot step and next
 				// GE) runs on every GE in lockstep: each keeps its own copy
@@ -1656,6 +1659,7 @@ void sgi_gr2_device::hq_run()
 				continue;
 			}
 			// one GE (XS)
+			m_hq_chunk = false;
 			if (m_hq_token == 0x159 && m_hq[HQ_ATTRJMP] == 0x304) { static unsigned n; if (n++ < 40) logerror("TEMPDISP hq %04x ge %04x ram0 %08x %08x %08x %08x %08x %08x fifo %u\n", m_hq_pc, u16(w), m_ram0[0x20], m_ram0[0x21], m_ram0[0x22], m_ram0[0x23], m_ram0[0x24], m_ram0[0x25], unsigned(m_fifo.size())); } // TEMP
 			m_hq_pc++;
 			// a dispatch right after a vertex slot step (control bits 7
@@ -1931,6 +1935,9 @@ void sgi_gr2_device::hq_run()
 					// from the word the control bits selected
 					if (dst >= HQS_RAM0 && dst < HQS_ATTR)
 						hq_ram0_write(tg, (m_hq_rel + dst - HQS_RAM0) & 0x7f, v);
+					// a full chunk (OpenGL pixel rows, below)
+					if (dst == HQS_RAM0 + 15)
+						m_hq_chunk = true;
 				}
 				m_hq_pc++;
 			}
@@ -2029,7 +2036,8 @@ void sgi_gr2_device::hq_run()
  * step to the next slot (after each vertex), bit 2 empties the buffer
  * (begin polygon 0x1c, X lines 0x74, the end of a polygon or of a v3f
  * batch 0x64d/0x4c), bit 4 alone (0x611 after a dispatch) selects slot 0,
- * bit 7 alone slot 1; 0x100100 loads at the next free slot.
+ * bit 7 alone slot 1 (after a full 16-word load: the next slot); 0x100100
+ * loads at the next free slot.
  */
 // the RAM0 slot of the vertex counter: a full buffer (four vertices)
 // stays on slot 3, so the attributes a quad's end copies into the current
@@ -2052,7 +2060,15 @@ void sgi_gr2_device::hq_slot(u32 w)
 	else if (BIT(w, 4) && !(w & 0x60))
 		m_hq_rel = 0; // (not with the GE step bits: the strip vertices' 0x70 keeps slot 1)
 	else if (BIT(w, 7))
-		m_hq_rel = 0x20;
+	{
+		// bit 7 alone: slot 1, or the next slot right after a full
+		// 16-word load with no dispatch since (OpenGL's pixel rows: token
+		// 0x071 loads each 16-pixel chunk with CTL 0x80 and 16 MOVEs to
+		// 0x120, the chunks of a row at 0x20, 0x40, 0x60, which GE 0x682b
+		// copies to the RE3; a mesh's repeated CTL 0x80 means slot 1)
+		m_hq_rel = (m_hq_chunk && m_hq_rel >= 0x20) ? std::min<unsigned>(m_hq_rel + 0x20, 0x60) : 0x20;
+		m_hq_chunk = false;
+	}
 	else if (BIT(w, 2))
 		m_hq_rel = 0;
 	if ((w & 0x100100) == 0x100100)
