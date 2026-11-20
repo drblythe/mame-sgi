@@ -3558,8 +3558,8 @@ u32 sgi_gr2_device::re3_rgb_pixel(u32 r8, u32 g8, u32 b8, int x, int y) const
  * changes edge. Each edge is an x and a change per row down (0x8000 =
  * 1.0): the long edge 1.00 / 0.00 and the upper short edge 1.01 / 0.08
  * from the top, the lower short edge 1.02 / 0.10 from the middle; each x
- * is the edge 1/8 row below its starting vertex (solved from irispolys'
- * triangle tiles against the reference coverage). Pixel centres (x + 0.5,
+ * is the edge on its starting y (1.05 or 1.04) floored to 1/8 row (solved
+ * from OpenGL triangles with fractional vertices). Pixel centres (x + 0.5,
  * row + 0.5) inside [left, right) and (bottom, top] are drawn, in the flat colour, or with 3.03 bit 15 clear (GL's shademodel
  * GOURAUD; X and FLAT set it) with the colour plane the GE
  * sends: per component (red, green, blue, alpha) 2.00 + c the start, 2.12 + c the step per pixel
@@ -3601,10 +3601,10 @@ void sgi_gr2_device::re3_triangle()
 	double const dzdrow = zpair(RE3_DROW_ZHI) - std::trunc(sa) * dzdx;
 	double const z0 = zpair(RE3_ZHI);
 	bool const depth = has_zbuffer() && BIT(m_re3[RE3_ZMODE], RE3_ZMODE_ENABLE);
-	// the edge x registers hold each edge 1/8 row below its top vertex (the
-	// GE sends 1.05 and 1.04 0.0005 below the vertices)
-	static constexpr double EDGE_REF = 0.125 - 0.0005;
-	double const xref = std::ceil(xa) - (dir < 0.0 ? 1.0 : 0.0), yref = std::floor(ytop * 8.0) / 8.0;
+	// the edge x registers hold each edge on its starting y floored to 1/8
+	// row (the GE sends 1.05 and 1.04 0.0005 below the vertices)
+	double const ya = std::floor(ytop * 8.0) / 8.0, ym8 = std::floor(ymid * 8.0) / 8.0;
+	double const xref = std::ceil(xa) - (dir < 0.0 ? 1.0 : 0.0), yref = ya;
 	// the depth starts from the top vertex's pixel column, not its exact x
 	// (fitted against the factory ras gold: two nearly coincident surfaces)
 	double const zxref = std::floor(xa) + 0.5 * dir, zyref = ytop - 0.0625;
@@ -3631,8 +3631,8 @@ void sgi_gr2_device::re3_triangle()
 	for (int r = rtop; r >= rbot; r--)
 	{
 		double const yc = r + 0.5;
-		double const x1 = xa + sa * (ytop - EDGE_REF - yc);
-		double const x2 = (yc > ymid) ? xb + sb * (ytop - EDGE_REF - yc) : xc + sc * (ymid - EDGE_REF - yc);
+		double const x1 = xa + sa * (ya - yc);
+		double const x2 = (yc > ymid) ? xb + sb * (ya - yc) : xc + sc * (ym8 - yc);
 		if (std::isnan(x1) || std::isnan(x2))
 			continue;
 		// x in the RE3's fixed point (11 fraction bits): an edge through a
