@@ -3797,9 +3797,15 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		// first of the next segment of a polyline (IRIS GL linestyle)
 		bool const stipple = BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_STYLE);
 		unsigned const repeat = std::max(1U, unsigned(BIT(m_re3[RE3_LINESTYLE], RE3_LINESTYLE_REPEAT, 8)));
-		// 3.04 bit 9: two pixels across the minor axis (weighted for
-		// antialiasing by bits 12-10)
-		bool const wide = BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_WIDE);
+		// a wide line's passes: the GE steps the minor start by two pixels,
+		// each pass a two-pixel stroke straddling its start, and marks the
+		// last pass of an odd width with a negative start (one pixel); a
+		// pass is a line command placed by a new minor start in 1.00 after
+		// it. 3.04 bit 9 (set by the GE only in RGB windows: it derives it
+		// from the colour scale, 16.0 in RGB and 1.0 in colour index) adds
+		// the antialiasing weights of bits 12-10 to the pair
+		bool const pass = trig_minor && !BIT(trig, 31);
+		bool const wide = BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_WIDE) || pass;
 		// a shaded line (3.03 bit 15 clear): 2.00-2.03 hold the first
 		// pixel's colour as GL's float (16 + c for a component, 1 + i /
 		// 4096 for an index), whose mantissa is the 8.11 value, and
