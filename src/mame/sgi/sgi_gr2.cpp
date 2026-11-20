@@ -454,6 +454,8 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_re3_tri));
 	save_item(NAME(m_re3_line));
 	save_item(NAME(m_re3_rows));
+	save_item(NAME(m_re3_stipple));
+	save_item(NAME(m_re3_stip_pos));
 	save_item(NAME(m_re3_image));
 	save_item(NAME(m_re3_x));
 	save_item(NAME(m_re3_byte));
@@ -546,6 +548,8 @@ void sgi_gr2_device::device_reset()
 	m_re3_coords = 0;
 	m_re3_tri = false;
 	m_re3_rows = 0;
+	std::fill(std::begin(m_re3_stipple), std::end(m_re3_stipple), ~u32(0));
+	m_re3_stip_pos = 0;
 	m_re3_image = false;
 	m_re3_line = false;
 	m_re3_x = 0;
@@ -3205,6 +3209,13 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 		// the PROM's pattern rows; IRIX writes the line steps here (0.00 x,
 		// 0.08 rows)
 		m_re3[reg] = data;
+		// a stipple RAM load (3.07 bits 1-0 = 3): the words after the count
+		if (reg == RE3_DXA && re3_stipple_load() && m_re3_rows > 0)
+		{
+			m_re3_stipple[m_re3_stip_pos++ & 31] = data;
+			m_re3_rows--;
+			return;
+		}
 		if (m_hq[HQ_ATTRJMP] == 0x304) // TEMP gate
 			return;
 		if (reg == RE3_DXA)
@@ -3323,7 +3334,8 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 			m_re3_count_next = true;
 			m_re3_rows = 0;
 			m_re3_armed = data == 0;
-			m_re3_line = data == 2 && m_hq[HQ_ATTRJMP] == 0x304; // TEMP gate
+			// (a stipple RAM load uses command 2 too)
+			m_re3_line = data == 2 && !re3_stipple_load() && m_hq[HQ_ATTRJMP] == 0x304; // TEMP gate
 			if (data != 2)
 				m_gl_saved = false;
 			// GL wrote the line's coordinates before the command, as floats
@@ -3401,6 +3413,7 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 				{
 					m_re3_count_next = false;
 					m_re3_rows = int(data);
+					m_re3_stip_pos = 0;
 					m_re3_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
 					// an image (host to frame buffer): 3.07 bits 4-3 give the
 					// host pixel size (0 32-bit, 1 16-bit, 2 8-bit, 3 one bit:
@@ -3601,6 +3614,7 @@ void sgi_gr2_device::re3_triangle()
 	double const dzdrow = zpair(RE3_DROW_ZHI) - std::trunc(sa) * dzdx;
 	double const z0 = zpair(RE3_ZHI);
 	bool const depth = has_zbuffer() && BIT(m_re3[RE3_ZMODE], RE3_ZMODE_ENABLE);
+	bool const stipple = BIT(m_re3[RE3_MODE], RE3_MODE_STIPPLE);
 	// the edge x registers hold each edge on its starting y floored to 1/8
 	// row (the GE sends 1.05 and 1.04 0.0005 below the vertices)
 	double const ya = std::floor(ytop * 8.0) / 8.0, ym8 = std::floor(ymid * 8.0) / 8.0;
@@ -3644,6 +3658,8 @@ void sgi_gr2_device::re3_triangle()
 		int const p1 = std::min(int(FB_WIDTH), int(std::ceil(fixed(std::max(x1, x2)) - 0.5)));
 		for (int x = p0; x < p1; x++)
 		{
+			if (stipple && !re3_stipple_bit(x, r))
+				continue;
 			if (depth)
 			{
 				double const z = z0 + dzdx * (x + 0.5 - zxref) + dzdrow * (zyref - yc);

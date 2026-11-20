@@ -208,6 +208,16 @@ private:
 	// index is written into both buffers, the write mask picking one
 	bool ci12() const { return !planes8() && BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_MODE], RE3_MODE_PIX8, 2) == 2; }
 	u32 ci_pixel(u32 index) const { return ci12() ? (index & 0xfff) | (index & 0xfff) << 12 : index; }
+	// the stipple RAM is loaded like a pattern, with 3.07 bits 1-0 = 3
+	bool re3_stipple_load() const { return BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_STIPLOAD, 2) == 3; }
+	// the stipple bit of frame-buffer pixel (x, row), the row counted from the
+	// bottom; the RAM is screen-aligned (the GE rotates the GL pattern by the
+	// window's origin), the most significant bit of each half the leftmost
+	bool re3_stipple_bit(int x, int row) const
+	{
+		unsigned const y = unsigned(1023 - row) & 31;
+		return BIT(m_re3_stipple[(y >> 1) | (x & 16)], (y & 1) * 16 + 15 - (x & 15));
+	}
 	bool planes8() const { return m_board == BOARD_XS || m_board == BOARD_XSZ; }
 		unsigned ges() const { return (m_board == BOARD_ELAN) ? 4 : (m_board == BOARD_XZ) ? 2 : 1; }
 
@@ -446,6 +456,7 @@ private:
 		RE3_MODE_CI            = 13,
 		RE3_MODE_OPAQUE        = 14,
 		RE3_MODE_FLAT          = 15,
+		RE3_MODE_STIPPLE       = 17, // polygon stipple from the stipple RAM
 		RE3_MODE_DITHER        = 19,
 		RE3_MODE_BLEND         = 21,
 		RE3_MODE_LOGICEN       =  4,
@@ -463,6 +474,7 @@ private:
 		RE3_LINEMODE_STYLE     =  8,
 		RE3_LINEMODE_WIDE      =  9,
 		RE3_LINEMODE_AA        = 10, // 3 bits
+		RE3_XFERMODE_STIPLOAD  =  0, // 2 bits: 3 loads the stipple RAM
 		RE3_XFERMODE_HOSTSIZE  =  3, // 2 bits
 		RE3_XFERMODE_PHASE     = 10, // 5 bits
 		RE3_XFERMODE_ABGR      = 16,
@@ -501,6 +513,8 @@ private:
 	// the edge x registers (a triangle's, or a GL point's x - 0.5, y, x + 0.5)
 	static constexpr u32 RE3_EDGES = 1U << (RE3_XA & 31) | 1U << (RE3_XB & 31) | 1U << (RE3_XC & 31);
 	int m_re3_rows;                   // pattern rows still to come
+	u32 m_re3_stipple[32];            // polygon stipple RAM: screen rows (y down) 2k, 2k + 1 in each word's low, high half; columns 0-15 in words 0-15, 16-31 in 16-31
+	unsigned m_re3_stip_pos;          // next stipple RAM word to load
 	int m_re3_y;                      // next pattern row
 	bool m_re3_image;                 // the words are 8-bit image pixels
 	bool m_re3_host = false;          // the pixel being written came from the host
