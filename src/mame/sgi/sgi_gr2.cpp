@@ -311,8 +311,10 @@ inline bool re3_is_fixed(u32 v)
 		return false;
 	// a float in [4096, 8192) is the GE's float-to-fixed conversion (the
 	// coordinate + 6144 as a float, whose 23 mantissa bits are the biased
-	// 12.11 value; OpenGL's glBitmap raster position)
-	if ((v & 0xff800000) == 0x45800000)
+	// 12.11 value; OpenGL's glBitmap raster position). It can come with the
+	// sign bit set (the lower edges of OpenGL's one-pixel texture spans,
+	// token 0x02a): the RE3 keeps bits 22-0 only
+	if ((v & 0x7f800000) == 0x45800000)
 		return true;
 	// fixed point from the microcode's (v ^ 0x800) * 0x800 keeps the
 	// coordinate's upper bits above bit 22: a far off-screen coordinate
