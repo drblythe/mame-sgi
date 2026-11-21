@@ -293,6 +293,7 @@ private:
 	bool m_hq_moved;                  // a MOVE since the last dispatch
 	u16 m_hq_lastrun;                 // one GE: the routine it last ran (any token)
 	bool m_hq_movedrun;               // a MOVE since then
+	bool m_hq_bcastflag;              // a one-shot flag set since the broadcast was armed, in this token
 	u8 m_hq_rot;                      // the GE rotator: the GE MOVEs go to
 	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)
 	bool m_hq_bcast;                  // control 0x1000/0x800: the next dispatch starts the loaded GEs

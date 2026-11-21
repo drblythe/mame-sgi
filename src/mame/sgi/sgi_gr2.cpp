@@ -433,6 +433,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_moved));
 	save_item(NAME(m_hq_lastrun));
 	save_item(NAME(m_hq_movedrun));
+	save_item(NAME(m_hq_bcastflag));
 	save_item(NAME(m_hq_rot));
 	save_item(NAME(m_hq_wrapped));
 	save_item(NAME(m_hq_bcast));
@@ -517,6 +518,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_moved = false;
 	m_hq_lastrun = 0xffff;
 	m_hq_movedrun = false;
+	m_hq_bcastflag = false;
 	m_hq_rot = 0;
 	m_hq_wrapped = true;
 	m_hq_bcast = false;
@@ -1541,6 +1543,7 @@ void sgi_gr2_device::hq_run()
 			m_hq_active = true;
 			m_hq_consumed = false;
 			m_hq_pending = true;
+			m_hq_bcastflag = false;
 			m_hq_ctl = 0;
 					m_funnel_armed = -1;
 			m_hq_sp = 0;
@@ -1687,13 +1690,17 @@ void sgi_gr2_device::hq_run()
 			// since, from any token: the triangle mesh end's hand-over of
 			// the newest vertex (on several GEs it reaches the next GE; here
 			// it would redo a vertex whose slot the clipper's emitter has
-			// since overwritten)
+			// since overwritten). Unless a one-shot flag was set after the
+			// control in the same token: OpenGL's texture span (0x02a) runs
+			// 0x7a0a, then control 0x1000, flag 0x8f and 0x7a0a again,
+			// whose second run advances x (a mesh vertex token sets its flag
+			// after the control and ends; the dispatch comes in a later one)
 			bool const bcast = m_hq_bcast;
 			m_hq_bcast = false;
-			if (bcast && u16(w) == m_hq_lastrun && !m_hq_movedrun)
+			if (bcast && u16(w) == m_hq_lastrun && !m_hq_movedrun && !m_hq_bcastflag)
 				continue;
 			m_hq_disp = m_hq_lastrun = u16(w);
-			m_hq_moved = m_hq_movedrun = false;
+			m_hq_moved = m_hq_movedrun = m_hq_bcastflag = false;
 			ge_run(0, u16(w));
 			// the per-dispatch flags (GE conditions 0x20-0x3f) are taken
 			// by the GE
@@ -1922,6 +1929,8 @@ void sgi_gr2_device::hq_run()
 					if (dst >= HQS_CFLAG && dst < HQS_CFLAG + 8)
 					{
 						m_hq_moved = true;
+						if (m_hq_bcast)
+							m_hq_bcastflag = true;
 					}
 				}
 				else
