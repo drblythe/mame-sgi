@@ -3840,9 +3840,11 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		// a shaded line (3.03 bit 15 clear): 2.00-2.03 hold the first
 		// pixel's colour as GL's float (16 + c for a component, 1 + i /
 		// 4096 for an index), whose mantissa is the 8.11 value, and
-		// 2.12-2.15 the step per pixel along the major axis (8.11); a flat
-		// line comes with zero steps
+		// 2.12-2.15 the step per pixel of increasing major coordinate
+		// (8.11), taken away along a line that goes the other way (as for
+		// polygon spans); a flat line comes with zero steps
 		bool const gouraud = !BIT(m_re3[RE3_MODE], RE3_MODE_FLAT);
+		double const cdir = ((xmajor ? x1 - x0 : y1 - y0) < 0) ? -1.0 : 1.0;
 		bool const rgb = !BIT(m_re3[RE3_MODE], RE3_MODE_CI);
 		double const cmax = rgb ? double(0xff << 11 | 0x7ff) : double(0xfff << 11 | 0x7ff);
 		// 3.04 bit 13 (OpenGL sets it, IRIS GL never): the line's last
@@ -3858,7 +3860,7 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 				u32 v[4];
 				if (gouraud)
 					for (int c = 0; c < 4; c++)
-						v[c] = u32(std::clamp(double(m_re3[RE3_RED + c] & 0x7fffff) + double(s32(m_re3[RE3_DX_R + c])) * i, 0.0, cmax));
+						v[c] = u32(std::clamp(double(m_re3[RE3_RED + c] & 0x7fffff) + cdir * double(s32(m_re3[RE3_DX_R + c])) * i, 0.0, cmax));
 				if (!wide && gouraud)
 				{
 					int const px = re3_line_px(x), py = re3_line_px(y);
