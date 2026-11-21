@@ -3788,6 +3788,22 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 			else
 				x0 += d, x1 += d;
 		}
+		// the GE clips GL lines to the window, so a line starting outside
+		// screen mask 1 is not one: the first vertex of a stippled GL line
+		// sends a line from the bottom of the screen (1.01 = 0) to the
+		// vertex, which is dropped, passes included (the unstippled form
+		// has no start, a NaN)
+		if (line)
+		{
+			int const sx = re3_line_px(x0), sy = re3_line_px(y0);
+			u32 const mx = m_re3[RE3_SCRMASK_X], my = m_re3[RE3_SCRMASK_Y];
+			if (sx < int(BIT(mx, RE3_SCRMASK_X_MIN, 11)) || sx > int(BIT(mx, RE3_SCRMASK_X_MAX, 11))
+					|| sy < int(BIT(my, RE3_SCRMASK_Y_MIN, 10)) || sy > int(BIT(my, RE3_SCRMASK_Y_MAX, 10)))
+			{
+				m_gl_saved = false;
+				return;
+			}
+		}
 		// steps along the major axis, rounded (a 7-pixel segment can
 		// arrive as 6.9999)
 		int const n = int(std::lround(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0))));
