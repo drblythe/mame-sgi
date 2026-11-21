@@ -74,6 +74,7 @@ private:
 		u8 sort_mode, qsam, tsam;
 		bool qsort = false, tsort = false; // sort controls: D90 quad selected, D91 triangle toggled on
 		std::vector<bool> tsort_stack;   // the triangle-sort latch of each call level
+		std::vector<u32> ptr_stack;      // the shared-RAM pointer at each call
 		int tsort_restore = -1;          // the caller's latch, back after a return's delay slot
 		bool annul_ret = false;     // ctl b: the return address's conditional call is not taken
 		bool annul = false;

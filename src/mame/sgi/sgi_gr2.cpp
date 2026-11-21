@@ -2144,6 +2144,7 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 	m_ge[ge].sort_mode = 0;
 	m_ge[ge].qsort = m_ge[ge].tsort = false;
 	m_ge[ge].tsort_stack.clear();
+	m_ge[ge].ptr_stack.clear();
 	m_ge[ge].tsort_restore = -1;
 	m_ge[ge].annul_ret = m_ge[ge].annul = false;
 	m_ge[ge].entry = true;
@@ -2211,6 +2212,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 		g.sort_mode = 0;
 		g.qsort = g.tsort = false;
 		g.tsort_stack.clear();
+		g.ptr_stack.clear();
 		g.tsort_restore = -1;
 		g.annul_ret = g.annul = false;
 		g.entry = true;
@@ -3148,6 +3150,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	case GE7_CTL_CALLD: case GE7_CTL_CALL:
 		stack.push_back(pc + ((ctl == GE7_CTL_CALLD) ? 2 : 1));
 		g.tsort_stack.push_back(g.tsort);
+		g.ptr_stack.push_back(g.ptr);
 		target = addr;
 		return (ctl == GE7_CTL_CALLD) ? 2 : 1;
 	case GE7_CTL_JCD: case GE7_CTL_JC:
@@ -3160,6 +3163,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			return 0;
 		stack.push_back(pc + ((ctl == GE7_CTL_CCALLD) ? 2 : 1));
 		g.tsort_stack.push_back(g.tsort);
+		g.ptr_stack.push_back(g.ptr);
 		target = addr;
 		return (ctl == GE7_CTL_CCALLD) ? 2 : 1;
 	case GE7_CTL_RET: case GE7_CTL_RETB:
@@ -3173,6 +3177,19 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		target = stack.back();
 		stack.pop_back();
 		g.annul_ret = ctl == GE7_CTL_RETB;
+		// b also puts the shared-RAM pointer back where the call found it,
+		// before its delay slot: the line routine's first vertex (0x3893)
+		// returns with b and its delay slot passes the word at the pointer
+		// (the all-ones mask at context 0xfd) into the line's step, a NaN
+		// that cancels the line; the stipple helper it calls (0x3899)
+		// leaves the pointer on the line style. A plain return keeps the
+		// callee's pointer (0x3c3c points back at 0xfd itself)
+		if (!g.ptr_stack.empty())
+		{
+			if (ctl == GE7_CTL_RETB)
+				g.ptr = g.ptr_stack.back();
+			g.ptr_stack.pop_back();
+		}
 		// the triangle-sort latch is per call level: the caller's comes
 		// back after the delay slot (the lighting entries 0x4302-0x4402
 		// turn it on, and toggle it again in their return's delay slot)
@@ -3787,22 +3804,6 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 				y0 += d, y1 += d;
 			else
 				x0 += d, x1 += d;
-		}
-		// the GE clips GL lines to the window, so a line starting outside
-		// screen mask 1 is not one: the first vertex of a stippled GL line
-		// sends a line from the bottom of the screen (1.01 = 0) to the
-		// vertex, which is dropped, passes included (the unstippled form
-		// has no start, a NaN)
-		if (line)
-		{
-			int const sx = re3_line_px(x0), sy = re3_line_px(y0);
-			u32 const mx = m_re3[RE3_SCRMASK_X], my = m_re3[RE3_SCRMASK_Y];
-			if (sx < int(BIT(mx, RE3_SCRMASK_X_MIN, 11)) || sx > int(BIT(mx, RE3_SCRMASK_X_MAX, 11))
-					|| sy < int(BIT(my, RE3_SCRMASK_Y_MIN, 10)) || sy > int(BIT(my, RE3_SCRMASK_Y_MAX, 10)))
-			{
-				m_gl_saved = false;
-				return;
-			}
 		}
 		// steps along the major axis, rounded (a 7-pixel segment can
 		// arrive as 6.9999)
