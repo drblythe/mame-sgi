@@ -3814,7 +3814,11 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		bool const gouraud = !BIT(m_re3[RE3_MODE], RE3_MODE_FLAT);
 		bool const rgb = !BIT(m_re3[RE3_MODE], RE3_MODE_CI);
 		double const cmax = rgb ? double(0xff << 11 | 0x7ff) : double(0xfff << 11 | 0x7ff);
-		for (int i = 0; i <= n; i++)
+		// 3.04 bit 13 (OpenGL sets it, IRIS GL never): the line's last
+		// pixel is left for the next segment, as OpenGL's lines cover their
+		// first pixel up to but not including their last
+		int const last = n - (BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_SKIPLAST) ? 1 : 0);
+		for (int i = 0; i <= last; i++)
 		{
 			double const t = n ? double(i) / n : 0.0;
 			double const x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;

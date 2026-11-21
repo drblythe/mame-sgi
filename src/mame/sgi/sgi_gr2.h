@@ -474,6 +474,7 @@ private:
 		RE3_LINEMODE_STYLE     =  8,
 		RE3_LINEMODE_WIDE      =  9,
 		RE3_LINEMODE_AA        = 10, // 3 bits
+		RE3_LINEMODE_SKIPLAST  = 13, // the last pixel is not drawn
 		RE3_XFERMODE_STIPLOAD  =  0, // 2 bits: 3 loads the stipple RAM
 		RE3_XFERMODE_HOSTSIZE  =  3, // 2 bits
 		RE3_XFERMODE_PHASE     = 10, // 5 bits
