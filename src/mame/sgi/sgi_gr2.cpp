@@ -2607,6 +2607,14 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		if (w.alub == 4)
 			b = 0x40000000;
 	}
+	// the shifts by an immediate count (SLRBR, SARBR, SLLBR) see source 4
+	// as 2.0 too: the GL line routines' wide-line flag and stippled pass
+	// step (OpenGL 0x3b2a, IRIS GL 0x7b5d: 2.0 >> 30 = 1), where the
+	// pointer sits on the context's colour bias (16.0 RGB, 1.0 colour
+	// index), which as the operand stopped colour-index stippled wide lines
+	// stepping
+	if (aop >= 60 && aop <= 62 && w.alua == 4)
+		a = 0x40000000;
 	unsigned const sel = w.sel;
 	u32 r = a;
 	int nin = -1;
