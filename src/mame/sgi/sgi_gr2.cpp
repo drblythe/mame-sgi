@@ -3819,14 +3819,18 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		// steps along the major axis, rounded (a 7-pixel segment can
 		// arrive as 6.9999)
 		int const n = int(std::lround(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0))));
-		// the line stipple (3.0d bits 23-8 the pattern, its bit 0 first,
-		// bits 7-0 the repeat) applies to every GL line: OpenGL turns it off
-		// with an all-ones pattern and never sets 3.04 bit 8, which IRIS GL
-		// keeps set all the time with a solid pattern when unstippled. The
-		// position carries on from line to line and does not advance after
-		// a line's last pixel, the first of the next segment of a polyline
+		// the line stipple (3.0d bits 23-8 the pattern, its bit 0 first;
+		// the repeat factor in 3.04 bits 7-0) applies to every GL line:
+		// OpenGL turns it off with an all-ones pattern and never sets 3.04
+		// bit 8, which IRIS GL keeps set all the time with a solid pattern
+		// when unstippled. The position carries on from line to line and
+		// does not advance after a line's last pixel, the first of the next
+		// segment of a polyline. 3.0d bits 7-0 are not the repeat: the
+		// libraries write the factor there too, but the GE's wide-line
+		// passes write the count left for the pattern's first bit (factor -
+		// 1 at its start)
 		bool const stipple = true;
-		unsigned const repeat = std::max(1U, unsigned(BIT(m_re3[RE3_LINESTYLE], RE3_LINESTYLE_REPEAT, 8)));
+		unsigned const repeat = std::max(1U, unsigned(BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_REPEAT, 8)));
 		// a wide line's passes: the GE steps the minor start by two pixels,
 		// each pass a two-pixel stroke straddling its start, and marks the
 		// last pass of an odd width with a negative start (one pixel); a

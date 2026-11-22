@@ -463,7 +463,7 @@ private:
 		RE3_MODE_LOGICEN       =  4,
 		RE3_CMD_DIR            =  0,
 		RE3_READSRC_BACK       =  3,
-		RE3_LINESTYLE_REPEAT   =  0, // 8 bits
+		RE3_LINESTYLE_COUNT    =  0, // 8 bits: the first bit's count (GE wide lines: repeat - 1 at the pattern start)
 		RE3_LINESTYLE_PATTERN  =  8, // 16 bits
 		RE3_SCRMASK_X_MIN      =  0, // 11 bits
 		RE3_SCRMASK_X_MAX      = 11, // 11 bits
@@ -472,6 +472,7 @@ private:
 		RE3_ZMODE_FUNC         =  0, // 3 bits
 		RE3_ZMODE_CLEAR        =  3,
 		RE3_ZMODE_ENABLE       = 10,
+		RE3_LINEMODE_REPEAT    =  0, // 8 bits: the line-stipple repeat factor
 		RE3_LINEMODE_STYLE     =  8,
 		RE3_LINEMODE_WIDE      =  9,
 		RE3_LINEMODE_AA        = 10, // 3 bits
