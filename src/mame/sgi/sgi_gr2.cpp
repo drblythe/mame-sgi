@@ -2178,7 +2178,7 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 			pc = u16(pending);
 			pending = -1;
 			ge_tsort_restore(m_ge[ge]);
-			m_ge[ge].annul = m_ge[ge].annul_grace = m_ge[ge].annul_ret;
+			m_ge[ge].annul = m_ge[ge].annul_ret;
 			m_ge[ge].annul_ret = false;
 			continue;
 		}
@@ -2284,7 +2284,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 				r.pc = u16(r.pending);
 				r.pending = -1;
 				ge_tsort_restore(g);
-				g.annul = g.annul_grace = g.annul_ret;
+				g.annul = g.annul_ret;
 				g.annul_ret = false;
 				continue;
 			}
@@ -2792,18 +2792,16 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// quad's compares read the swapped pair)
 	if ((w.alua == 0 || w.alub == 0 || w.ram0we) && sel != GE7_SPF_FLAGREG)
 		g.ra0slot = ((g.sort_mode == 1) ? qmux(ram0a) : (ram0a ^ ((g.sort_mode == 2) ? g.vswap : 0))) & 0x60;
-	// a return by ctl b annuls the run of conditional calls or jumps that
-	// starts at the return address or at the word after it (the abort
-	// idiom: the draw and the clip call after it; the first-vertex helper
-	// 0x3893 and the annul-only routine 0x5e02, whose callers have one
-	// other word before the conditional call they skip)
-	if (g.annul && !cond_ctl)
-	{
-		g.annul = g.annul_grace;
-		g.annul_grace = false;
-	}
-	else if (g.annul)
-		g.annul_grace = false;
+	// a return by ctl b annuls every conditional call or jump after it
+	// until the next unconditional transfer (jump, call or return) or the
+	// routine's end: the abort idiom (the draw and the clip call after it),
+	// the annul-only routine 0x5e02, and the line routine's first vertex
+	// (0x3893), which then runs straight to its end without the wide-line
+	// passes and their stipple-position update (that update stores the
+	// length of the move from the previous point unconditionally: the
+	// skip at 0x3b5d tests the constant 0 at 0x40)
+	if (g.annul && (ctl == GE7_CTL_JMPD || ctl == GE7_CTL_CALLD || ctl == GE7_CTL_JMP || ctl == GE7_CTL_CALL || ctl == GE7_CTL_RET || ctl == GE7_CTL_RETB))
+		g.annul = false;
 	g.entry = false;
 	// sort controls, two latches for the routine: D90 selects the quad
 	// sort and ends a triangle sort, D91 toggles the triangle sort (on/off
@@ -3178,11 +3176,12 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		target = addr;
 		return (ctl == GE7_CTL_CCALLD) ? 2 : 1;
 	case GE7_CTL_RET: case GE7_CTL_RETB:
-		// b returns with the conditional calls (or jumps) at the return
-		// address, or after one other word there, not taken: the abort routines (0x775d, 0x0e71), called
-		// from a chain of conditional calls, skip the draw call after
-		// theirs (0x762f-0x7631, 0x0c35-0x0c37); a routine end there still
-		// ends (the X row loop 0x8ad1-0x8ae2)
+		// b returns with the conditional calls (or jumps) after the return
+		// address not taken, up to the next unconditional transfer (see
+		// ge_step): the abort routines (0x775d, 0x0e71), called from a
+		// chain of conditional calls, skip the draw call after theirs
+		// (0x762f-0x7631, 0x0c35-0x0c37); a routine end there still ends
+		// (the X row loop 0x8ad1-0x8ae2)
 		if (stack.empty())
 			return 3;
 		target = stack.back();
