@@ -149,6 +149,8 @@ private:
 	void hq_run();
 	void ge_decode(unsigned pc);
 	void ge_run(unsigned ge, u16 pc);
+	void ge_run_from(unsigned ge, u16 pc, std::vector<u16> &stack, int pending);
+	void ge_resume();
 	void ge_tsort_restore(ge7_state &g);
 	void ge_run_set(u8 mask, u16 pc, bool handover = false);
 	void hq_rotator(u32 w);
@@ -544,6 +546,19 @@ private:
 	int m_funnel_armed;               // -1 idle, 0 RE3 to shram, 1 shram to RE3
 	bool m_funnel_tile = false;       // tile mode (start bit 6)
 	u32 m_funnel_param[0x11] = {};    // tile parameters by memory code
+
+	// host <-> shared-RAM transfer through gedma (funnel start bit 11)
+	bool m_shdma_armed;               // started, not yet waited on
+	bool m_shdma_in;                  // host to shared RAM
+	u32 m_shdma_addr;                 // next shared-RAM word
+	u32 m_shdma_left;                 // words still to go
+
+	// one GE waiting for the host's words (single-GE boards)
+	bool m_ge_stall;                  // the current word waits
+	bool m_ge_susp;                   // the routine is suspended
+	u16 m_ge_susp_pc;
+	int m_ge_susp_pending;
+	std::vector<u16> m_ge_susp_stack;
 	void funnel_tile();
 
 	// XMAP5s: identical copies (the board splits pixels among five)

@@ -478,6 +478,14 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_funnel_count));
 	save_item(NAME(m_funnel_addr));
 	save_item(NAME(m_funnel_armed));
+	save_item(NAME(m_shdma_armed));
+	save_item(NAME(m_shdma_in));
+	save_item(NAME(m_shdma_addr));
+	save_item(NAME(m_shdma_left));
+	save_item(NAME(m_ge_stall));
+	save_item(NAME(m_ge_susp));
+	save_item(NAME(m_ge_susp_pc));
+	save_item(NAME(m_ge_susp_pending));
 }
 
 void sgi_gr2_device::device_post_load()
@@ -569,6 +577,12 @@ void sgi_gr2_device::device_reset()
 	m_dma_x = m_dma_y = 0;
 	m_funnel_count = 0;
 	m_funnel_addr = 0;
+	m_shdma_armed = m_shdma_in = false;
+	m_shdma_addr = m_shdma_left = 0;
+	m_ge_stall = m_ge_susp = false;
+	m_ge_susp_pc = 0;
+	m_ge_susp_pending = -1;
+	m_ge_susp_stack.clear();
 	m_funnel_armed = -1;
 	m_funnel_hq = -1;
 
@@ -1023,6 +1037,11 @@ u32 sgi_gr2_device::hq_r(offs_t offset)
 
 	case HQ_GEDMA:
 		// DMA from the frame buffer
+		if (!machine().side_effects_disabled() && m_shdma_left && !m_shdma_in)
+		{
+			m_shdma_left--;
+			return ge_mem(m_shdma_addr++ & 0xffff);
+		}
 		if (!machine().side_effects_disabled() && m_dma_active && !m_dma_write)
 			return re3_dma_word(0);
 		break;
@@ -1070,6 +1089,15 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 
 	case HQ_GEDMA:
 		// DMA to the frame buffer
+		// a host-to-shared-RAM transfer: a GE waiting on it goes on
+		// with the last word
+		if (m_shdma_left && m_shdma_in)
+		{
+			ge_mem(m_shdma_addr++ & 0xffff) = data;
+			if (!--m_shdma_left && m_ge_susp)
+				ge_resume();
+			return;
+		}
 		if (m_dma_active && m_dma_write)
 		{
 			re3_dma_word(data);
@@ -1488,7 +1516,8 @@ bool sgi_gr2_device::hq_swap_stop()
 
 void sgi_gr2_device::hq_run()
 {
-	if (!m_hq_running)
+	// a GE waiting for the host's words holds the HQ at its dispatch
+	if (!m_hq_running || m_ge_susp)
 		return;
 
 	for (unsigned steps = 0; steps < 100000; steps++)
@@ -1704,6 +1733,8 @@ void sgi_gr2_device::hq_run()
 			m_hq_disp = m_hq_lastrun = u16(w);
 			m_hq_moved = m_hq_movedrun = m_hq_bcastflag = false;
 			ge_run(0, u16(w));
+			if (m_ge_susp)
+				return;
 			// the per-dispatch flags (GE conditions 0x20-0x3f) are taken
 			// by the GE
 			m_ge[0].cflags = 0;
@@ -2160,10 +2191,26 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 	m_ge[ge].annul_ret = m_ge[ge].annul = false;
 	m_ge[ge].entry = true;
 	std::vector<u16> stack;
-	int pending = -1;      // branch target after a delay slot, 0x10000 = end
+	ge_run_from(ge, pc, stack, -1);
+}
 
+// pending: the branch target after a delay slot, 0x10000 = end
+void sgi_gr2_device::ge_run_from(unsigned ge, u16 pc, std::vector<u16> &stack, int pending)
+{
 	for (unsigned n = 0; n < 1'000'000; n++)
 	{
+		// a wait for the host's words (funnel wait after a host-to-shared-
+		// RAM start) suspends the routine until they are in
+		if (m_ge_stall)
+		{
+			m_ge_stall = false;
+			m_ge_susp = true;
+			m_ge_susp_pc = pc;
+			m_ge_susp_pending = pending;
+			m_ge_susp_stack = stack;
+			return;
+		}
+
 		u16 target = 0;
 		int const act = ge_step(ge, pc, stack, target);
 
@@ -2173,6 +2220,13 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 			if (pending == 0x10000)
 			{
 				ge_flush(ge);
+				// a wait in the routine's last word: only the HQ waits
+				if (m_ge_stall)
+				{
+					m_ge_stall = false;
+					m_ge_susp = true;
+					m_ge_susp_pending = 0x20000;
+				}
 				return;
 			}
 			pc = u16(pending);
@@ -2194,6 +2248,22 @@ void sgi_gr2_device::ge_run(unsigned ge, u16 pc)
 
 	ge_flush(ge);
 	logerror("ge%u runaway at 0x%04x\n", ge, pc);
+}
+
+// the host's words are in: the suspended routine goes on, then the HQ
+void sgi_gr2_device::ge_resume()
+{
+	m_ge_susp = false;
+	if (m_ge_susp_pending != 0x20000)
+	{
+		std::vector<u16> stack = std::move(m_ge_susp_stack);
+		m_ge_susp_stack.clear();
+		ge_run_from(0, m_ge_susp_pc, stack, m_ge_susp_pending);
+		if (m_ge_susp)
+			return;
+	}
+	m_ge[0].cflags = 0;
+	hq_run();
 }
 
 // several GEs: the GEs in mask run the routine at pc word by word together;
@@ -2969,6 +3039,15 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// (S[1] the shared-RAM funnel, S[0] the host's, through gedma)
 		if (BIT(addr, 2))
 			m_funnel_hq = BIT(addr, 3) ? 1 : 0;
+		else if (BIT(addr, 11))
+		{
+			// S[11] the host's words to (S[3]) or from shared RAM, through
+			// gedma: OpenGL's zoomed pixel write (0x0b8) takes the image
+			// into shared RAM before funnelling its rows; the heavy-weight
+			// context save and restore (0x1e1-0x1e4)
+			m_shdma_armed = true;
+			m_shdma_in = BIT(addr, 3);
+		}
 		else if (BIT(addr, 1))
 		{
 			m_funnel_armed = BIT(addr, 3) ? 1 : 0;
@@ -2984,6 +3063,16 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// becomes the context base the context window maps to
 		if (BIT(addr, 3))
 			m_ctx_base = g.base & 0xffff;
+		// a host transfer: count + 1 words at the funnel address; one GE
+		// waits here for the host's words to come in
+		if (m_shdma_armed)
+		{
+			m_shdma_armed = false;
+			m_shdma_addr = m_funnel_addr;
+			m_shdma_left = m_funnel_count + 1;
+			if (m_shdma_in && ges() == 1)
+				m_ge_stall = true;
+		}
 		// the HQ context funnel: count + 1 words at the address, relative to
 		// the context base (IRIX: words 0x163-0x17f of the outgoing slot in
 		// the swap, of the incoming one in token 0x1e6)
@@ -4135,6 +4224,7 @@ void sgi_gr2_device::funnel_tile()
 	// background colour 3.0e
 	u32 const color = re3_colour();
 	bool const opaque = BIT(m_re3[RE3_MODE], RE3_MODE_OPAQUE);
+	int const zoom = (m_dma_write && m_re3[RE3_CIDREF] >= 1 && m_re3[RE3_CIDREF] <= 255) ? int(m_re3[RE3_CIDREF]) : 1;
 	for (unsigned rows = 0; m_dma_active && width > 0 && rows < 4096; rows++)
 	{
 		u32 w = rowstart + xoff;
@@ -4154,11 +4244,15 @@ void sgi_gr2_device::funnel_tile()
 		}
 		else
 		{
-			unsigned b = phase;
-			for (int i = 0; i < width && m_dma_active; i++)
+			// the span's host pixel size (3.07 bits 4-3), the leftmost
+			// pixel in the high bits; a zoomed write (3.10) puts each
+			// pixel that many times (OpenGL's zoomed pixel write, 0x0b8)
+			unsigned const bits = 32 / m_dma_ppw;
+			unsigned b = m_dma_phase;
+			for (int i = 0; i < width && m_dma_active; i += zoom)
 			{
-				re3_dma(BIT(ge_mem(w), 24 - 8 * b, 8));
-				if (++b == 4)
+				re3_dma(BIT(ge_mem(w), 32 - bits * (b + 1), bits));
+				if (++b == m_dma_ppw)
 				{
 					b = 0;
 					w = (w - rowstart == wpr - 1) ? rowstart : w + 1;
