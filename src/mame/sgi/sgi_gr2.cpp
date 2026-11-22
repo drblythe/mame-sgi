@@ -4643,6 +4643,16 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 			result = u32(m_zb[m_dma_y * FB_WIDTH + m_dma_x]); // read source: the Z planes
 		else if (ci12() && !m_dma_mono)
 			result = BIT(px, BIT(m_re3[RE3_READSRC], RE3_READSRC_BACK) ? 12 : 0, 12); // a 12-bit index, the back buffer's in bits 23-12
+		else if (rgb12() && m_dma_ppw == 1 && !m_dma_mono)
+		{
+			// a 12-bit RGB pixel (green 3-0, red 7-4, blue 11-8; the back
+			// buffer's in bits 23-12) read as a 32-bit host pixel comes out
+			// as ABGR, each component's four bits replicated to eight
+			// (OpenGL's glReadPixels, both its RGBA fast path and its
+			// generic path)
+			u32 const p = BIT(px, BIT(m_re3[RE3_READSRC], RE3_READSRC_BACK) ? 12 : 0, 12);
+			result = 0xff000000 | (BIT(p, 8, 4) * 0x11) << 16 | (BIT(p, 0, 4) * 0x11) << 8 | BIT(p, 4, 4) * 0x11;
+		}
 		else if (pixel8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && rgb4())
 		{
 			// a double-buffered 4-bit pixel (red, green 2 bits, blue), the
