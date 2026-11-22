@@ -352,6 +352,7 @@ static INPUT_PORTS_START(sgi_gr2)
 	PORT_CONFSETTING(0x02, "XS24Z (1 GE7, 24 bitplanes, Z buffer)")
 	PORT_CONFSETTING(0x04, "XZ (2 GE7s, 24 bitplanes, Z buffer)")
 	PORT_CONFSETTING(0x03, "Elan (4 GE7s, 24 bitplanes, Z buffer)")
+	PORT_CONFSETTING(0x06, "Extreme (8 GE7s, 2 RE3s, 24 bitplanes, Z buffer)")
 	PORT_CONFNAME(0x08, 0x00, "Monitor")
 	PORT_CONFSETTING(0x00, "1280x1024 60 Hz")
 	PORT_CONFSETTING(0x08, "1280x1024 72 Hz")
@@ -2319,7 +2320,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 	unsigned alive = runs.size();
 	for (unsigned n = 0; alive && n < 1'000'000; n++)
 	{
-		u32 snap[4];
+		u32 snap[8];
 		for (unsigned i = 0; i < ges(); i++)
 			snap[i] = m_ge[i].gbus[0];
 		for (unsigned k = 0; k < runs.size(); k++)

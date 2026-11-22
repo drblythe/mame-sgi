@@ -46,6 +46,7 @@ private:
 		BOARD_ELAN = 3,  // four GE7s, 24 bitplanes, Z buffer
 		BOARD_XZ = 4,    // two GE7s, 24 bitplanes, Z buffer
 		BOARD_XSZ = 5,   // one GE7, 8 bitplanes, Z buffer
+		BOARD_EXTREME = 6, // eight GE7s, two RE3s (even and odd lines), 24 bitplanes, Z buffer
 	};
 
 	// one GE7's internal state (RAM0 is in m_ram0, visible to the host)
@@ -221,7 +222,7 @@ private:
 		return BIT(m_re3_stipple[(y >> 1) | (x & 16)], (y & 1) * 16 + 15 - (x & 15));
 	}
 	bool planes8() const { return m_board == BOARD_XS || m_board == BOARD_XSZ; }
-		unsigned ges() const { return (m_board == BOARD_ELAN) ? 4 : (m_board == BOARD_XZ) ? 2 : 1; }
+		unsigned ges() const { return (m_board == BOARD_EXTREME) ? 8 : (m_board == BOARD_ELAN) ? 4 : (m_board == BOARD_XZ) ? 2 : 1; }
 
 	required_device<screen_device> m_screen;
 	required_device<sgi_vc1_device> m_vc1;
@@ -300,7 +301,7 @@ private:
 	bool m_hq_bcast;                  // control 0x1000/0x800: the next dispatch starts the loaded GEs
 	u8 m_hq_loaded;                   // GEs given RAM0 data since they last ran
 	u8 m_hq_lastload;                 // the GE last loaded alone
-	u8 m_sec_order[4];                // per-GE sections: the dispatch's GEs in order
+	u8 m_sec_order[8];                // per-GE sections: the dispatch's GEs in order
 	u8 m_sec_n, m_sec_done;           // how many; which have left their section
 	int m_sec_carry;                  // where the next GE's section stores go on, or -1
 	int m_sec_carry_ge;               // the GE whose section left it
@@ -312,7 +313,7 @@ private:
 	u8 m_hq_sp;
 	u32 m_hq_ram[0x200];              // MOVE destinations 0x80-0x1ff: HQ2 state
 
-	ge7_state m_ge[4];
+	ge7_state m_ge[8];
 
 	// RE3
 	// HQ2 state (MOVE destinations, m_hq_ram): the first address of each region
@@ -499,7 +500,7 @@ private:
 	bool m_re3_zpix = false;          // the pixel being written has a depth (a triangle)
 	s32 m_re3_apix = -1;              // the pixel's interpolated alpha (8.11), -1 for 2.03
 	s32 m_re3_zval = 0;               // its depth
-	bool has_zbuffer() const { return m_board == BOARD_XSZ || m_board == BOARD_XS24Z || m_board == BOARD_XZ || m_board == BOARD_ELAN; }
+	bool has_zbuffer() const { return m_board == BOARD_XSZ || m_board == BOARD_XS24Z || m_board == BOARD_XZ || m_board == BOARD_ELAN || m_board == BOARD_EXTREME; }
 	bool m_re3_armed;                 // a span command waits for its colour
 	bool m_re3_line;                  // a line span command waits for its end (1.02)
 	bool m_re3_tri = false;            // a GL triangle waits for its last write (2.10)
