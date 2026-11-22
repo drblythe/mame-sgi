@@ -4625,8 +4625,8 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 				data = re3_pack_abgr(data);
 			else if (rgb12() && m_dma_ppw == 1 && !m_dma_mono)
 				data = re3_pack_abgr(data); // as host pixels: always from components
-			else if (ci12() && m_dma_ppw == 1 && !m_dma_mono)
-				data = ci_pixel(data); // a 12-bit index into both buffers
+			else if (ci12() && !m_dma_mono)
+				data = ci_pixel(data); // a 12-bit index into both buffers (OpenGL's double-buffered CI window writes 16-bit indices)
 			m_re3_host = true;
 			re3_put(px, data);
 			m_re3_host = false;
@@ -4638,7 +4638,7 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 			result = m_aux[m_dma_y * FB_WIDTH + m_dma_x] >> 2; // read source 1: the overlay planes
 		else if (BIT(m_re3[RE3_READSRC], 0, 3) == 2 && has_zbuffer())
 			result = u32(m_zb[m_dma_y * FB_WIDTH + m_dma_x]); // read source: the Z planes
-		else if (ci12() && m_dma_ppw == 1 && !m_dma_mono)
+		else if (ci12() && !m_dma_mono)
 			result = BIT(px, BIT(m_re3[RE3_READSRC], RE3_READSRC_BACK) ? 12 : 0, 12); // a 12-bit index, the back buffer's in bits 23-12
 		else if (pixel8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && rgb4())
 		{
