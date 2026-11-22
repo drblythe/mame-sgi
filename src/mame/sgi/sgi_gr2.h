@@ -309,6 +309,7 @@ private:
 	int m_sec_carry_ge;               // the GE whose section left it
 	int m_sh_owner;                   // several GEs running: the one whose shared-RAM stores (outside a section) and RE3 writes land, or -1
 	int m_bus_owner;                  // a hand-over to several GEs: the GE whose bus they all hear, or -1
+	bool m_sh_vertex;                 // a vertex dispatch to several GEs: the owner alone stores, sections included
 	u16 m_hq_pc;
 	u16 m_hq_token;
 	u16 m_hq_ret[8];                  // HQ2 call stack

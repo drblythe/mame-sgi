@@ -448,6 +448,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_sec_done));
 	save_item(NAME(m_sec_carry));
 	save_item(NAME(m_sec_carry_ge));
+	save_item(NAME(m_sh_vertex));
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
 	save_item(NAME(m_hq_ret));
@@ -543,6 +544,7 @@ void sgi_gr2_device::device_reset()
 	m_sec_carry_ge = -1;
 	m_sh_owner = -1;
 	m_bus_owner = -1;
+	m_sh_vertex = false;
 	m_hq_pc = 0;
 	m_hq_token = 0;
 	std::fill(std::begin(m_hq_ret), std::end(m_hq_ret), 0);
@@ -1689,7 +1691,14 @@ void sgi_gr2_device::hq_run()
 				// over the bus, and only the loaded GE writes the RE3 (an
 				// OpenGL line's second vertex, on the next GE, draws from
 				// the first vertex in that GE's RAM1)
-				if ((m_hq_ctl & 0x70) == 0x70)
+				// only that GE stores to shared RAM, in a per-GE section
+				// too: the other GEs transform their stale RAM0 vertex,
+				// and one whose stale outcodes send it into the clipper
+				// (0x7938, a per-GE section) would store its clip vertices
+				// over the context's matrix (an OpenGL strip drawn after
+				// lines that left a GE's RAM0 vertex outside the window)
+				m_sh_vertex = (m_hq_ctl & 0x70) == 0x70;
+				if (m_sh_vertex)
 					mask = all;
 				if (m_hq_bcast)
 					m_hq_rotbase = m_hq_rot;
@@ -3223,7 +3232,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	{
 		if ((g.ptr & 0xffff) >= 0x6450 && (g.ptr & 0xffff) <= 0x6453) { static unsigned n; if (n++ < 60) logerror("TEMPORG sh[%x] = %08x token %03x pc %04x mem %02x\n", g.ptr, sv, m_hq_token, pc, mem); } // TEMP
 		if ((g.ptr & 0xffff) == 0x6427) logerror("TEMP6427 = %08x token %03x pc %04x mem %02x base %x\n", sv, m_hq_token, pc, mem, g.base); // TEMP
-		if (m_sh_owner < 0 || g.insec || m_sh_owner == int(ge))
+		if (m_sh_owner < 0 || (g.insec && !m_sh_vertex) || m_sh_owner == int(ge))
 			ge_mem(g.ptr + g.secoff) = sv;
 	}
 	if (mem != GE7_MEM_RD && mem != GE7_MEM_PTR_BUS && !(mem >= GE7_MEM_BASE_ST && mem <= 0x10) && mem != GE7_MEM_FWAIT && mem != GE7_MEM_FSTART)
