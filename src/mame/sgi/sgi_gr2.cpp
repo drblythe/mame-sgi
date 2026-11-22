@@ -3529,7 +3529,10 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 				if (m_re3_count_next)
 				{
 					m_re3_count_next = false;
-					m_re3_rows = int(data);
+					// without 3.07 bit 19 (to the frame buffer) the words
+					// draw nothing: OpenGL's glBitmap follows its rows with a
+					// span command, 3.07 = 0x8000 and sixteen more words
+					m_re3_rows = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_TOFB) ? int(data) : 0;
 					m_re3_stip_pos = 0;
 					m_re3_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
 					// an image (host to frame buffer): 3.07 bits 4-3 give the
