@@ -3640,21 +3640,20 @@ u32 sgi_gr2_device::re3_rgb_pixel(u32 r8, u32 g8, u32 b8, int x, int y) const
 	// 24-bit pixels keep the 8-bit components (no dither)
 	if (rgb24())
 		return re3_comp(r8) | re3_comp(g8) << 8 | re3_comp(b8) << 16;
-	if (!BIT(m_re3[RE3_MODE], RE3_MODE_DITHER))
+	// dither off: the 8- and 12-bit pixels round, as with a constant
+	// matrix entry of 7 (step up when the dropped bits are at least half a
+	// step), so repeated blends don't drift down; the 8-bit pixel's 3-3-2
+	// rule is the REX3's documented rounding. The 12-bit pixel keeps the
+	// unscaled top four bits and the 4-bit pixel truncates, both fitted to
+	// the factory images, where the REX3 scales 4-bit components by 15/16
+	// and rounds a 2-bit green
+	bool const dither = BIT(m_re3[RE3_MODE], RE3_MODE_DITHER);
+	if (!dither && four)
 	{
-		if (rgb12())
-		{
-			u32 const v = (re3_comp(g8) >> 4) | (re3_comp(r8) >> 4) << 4 | (re3_comp(b8) >> 4) << 8;
-			return v | v << 12;
-		}
-		if (four)
-		{
-			u32 const v = (re3_comp(r8) >> 7) << 3 | (re3_comp(g8) >> 6) << 1 | (re3_comp(b8) >> 7);
-			return v | v << 4;
-		}
-		return (re3_comp(r8) & 0xe0) | ((re3_comp(b8) >> 3) & 0x18) | (re3_comp(g8) >> 5);
+		u32 const v = (re3_comp(r8) >> 7) << 3 | (re3_comp(g8) >> 6) << 1 | (re3_comp(b8) >> 7);
+		return v | v << 4;
 	}
-	unsigned const d = matrix[y & 3][x & 3];
+	unsigned const d = dither ? matrix[y & 3][x & 3] : 7;
 	auto const component = [d](u32 p, unsigned n) -> u32
 	{
 		u32 const s = (p >> (4 - n)) - (p >> 4);
