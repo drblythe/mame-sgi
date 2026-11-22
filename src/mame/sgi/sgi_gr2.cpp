@@ -434,6 +434,9 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_ctl));
 	save_item(NAME(m_hq_disp));
 	save_item(NAME(m_hq_moved));
+	save_item(NAME(m_hq_data));
+	save_item(NAME(m_sh_owner_next));
+	save_item(NAME(m_hq_lastdata));
 	save_item(NAME(m_hq_lastrun));
 	save_item(NAME(m_hq_movedrun));
 	save_item(NAME(m_hq_bcastflag));
@@ -529,6 +532,9 @@ void sgi_gr2_device::device_reset()
 	m_hq_ctl = 0;
 	m_hq_disp = 0;
 	m_hq_moved = false;
+	m_hq_data = false;
+	m_sh_owner_next = -1;
+	m_hq_lastdata = 0;
 	m_hq_lastrun = 0xffff;
 	m_hq_movedrun = false;
 	m_hq_bcastflag = false;
@@ -1681,9 +1687,36 @@ void sgi_gr2_device::hq_run()
 				// context switch); they run word by word together
 				m_hq_pc++;
 				u8 const all = u8((1U << ges()) - 1);
-				bool const handover = !m_hq_loaded;
+				bool handover = !m_hq_loaded;
 				m_hq_chunk = false;
 				u8 mask = m_hq_loaded ? m_hq_loaded : all;
+				// a dispatch armed by control 0x1000/0x800 with no RAM0 data
+				// since the last one (flags and the slot status don't
+				// count): a repeat of the routine the GEs last ran does
+				// nothing (an X batch end's re-dispatch) unless a condition
+				// flag was set after the control (OpenGL's texture span
+				// 0x02a: 0x7a0a, control 0x1000, flag 0x8f, 0x7a0a again,
+				// whose second run advances x); another routine runs on
+				// every GE over the ring and belongs to the GE after the
+				// one last loaded with data, whose window the ring filled
+				// with that GE's vertex (OpenGL's line loop close 0x3d04
+				// takes the first vertex from shared RAM and the last from
+				// the window)
+				if (m_hq_bcast && !m_hq_data)
+				{
+					if (u16(w) == m_hq_disp && !m_hq_bcastflag)
+					{
+						m_hq_bcast = false;
+						continue;
+					}
+					if (u16(w) != m_hq_disp)
+						m_sh_owner_next = (m_hq_lastdata + 1) % ges();
+				}
+				if (m_sh_owner_next >= 0)
+				{
+					mask = all;
+					handover = false;
+				}
 				// a vertex dispatch (after control 0x70: slot step and next
 				// GE) runs on every GE in lockstep: each keeps its own copy
 				// of the previous vertices (RAM1/RAM2, written by its own
@@ -1706,6 +1739,8 @@ void sgi_gr2_device::hq_run()
 				m_hq_bcast = false;
 				m_hq_disp = u16(w);
 				m_hq_moved = false;
+				m_hq_data = false;
+				m_hq_bcastflag = false;
 				ge_run_set(mask, u16(w), handover);
 				if (m_ge_susp)
 				{
@@ -1963,9 +1998,10 @@ void sgi_gr2_device::hq_run()
 				if (dst < 128 || (dst >= HQS_RAM0 && dst < HQS_ATTR) || (dst >= HQS_ATTR_RAM0 && dst < HQS_ACT_ATTR))
 				{
 					m_hq_moved = m_hq_movedrun = true;
+					m_hq_data = true;
 					m_hq_loaded |= tg;
 					if (!BIT(w, 14))
-						m_hq_lastload = m_hq_rot;
+						m_hq_lastload = m_hq_lastdata = m_hq_rot;
 				}
 				if (dst < 128)
 					hq_ram0_write(tg, dst, v);
@@ -2354,7 +2390,8 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 	// GE hears that GE's bus instead of its upstream neighbour's, so the
 	// newest vertex reaches every GE's window and the GE that has it keeps
 	// it (a closed line's last segment starts there)
-	m_sh_owner = (runs.size() > 1) ? m_hq_lastload : -1;
+	m_sh_owner = (runs.size() > 1) ? ((m_sh_owner_next >= 0) ? m_sh_owner_next : m_hq_lastload) : -1;
+	m_sh_owner_next = -1;
 	m_bus_owner = (handover && runs.size() > 1) ? m_hq_lastload : -1;
 	m_set_alive = runs.size();
 	ge_run_set_loop();

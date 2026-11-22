@@ -294,6 +294,9 @@ private:
 	u32 m_hq_ctl;                     // the last control word's bits
 	u16 m_hq_disp;                    // the last dispatch's GE address
 	bool m_hq_moved;                  // a MOVE since the last dispatch
+	bool m_hq_data;                   // several GEs: RAM0 data moved since the last dispatch (not flags or the slot status)
+	int m_sh_owner_next;              // several GEs: the owner the next dispatch takes, or -1 for the GE last loaded
+	u8 m_hq_lastdata;                 // several GEs: the GE last loaded with RAM0 data (not the slot status)
 	u16 m_hq_lastrun;                 // one GE: the routine it last ran (any token)
 	bool m_hq_movedrun;               // a MOVE since then
 	bool m_hq_bcastflag;              // a one-shot flag set since the broadcast was armed, in this token
