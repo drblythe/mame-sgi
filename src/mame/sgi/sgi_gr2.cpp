@@ -438,6 +438,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_movedrun));
 	save_item(NAME(m_hq_bcastflag));
 	save_item(NAME(m_hq_rot));
+	save_item(NAME(m_hq_rotbase));
 	save_item(NAME(m_hq_wrapped));
 	save_item(NAME(m_hq_bcast));
 	save_item(NAME(m_hq_loaded));
@@ -531,6 +532,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_movedrun = false;
 	m_hq_bcastflag = false;
 	m_hq_rot = 0;
+	m_hq_rotbase = 0;
 	m_hq_wrapped = true;
 	m_hq_bcast = false;
 	m_hq_loaded = 0;
@@ -1689,6 +1691,8 @@ void sgi_gr2_device::hq_run()
 				// the first vertex in that GE's RAM1)
 				if ((m_hq_ctl & 0x70) == 0x70)
 					mask = all;
+				if (m_hq_bcast)
+					m_hq_rotbase = m_hq_rot;
 				m_hq_loaded &= ~mask;
 				m_hq_bcast = false;
 				m_hq_disp = u16(w);
@@ -1927,7 +1931,13 @@ void sgi_gr2_device::hq_run()
 				else if (src == 2)
 					v = 0; // constant ZERO
 				else if (src == 4)
-					v = m_hq_rot; // the rotator: the GE being loaded
+				{
+					// the GE being loaded, counted from the GE a broadcast
+					// dispatch (0x1000/0x800) last started at: OpenGL's
+					// texture pixels are dealt from there, each GE drawing
+					// at x + its index x step
+					v = (m_hq_rot + ges() - m_hq_rotbase) % ges();
+				}
 				else if (src == 5)
 					v = m_hq[HQ_NUMGE];
 				else if (src >= 16)
@@ -2471,6 +2481,7 @@ void sgi_gr2_device::hq_rotator(u32 w)
 		// the diagnostics start with control 0x1f (IDE GECTR, ATTR visit
 		// every GE from GE 0), the GE sync loop's tail has 0x403/0x603
 		m_hq_rot = 0;
+		m_hq_rotbase = 0;
 		m_hq_wrapped = true;
 	}
 	if (BIT(w, 5))
