@@ -1960,7 +1960,13 @@ void sgi_gr2_device::hq_run()
 				}
 				else if (dst >= HQS_SLOTFLAG && dst < HQS_SLOTFLAG + 0x80)
 				{
-					hq_flag_write(tg, dst, v);
+					// a condition flag goes to the GE last loaded with data,
+					// not to the one a step since has moved the rotator to
+					// (the texture span's advance flag after the rotator
+					// wrapped belongs to the last GE); the slot status goes
+					// with the data
+					u8 const ftg = (ges() > 1 && !BIT(w, 14) && (dst & 0x1f)) ? u8(1U << m_hq_lastload) : tg;
+					hq_flag_write(ftg, dst, v);
 					// a one-shot flag (0x88-0x8f: set for the next dispatch,
 					// rarely cleared) is new work for the GE, so a repeated
 					// dispatch after it runs: the IRIX glyph routine's second
