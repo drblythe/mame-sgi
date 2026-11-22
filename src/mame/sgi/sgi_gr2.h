@@ -154,6 +154,7 @@ private:
 	void ge_resume();
 	void ge_tsort_restore(ge7_state &g);
 	void ge_run_set(u8 mask, u16 pc, bool handover = false);
+	void ge_run_set_loop();
 	void hq_rotator(u32 w);
 	u8 hq_targets(u32 w) const { return BIT(w, 14) ? u8((1U << ges()) - 1) : u8(1U << m_hq_rot); }
 	void hq_ram0_write(u8 mask, unsigned a, u32 v);
@@ -560,6 +561,20 @@ private:
 	u16 m_ge_susp_pc;
 	int m_ge_susp_pending;
 	std::vector<u16> m_ge_susp_stack;
+	// several GEs in lockstep (one dispatch): each GE's place, kept across
+	// a wait for the host's words
+	struct ge_run_state
+	{
+		unsigned ge;
+		u16 pc;
+		std::vector<u16> stack;
+		int pending;
+		bool alive;
+	};
+	std::vector<ge_run_state> m_set_runs;
+	unsigned m_set_alive = 0;
+	bool m_ge_susp_set = false;       // the suspended routine is a lockstep run
+	u8 m_ge_susp_mask = 0;            // its GEs (their per-dispatch flags clear at the end)
 	void funnel_tile();
 
 	// XMAP5s: identical copies (the board splits pixels among five)

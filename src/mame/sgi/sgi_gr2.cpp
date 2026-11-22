@@ -584,6 +584,10 @@ void sgi_gr2_device::device_reset()
 	m_ge_susp_pc = 0;
 	m_ge_susp_pending = -1;
 	m_ge_susp_stack.clear();
+	m_set_runs.clear();
+	m_set_alive = 0;
+	m_ge_susp_set = false;
+	m_ge_susp_mask = 0;
 	m_funnel_armed = -1;
 	m_funnel_hq = -1;
 
@@ -1690,6 +1694,11 @@ void sgi_gr2_device::hq_run()
 				m_hq_disp = u16(w);
 				m_hq_moved = false;
 				ge_run_set(mask, u16(w), handover);
+				if (m_ge_susp)
+				{
+					m_ge_susp_mask = mask;
+					return;
+				}
 				// the per-dispatch flags (GE conditions 0x20-0x3f) are taken
 				// by the GEs that ran
 				for (unsigned i = 0; i < ges(); i++)
@@ -2255,6 +2264,18 @@ void sgi_gr2_device::ge_run_from(unsigned ge, u16 pc, std::vector<u16> &stack, i
 void sgi_gr2_device::ge_resume()
 {
 	m_ge_susp = false;
+	if (m_ge_susp_set)
+	{
+		m_ge_susp_set = false;
+		ge_run_set_loop();
+		if (m_ge_susp)
+			return;
+		for (unsigned i = 0; i < ges(); i++)
+			if (BIT(m_ge_susp_mask, i))
+				m_ge[i].cflags = 0;
+		hq_run();
+		return;
+	}
 	if (m_ge_susp_pending != 0x20000)
 	{
 		std::vector<u16> stack = std::move(m_ge_susp_stack);
@@ -2273,15 +2294,8 @@ void sgi_gr2_device::ge_resume()
 // the GEs before it in the dispatch have left theirs
 void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 {
-	struct run_state
-	{
-		unsigned ge;
-		u16 pc;
-		std::vector<u16> stack;
-		int pending;
-		bool alive;
-	};
-	std::vector<run_state> runs;
+	std::vector<ge_run_state> &runs = m_set_runs;
+	runs.clear();
 	m_sec_n = 0;
 	m_sec_done = 0;
 	m_sec_carry = -1;
@@ -2303,7 +2317,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 		g.secoff = 0;
 		g.insec = false;
 		m_sec_order[m_sec_n++] = i;
-		runs.push_back(run_state{ i, pc, {}, -1, true });
+		runs.push_back(ge_run_state{ i, pc, {}, -1, true });
 	}
 
 	// the GEs of one dispatch run in lockstep, but only the GE the HQ last
@@ -2317,7 +2331,16 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 	// it (a closed line's last segment starts there)
 	m_sh_owner = (runs.size() > 1) ? m_hq_lastload : -1;
 	m_bus_owner = (handover && runs.size() > 1) ? m_hq_lastload : -1;
-	unsigned alive = runs.size();
+	m_set_alive = runs.size();
+	ge_run_set_loop();
+}
+
+// the lockstep run itself; a wait for the host's words (a funnel wait
+// after a host-to-shared-RAM start) suspends it at the end of the word
+void sgi_gr2_device::ge_run_set_loop()
+{
+	std::vector<ge_run_state> &runs = m_set_runs;
+	unsigned &alive = m_set_alive;
 	for (unsigned n = 0; alive && n < 1'000'000; n++)
 	{
 		u32 snap[8];
@@ -2325,7 +2348,7 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 			snap[i] = m_ge[i].gbus[0];
 		for (unsigned k = 0; k < runs.size(); k++)
 		{
-			run_state &r = runs[k];
+			ge_run_state &r = runs[k];
 			if (!r.alive)
 				continue;
 			ge7_state &g = m_ge[r.ge];
@@ -2367,8 +2390,15 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 			case 3: r.pending = 0x10000; r.pc++; break;
 			}
 		}
+		if (m_ge_stall)
+		{
+			m_ge_stall = false;
+			m_ge_susp = true;
+			m_ge_susp_set = true;
+			return;
+		}
 	}
-	for (run_state &r : runs)
+	for (ge_run_state &r : runs)
 	{
 		if (r.alive)
 		{
@@ -3079,7 +3109,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			m_shdma_armed = false;
 			m_shdma_addr = m_funnel_addr;
 			m_shdma_left = m_funnel_count + 1;
-			if (m_shdma_in && ges() == 1)
+			if (m_shdma_in)
 				m_ge_stall = true;
 		}
 		// the HQ context funnel: count + 1 words at the address, relative to
