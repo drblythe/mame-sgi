@@ -437,6 +437,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_data));
 	save_item(NAME(m_sh_owner_next));
 	save_item(NAME(m_hq_lastdata));
+	save_item(NAME(m_hq_lastvtx));
 	save_item(NAME(m_hq_lastrun));
 	save_item(NAME(m_hq_movedrun));
 	save_item(NAME(m_hq_bcastflag));
@@ -535,6 +536,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_data = false;
 	m_sh_owner_next = -1;
 	m_hq_lastdata = 0;
+	m_hq_lastvtx = false;
 	m_hq_lastrun = 0xffff;
 	m_hq_movedrun = false;
 	m_hq_bcastflag = false;
@@ -1689,6 +1691,16 @@ void sgi_gr2_device::hq_run()
 				u8 const all = u8((1U << ges()) - 1);
 				bool handover = !m_hq_loaded;
 				m_hq_chunk = false;
+				// a hand-over (nothing loaded) of the routine a vertex
+				// dispatch just ran on every GE has nothing to do: each
+				// GE's window already took the vertex over the ring (a
+				// triangle fan's second dispatch would shift the windows
+				// again, without the swap, and lose the centre)
+				if (handover && u16(w) == m_hq_disp && m_hq_lastvtx)
+				{
+					m_hq_lastvtx = false;
+					continue;
+				}
 				u8 mask = m_hq_loaded ? m_hq_loaded : all;
 				// a dispatch armed by control 0x1000/0x800 with no RAM0 data
 				// since the last one (flags and the slot status don't
@@ -1731,6 +1743,7 @@ void sgi_gr2_device::hq_run()
 				// over the context's matrix (an OpenGL strip drawn after
 				// lines that left a GE's RAM0 vertex outside the window)
 				m_sh_vertex = (m_hq_ctl & 0x70) == 0x70;
+				m_hq_lastvtx = m_sh_vertex;
 				if (m_sh_vertex)
 					mask = all;
 				if (m_hq_bcast)
@@ -3062,6 +3075,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// holds the write to the end of the routine (IDE SPFCOND VPSAM), where a
 	// mesh swap can cancel the RAM1 ones (ge_flush)
 	u32 rx = g.gbus[0];
+	int rxsrc = -1;
 	if (ges() > 1)
 	{
 		// several GEs: the bus comes from the upstream neighbour GE n - 1
@@ -3072,6 +3086,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// loaded alone (the newest vertex: this GE in its own run, the
 		// previous one in a strip's hand-over)
 		unsigned const src = (m_bus_owner >= 0) ? unsigned(m_bus_owner) : (ge + ges() - 1) % ges();
+		if (src != ge)
+			rxsrc = int(src);
 		// (a hand-over's own GE hears itself, as a lone GE does)
 		if (src != ge && m_ge[src].running)
 			rx = g.upsnap;
@@ -3098,6 +3114,10 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// (the strip clipper's emitter) does not stay
 		if (BIT(sort, 2) && (BIT(g.cflags, 1) || BIT(g.cflags, 26)))
 			g.deferred.emplace_back(1, ram1a, g.ram1[ram1a]);
+		// and a swapping GE sends that older vertex down the ring: the
+		// next GE's window gets the fan's centre, not the vertex before
+		else if (BIT(sort, 2) && rxsrc >= 0 && BIT(m_ge[rxsrc].cflags, 1))
+			g.deferred.emplace_back(1, ram1a, m_ge[rxsrc].ram1[ram1a]);
 		else if (BIT(sort, 2))
 			g.deferred.emplace_back(1, ram1a, rx);
 		else
