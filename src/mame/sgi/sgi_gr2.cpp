@@ -456,6 +456,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_sec_carry));
 	save_item(NAME(m_sec_carry_ge));
 	save_item(NAME(m_sh_vertex));
+	save_item(NAME(m_sh_relay));
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
 	save_item(NAME(m_hq_ret));
@@ -557,6 +558,7 @@ void sgi_gr2_device::device_reset()
 	m_sh_owner = -1;
 	m_bus_owner = -1;
 	m_sh_vertex = false;
+	m_sh_relay = false;
 	m_hq_pc = 0;
 	m_hq_token = 0;
 	std::fill(std::begin(m_hq_ret), std::end(m_hq_ret), 0);
@@ -1736,9 +1738,15 @@ void sgi_gr2_device::hq_run()
 					// the mesh flush's re-dispatch of the newest vertex
 					// (flags after the control, only the slot status loaded,
 					// into the next GE): every GE over the ring, so that GE
-					// hears the newest vertex, owned by the GE loaded
+					// hears the newest vertex, owned by the GE loaded; the
+					// others only relay it and keep their RAM0 (the GE that
+					// lit the vertex would light it again in place: an
+					// lmcolor vertex's colour is the lighting's input)
 					else if (m_hq_bcastflag && __builtin_popcount(m_hq_loaded) == 1)
+					{
 						m_sh_owner_next = __builtin_ctz(m_hq_loaded);
+						m_sh_relay = true;
+					}
 				}
 				if (m_sh_owner_next >= 0)
 				{
@@ -2541,6 +2549,7 @@ void sgi_gr2_device::ge_run_set_loop()
 	}
 	m_sh_owner = -1;
 	m_bus_owner = -1;
+	m_sh_relay = false;
 }
 
 // the RAM0 write still in the pipeline and the held GE-bus receives, at
@@ -2631,7 +2640,7 @@ void sgi_gr2_device::ge_ram0_commit(ge7_state &g, u32 *ram0)
 	u32 *const r = (g.ram0_wreg >= 0) ? ge_flag_reg(g, g.ram0_wreg) : nullptr;
 	if (r)
 		*r = g.ram0_wv;
-	else
+	else if (!m_sh_relay || m_sh_owner < 0 || &g == &m_ge[m_sh_owner]) // a relay keeps its RAM0
 		ram0[g.ram0_wa] = g.ram0_wv;
 }
 
