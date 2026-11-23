@@ -3202,11 +3202,15 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// before it in the dispatch stopped (IDE GESHRAM: GE n's id at
 	// GE_STATUS + MAXCONS + n; GEBUS: GE n's ten words at + 10n); a GE's
 	// own later section (the quad routine's, then the clipper entry
-	// 0x1e02's) stores where its pointer says
+	// 0x1e02's) stores where its pointer says, and so does the loaded GE
+	// in a vertex dispatch, the only one that stores there (the strip
+	// clipper's vertex ring, read back from its own pointer: carried on
+	// from the GE before it, a clipped fan's triangles on the second GE
+	// read garbage and drew nothing)
 	if (ctl == 0xe && ges() > 1)
 	{
 		g.insec = true;
-		g.secoff = (m_sec_carry >= 0 && m_sec_carry_ge != int(ge)) ? int(u32(m_sec_carry) - g.ptr) : 0;
+		g.secoff = (m_sec_carry >= 0 && m_sec_carry_ge != int(ge) && !m_sh_vertex) ? int(u32(m_sec_carry) - g.ptr) : 0;
 	}
 	// shared-RAM write and pointer update; codes 0x03-0x05 and 0x34/0x35
 	// drive the shared-RAM <-> RE3 data funnel instead
