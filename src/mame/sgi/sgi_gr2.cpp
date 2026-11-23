@@ -2436,7 +2436,11 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 			hq_flag_write(u8(1U << og), m_hq_pf_dst[i], m_hq_pf_val[i]);
 		m_hq_pf_n = 0;
 	}
-	m_bus_owner = (handover && runs.size() > 1) ? m_hq_lastload : -1;
+	// in a hand-over, and in a vertex dispatch (control 0x70), every GE
+	// hears the bus of the GE the HQ last loaded: each window, the loaded
+	// GE's own included, takes the new vertex from it (a lit quad strip's
+	// sync tail returns the rotator to GE 0, which then needs its own pair)
+	m_bus_owner = ((handover || m_sh_vertex) && runs.size() > 1) ? m_hq_lastload : -1;
 	m_set_alive = runs.size();
 	ge_run_set_loop();
 }
