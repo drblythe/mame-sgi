@@ -579,6 +579,8 @@ private:
 		std::vector<u16> stack;
 		int pending;
 		bool alive;
+		unsigned secn = 0;            // per-GE sections it has left
+		bool sechold = false;         // waiting for the others to leave theirs
 	};
 	std::vector<ge_run_state> m_set_runs;
 	unsigned m_set_alive = 0;

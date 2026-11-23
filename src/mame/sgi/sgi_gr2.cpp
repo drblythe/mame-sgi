@@ -2462,11 +2462,28 @@ void sgi_gr2_device::ge_run_set_loop()
 			if (!r.alive)
 				continue;
 			ge7_state &g = m_ge[r.ge];
+			// a GE leaves a per-GE section only when every running GE of
+			// the dispatch has left it: the GEs go on in step, so the bus
+			// transfers after it pair each receive with the drive two words
+			// before (a lit vertex's two-word section in its light loop
+			// left the next GE two words behind, its window receiving the
+			// colours two words off)
+			if (r.sechold)
+			{
+				bool wait = false;
+				for (unsigned j = 0; j < runs.size(); j++)
+					if (j != k && runs[j].alive && runs[j].secn < r.secn)
+						wait = true;
+				if (wait)
+					continue;
+				r.sechold = false;
+			}
+			// and enters it once the GEs before it have left the same one
 			if (m_gedecode[r.pc].ctl == 0xe && r.pending < 0)
 			{
 				bool wait = false;
 				for (unsigned j = 0; j < k; j++)
-					if (!BIT(m_sec_done, runs[j].ge))
+					if (runs[j].alive && runs[j].secn <= r.secn)
 						wait = true;
 				if (wait)
 					continue;
@@ -2474,6 +2491,11 @@ void sgi_gr2_device::ge_run_set_loop()
 			g.upsnap = snap[(m_bus_owner >= 0) ? unsigned(m_bus_owner) : (r.ge + ges() - 1) % ges()];
 			u16 target = 0;
 			int const act = ge_step(r.ge, r.pc, r.stack, target);
+			if (m_gedecode[r.pc].ctl == 0xf)
+			{
+				r.secn++;
+				r.sechold = true;
+			}
 			if (r.pending >= 0)
 			{
 				if (r.pending == 0x10000)
