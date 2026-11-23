@@ -1688,6 +1688,12 @@ void sgi_gr2_device::hq_run()
 				// control 0x1000 and one dispatch, and every GE runs; the
 				// context switch); they run word by word together
 				m_hq_pc++;
+				// as on one GE, the quad strip's dispatch after a pair's
+				// first vertex (a slot step without the GE step) does
+				// nothing: the second vertex goes to the same GE, whose
+				// vertex dispatch draws the quad
+				if ((m_hq_ctl & 0x90) == 0x90 && !(m_hq_ctl & 0x60))
+					continue;
 				u8 const all = u8((1U << ges()) - 1);
 				bool handover = !m_hq_loaded;
 				m_hq_chunk = false;
@@ -1775,8 +1781,8 @@ void sgi_gr2_device::hq_run()
 			// and 4) without the GE step bits 0x60 does nothing on one GE:
 			// the quad strip's dispatch after a pair's first vertex (IRIX
 			// 0x110e), whose routine transforms and draws a whole pair; a
-			// strip draws nothing until a pair is complete (on a multi-GE
-			// board that dispatch would reach another GE)
+			// strip draws nothing until a pair is complete (the same on
+			// several GEs)
 			if ((m_hq_ctl & 0x90) == 0x90 && !(m_hq_ctl & 0x60))
 				continue;
 			// a dispatch after control 0x1000 (start every loaded GE) or
