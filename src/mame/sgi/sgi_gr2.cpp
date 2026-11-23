@@ -2454,6 +2454,12 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 	// GE's own included, takes the new vertex from it (a lit quad strip's
 	// sync tail returns the rotator to GE 0, which then needs its own pair)
 	m_bus_owner = ((handover || m_sh_vertex) && runs.size() > 1) ? m_hq_lastload : -1;
+	// and in the mesh flush's ring re-dispatch every GE hears the GE last
+	// loaded with data, the one holding the newest vertex: on four GEs a lit
+	// vertex and its flush can both go to GE 1, whose upstream neighbour
+	// holds a stale vertex
+	if (m_sh_relay && runs.size() > 1)
+		m_bus_owner = m_hq_lastdata;
 	m_set_alive = runs.size();
 	ge_run_set_loop();
 }
