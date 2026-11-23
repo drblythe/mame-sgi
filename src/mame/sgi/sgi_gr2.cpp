@@ -438,6 +438,9 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_sh_owner_next));
 	save_item(NAME(m_hq_lastdata));
 	save_item(NAME(m_hq_lastvtx));
+	save_item(NAME(m_hq_pf_dst));
+	save_item(NAME(m_hq_pf_val));
+	save_item(NAME(m_hq_pf_n));
 	save_item(NAME(m_hq_lastrun));
 	save_item(NAME(m_hq_movedrun));
 	save_item(NAME(m_hq_bcastflag));
@@ -537,6 +540,7 @@ void sgi_gr2_device::device_reset()
 	m_sh_owner_next = -1;
 	m_hq_lastdata = 0;
 	m_hq_lastvtx = false;
+	m_hq_pf_n = 0;
 	m_hq_lastrun = 0xffff;
 	m_hq_movedrun = false;
 	m_hq_bcastflag = false;
@@ -1729,6 +1733,12 @@ void sgi_gr2_device::hq_run()
 					}
 					if (u16(w) != m_hq_disp)
 						m_sh_owner_next = (m_hq_lastdata + 1) % ges();
+					// the mesh flush's re-dispatch of the newest vertex
+					// (flags after the control, only the slot status loaded,
+					// into the next GE): every GE over the ring, so that GE
+					// hears the newest vertex, owned by the GE loaded
+					else if (m_hq_bcastflag && __builtin_popcount(m_hq_loaded) == 1)
+						m_sh_owner_next = __builtin_ctz(m_hq_loaded);
 				}
 				if (m_sh_owner_next >= 0)
 				{
@@ -2034,13 +2044,20 @@ void sgi_gr2_device::hq_run()
 				}
 				else if (dst >= HQS_SLOTFLAG && dst < HQS_SLOTFLAG + 0x80)
 				{
-					// a condition flag goes to the GE last loaded with data,
-					// not to the one a step since has moved the rotator to
-					// (the texture span's advance flag after the rotator
-					// wrapped belongs to the last GE); the slot status goes
-					// with the data
-					u8 const ftg = (ges() > 1 && !BIT(w, 14) && (dst & 0x1f)) ? u8(1U << m_hq_lastload) : tg;
-					hq_flag_write(ftg, dst, v);
+					// on several GEs a condition flag waits for the next
+					// dispatch and goes to the GE that owns it: a vertex's
+					// to the loaded GE, the texture span's advance flag to
+					// the last GE (its re-run's owner), the mesh flush's
+					// first-vertex and keep flags (0x8c, 0xea) to the GE its
+					// re-dispatch hands the newest vertex to; the slot
+					// status goes with the data
+					if (ges() > 1 && !BIT(w, 14) && (dst & 0x1f) && m_hq_pf_n < std::size(m_hq_pf_dst))
+					{
+						m_hq_pf_dst[m_hq_pf_n] = dst;
+						m_hq_pf_val[m_hq_pf_n++] = v;
+					}
+					else
+						hq_flag_write(tg, dst, v);
 					// a one-shot flag (0x88-0x8f: set for the next dispatch,
 					// rarely cleared) is new work for the GE, so a repeated
 					// dispatch after it runs: the IRIX glyph routine's second
@@ -2411,6 +2428,14 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 	// it (a closed line's last segment starts there)
 	m_sh_owner = (runs.size() > 1) ? ((m_sh_owner_next >= 0) ? m_sh_owner_next : m_hq_lastload) : -1;
 	m_sh_owner_next = -1;
+	// the held condition flags go to the dispatch's owner
+	if (m_hq_pf_n && !runs.empty())
+	{
+		unsigned const og = (m_sh_owner >= 0) ? unsigned(m_sh_owner) : runs[0].ge;
+		for (unsigned i = 0; i < m_hq_pf_n; i++)
+			hq_flag_write(u8(1U << og), m_hq_pf_dst[i], m_hq_pf_val[i]);
+		m_hq_pf_n = 0;
+	}
 	m_bus_owner = (handover && runs.size() > 1) ? m_hq_lastload : -1;
 	m_set_alive = runs.size();
 	ge_run_set_loop();
