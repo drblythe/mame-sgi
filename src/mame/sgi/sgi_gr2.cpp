@@ -3944,8 +3944,16 @@ void sgi_gr2_device::re3_fill(u32 color)
  */
 void sgi_gr2_device::re3_fill_fixed(u32 color)
 {
-	int const x0 = std::max(0, int(std::ceil(re3_coord(m_re3[RE3_XA]))));
-	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::ceil(re3_coord(m_re3[RE3_XB]))) - 1);
+	// columns: GL's big points (plain floats, not FLAT) take
+	// [floor(x0), floor(x1)), which puts every point size on the OpenGL
+	// square (centres, corners, +0.25, +0.75); the host's pixels in the
+	// float-to-fixed form (x0 = n, x1 = n + 1/2048, token 0x02b) and the
+	// FLAT window clear take [ceil(x0), ceil(x1)). Fitted: no single rule
+	// fits all three producers
+	bool const point = !re3_is_fixed(m_re3[RE3_XA]) && !BIT(m_re3[RE3_MODE], RE3_MODE_FLAT);
+	double const xa = re3_coord(m_re3[RE3_XA]), xb = re3_coord(m_re3[RE3_XB]);
+	int const x0 = std::max(0, int(point ? std::floor(xa) : std::ceil(xa)));
+	int const x1 = std::min(int(FB_WIDTH) - 1, int(point ? std::floor(xb) : std::ceil(xb)) - 1);
 	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[RE3_YMID]))) + 1);
 	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[RE3_YTOP]))));
 	{ static unsigned n; if (n++ < 300) logerror("TEMPFILL %d-%d,%d-%d colour %u raw %08x %08x %08x %08x %08x ctx %x: %08x %08x %08x %08x\n", x0, x1, y0, y1, color, m_re3[RE3_XA], m_re3[RE3_XB], m_re3[RE3_YBOT], m_re3[RE3_YMID], m_re3[RE3_YTOP], m_ge[0].base, ge_mem(m_ge[0].base + 0x2e), ge_mem(m_ge[0].base + 0x2f), ge_mem(m_ge[0].base + 0x30), ge_mem(m_ge[0].base + 0x31)); } // TEMP
