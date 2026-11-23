@@ -1707,8 +1707,12 @@ void sgi_gr2_device::hq_run()
 				// dispatch just ran on every GE has nothing to do: each
 				// GE's window already took the vertex over the ring (a
 				// triangle fan's second dispatch would shift the windows
-				// again, without the swap, and lose the centre)
-				if (handover && u16(w) == m_hq_disp && m_hq_lastvtx)
+				// again, without the swap, and lose the centre), from any
+				// token: a triangle mesh's end (token 0x04a) re-dispatches
+				// the vertex routine its last vertex ran, and the GE after
+				// the loaded one would draw that vertex's triangle with its
+				// window in the other order, past the backface cull
+				if (handover && u16(w) == m_hq_lastrun && m_hq_lastvtx)
 				{
 					m_hq_lastvtx = false;
 					continue;
@@ -1775,6 +1779,7 @@ void sgi_gr2_device::hq_run()
 				m_hq_loaded &= ~mask;
 				m_hq_bcast = false;
 				m_hq_disp = u16(w);
+				m_hq_lastrun = u16(w);
 				m_hq_moved = false;
 				m_hq_data = false;
 				m_hq_bcastflag = false;
