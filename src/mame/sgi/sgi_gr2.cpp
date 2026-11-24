@@ -1952,8 +1952,6 @@ void sgi_gr2_device::hq_run()
 					u8 const tg = hq_targets(w);
 					hq_flag_write(tg, dst, status);
 					m_hq_loaded |= tg;
-					if (!BIT(w, 14))
-						m_hq_lastload = m_hq_rot;
 					for (unsigned k = 0; k < 16; k++)
 					{
 						if (!m_hq_ram[HQS_ACT_ATTR + k])
