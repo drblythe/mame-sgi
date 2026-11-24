@@ -92,13 +92,8 @@ private:
 		int ram0_wa = -1;  // RAM0 write in the pipeline: address, value
 		u32 ram0_wv = 0;
 		int ram0_wreg = -1; // its flag register (0x7b write: RAM0 address), else -1
-		// several GEs: running in the current dispatch; the upstream
-		// neighbour's GE bus as of this word's start; what an idle
-		// neighbour leaves on the bus (two words); the offset of this GE's
-		// shared-RAM stores in a per-GE section
-		bool running = false;
-		u32 upsnap = 0;
-		u32 idlehist[2] = { 0, 0 };
+		// several GEs: the offset of this GE's shared-RAM stores in a
+		// per-GE section
 		int secoff = 0;
 		bool insec = false;           // between sequencer controls e and f
 	};
@@ -154,7 +149,7 @@ private:
 	void ge_run_from(unsigned ge, u16 pc, std::vector<u16> &stack, int pending);
 	void ge_resume();
 	void ge_tsort_restore(ge7_state &g);
-	void ge_run_set(u8 mask, u16 pc, bool handover = false);
+	void ge_run_set(u8 const *order, unsigned n, u16 pc);
 	void ge_run_set_loop();
 	void hq_rotator(u32 w);
 	u8 hq_targets(u32 w) const { return BIT(w, 14) ? u8((1U << ges()) - 1) : u8(1U << m_hq_rot); }
@@ -296,12 +291,6 @@ private:
 	u16 m_hq_disp;                    // the last dispatch's GE address
 	bool m_hq_moved;                  // a MOVE since the last dispatch
 	bool m_hq_data;                   // several GEs: RAM0 data moved since the last dispatch (not flags or the slot status)
-	int m_sh_owner_next;              // several GEs: the owner the next dispatch takes, or -1 for the GE last loaded
-	u8 m_hq_lastdata;                 // several GEs: the GE last loaded with RAM0 data (not the slot status)
-	bool m_hq_lastvtx;                // several GEs: the last dispatch was a vertex dispatch to every GE
-	u16 m_hq_pf_dst[32];              // several GEs: condition flags held for the next dispatch's owner
-	u32 m_hq_pf_val[32];
-	u8 m_hq_pf_n;
 	u16 m_hq_lastrun;                 // one GE: the routine it last ran (any token)
 	bool m_hq_movedrun;               // a MOVE since then
 	bool m_hq_bcastflag;              // a one-shot flag set since the broadcast was armed, in this token
@@ -311,17 +300,11 @@ private:
 	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)
 	bool m_hq_bcast;                  // control 0x1000/0x800: the next dispatch starts the loaded GEs
 	u8 m_hq_loaded;                   // GEs given RAM0 data since they last ran
-	u8 m_hq_vtxge;                    // the GE the last vertex dispatch loaded (holds the newest vertex)
-	u16 m_hq_vtxdisp;                 // that dispatch's routine
+	u16 m_hq_vtxdisp;                 // the routine of the last vertex dispatch (control 0x70)
 	u8 m_hq_lastload;                 // the GE last loaded alone
-	u8 m_sec_order[8];                // per-GE sections: the dispatch's GEs in order
-	u8 m_sec_n, m_sec_done;           // how many; which have left their section
 	int m_sec_carry;                  // where the next GE's section stores go on, or -1
 	int m_sec_carry_ge;               // the GE whose section left it
-	int m_sh_owner;                   // several GEs running: the one whose shared-RAM stores (outside a section) and RE3 writes land, or -1
-	int m_bus_owner;                  // a hand-over to several GEs: the GE whose bus they all hear, or -1
-	bool m_sh_vertex;                 // a vertex dispatch to several GEs: the owner alone stores, sections included
-	bool m_sh_relay;                  // the mesh flush's ring re-dispatch: the owner alone writes RAM0
+	int m_win_ge;                     // several GEs: the GE holding the vertex window (RAM1/RAM2), or -1
 	u16 m_hq_pc;
 	u16 m_hq_token;
 	u16 m_hq_ret[8];                  // HQ2 call stack
@@ -584,12 +567,11 @@ private:
 		std::vector<u16> stack;
 		int pending;
 		bool alive;
-		unsigned secn = 0;            // per-GE sections it has left
-		bool sechold = false;         // waiting for the others to leave theirs
+		bool started = false;         // has taken the vertex window
+		u32 win0[64] = {};            // its window (RAM1, RAM2) when it started
 	};
 	std::vector<ge_run_state> m_set_runs;
-	unsigned m_set_alive = 0;
-	bool m_ge_susp_set = false;       // the suspended routine is a lockstep run
+	bool m_ge_susp_set = false;       // the suspended routine is a several-GE dispatch
 	u8 m_ge_susp_mask = 0;            // its GEs (their per-dispatch flags clear at the end)
 	void funnel_tile();
 

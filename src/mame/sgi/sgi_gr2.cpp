@@ -435,12 +435,6 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_disp));
 	save_item(NAME(m_hq_moved));
 	save_item(NAME(m_hq_data));
-	save_item(NAME(m_sh_owner_next));
-	save_item(NAME(m_hq_lastdata));
-	save_item(NAME(m_hq_lastvtx));
-	save_item(NAME(m_hq_pf_dst));
-	save_item(NAME(m_hq_pf_val));
-	save_item(NAME(m_hq_pf_n));
 	save_item(NAME(m_hq_lastrun));
 	save_item(NAME(m_hq_movedrun));
 	save_item(NAME(m_hq_bcastflag));
@@ -451,14 +445,9 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_bcast));
 	save_item(NAME(m_hq_loaded));
 	save_item(NAME(m_hq_lastload));
-	save_item(NAME(m_sec_order));
-	save_item(NAME(m_sec_n));
-	save_item(NAME(m_sec_done));
 	save_item(NAME(m_sec_carry));
 	save_item(NAME(m_sec_carry_ge));
-	save_item(NAME(m_sh_vertex));
-	save_item(NAME(m_sh_relay));
-	save_item(NAME(m_hq_vtxge));
+	save_item(NAME(m_win_ge));
 	save_item(NAME(m_hq_vtxdisp));
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
@@ -541,10 +530,6 @@ void sgi_gr2_device::device_reset()
 	m_hq_disp = 0;
 	m_hq_moved = false;
 	m_hq_data = false;
-	m_sh_owner_next = -1;
-	m_hq_lastdata = 0;
-	m_hq_lastvtx = false;
-	m_hq_pf_n = 0;
 	m_hq_lastrun = 0xffff;
 	m_hq_movedrun = false;
 	m_hq_bcastflag = false;
@@ -555,16 +540,10 @@ void sgi_gr2_device::device_reset()
 	m_hq_bcast = false;
 	m_hq_loaded = 0;
 	m_hq_lastload = 0;
-	m_hq_vtxge = 0;
 	m_hq_vtxdisp = 0;
-	std::fill(std::begin(m_sec_order), std::end(m_sec_order), 0);
-	m_sec_n = m_sec_done = 0;
 	m_sec_carry = -1;
 	m_sec_carry_ge = -1;
-	m_sh_owner = -1;
-	m_bus_owner = -1;
-	m_sh_vertex = false;
-	m_sh_relay = false;
+	m_win_ge = -1;
 	m_hq_pc = 0;
 	m_hq_token = 0;
 	std::fill(std::begin(m_hq_ret), std::end(m_hq_ret), 0);
@@ -609,7 +588,6 @@ void sgi_gr2_device::device_reset()
 	m_ge_susp_pending = -1;
 	m_ge_susp_stack.clear();
 	m_set_runs.clear();
-	m_set_alive = 0;
 	m_ge_susp_set = false;
 	m_ge_susp_mask = 0;
 	m_funnel_armed = -1;
@@ -1696,10 +1674,11 @@ void sgi_gr2_device::hq_run()
 			if (ges() > 1)
 			{
 				// several GEs: the dispatch starts the GEs given RAM0 data
-				// since they last ran (after control 0x1000/0x800 as well),
-				// every GE when none were (IDE GESHRAM: each GE loaded, then
-				// control 0x1000 and one dispatch, and every GE runs; the
-				// context switch); they run word by word together
+				// since they last ran, in load order, and every GE (in
+				// rotator order) when none were: state every GE keeps (IDE
+				// GESHRAM: each GE loaded, then control 0x1000 and one
+				// dispatch, and every GE runs; the context switch's base).
+				// The GEs run one after another, each to its routine's end
 				m_hq_pc++;
 				// as on one GE, the quad strip's dispatch after a pair's
 				// first vertex (a slot step without the GE step) does
@@ -1707,103 +1686,55 @@ void sgi_gr2_device::hq_run()
 				// vertex dispatch draws the quad
 				if ((m_hq_ctl & 0x90) == 0x90 && !(m_hq_ctl & 0x60))
 					continue;
-				u8 const all = u8((1U << ges()) - 1);
-				bool handover = !m_hq_loaded;
 				m_hq_chunk = false;
-				// a hand-over (nothing loaded) of the routine a vertex
-				// dispatch just ran on every GE has nothing to do: each
-				// GE's window already took the vertex over the ring (a
-				// triangle fan's second dispatch would shift the windows
-				// again, without the swap, and lose the centre), from any
-				// token: a triangle mesh's end (token 0x04a) re-dispatches
-				// the vertex routine its last vertex ran, and the GE after
-				// the loaded one would draw that vertex's triangle with its
-				// window in the other order, past the backface cull
-				if (handover && u16(w) == m_hq_lastrun && m_hq_lastvtx)
+				// as on one GE, a dispatch armed by control 0x1000/0x800
+				// with no RAM0 data since the last one (flags and the slot
+				// status don't count) repeating the routine the GEs last ran
+				// does nothing (an X batch end's re-dispatch), unless a
+				// condition flag was set after the control (OpenGL's
+				// texture span 0x02a: 0x7a0a, control 0x1000, flag 0x8f,
+				// 0x7a0a again, whose second run advances x)
+				if (m_hq_bcast && !m_hq_data && u16(w) == m_hq_disp && !m_hq_bcastflag)
 				{
-					m_hq_lastvtx = false;
+					m_hq_bcast = false;
+					hq_repeat_skipped();
 					continue;
 				}
-				u8 mask = m_hq_loaded ? m_hq_loaded : all;
-				// a dispatch armed by control 0x1000/0x800 with no RAM0 data
-				// since the last one (flags and the slot status don't
-				// count): a repeat of the routine the GEs last ran does
-				// nothing (an X batch end's re-dispatch) unless a condition
-				// flag was set after the control (OpenGL's texture span
-				// 0x02a: 0x7a0a, control 0x1000, flag 0x8f, 0x7a0a again,
-				// whose second run advances x); another routine runs on
-				// every GE over the ring and belongs to the GE after the
-				// one last loaded with data, whose window the ring filled
-				// with that GE's vertex (OpenGL's line loop close 0x3d04
-				// takes the first vertex from shared RAM and the last from
-				// the window)
-				if (m_hq_bcast && !m_hq_data)
-				{
-					if (u16(w) == m_hq_disp && !m_hq_bcastflag)
-					{
-						m_hq_bcast = false;
-						hq_repeat_skipped();
-						continue;
-					}
-					// the mesh flush's re-dispatch of the newest vertex
-					// (flags after the control, only the slot status loaded,
-					// into the next GE), whatever routine ran before it (each
-					// material change inside a lit mesh starts with one):
-					// every GE runs, so that GE hears the newest vertex,
-					// owned by the GE loaded; the others only relay it and
-					// keep their RAM0 and their window (the GE that lit the
-					// vertex would light it again in place: an lmcolor
-					// vertex's colour is the lighting's input; a bystander's
-					// window, without the keep flag, would shift again)
-					if (m_hq_bcastflag && __builtin_popcount(m_hq_loaded) == 1)
-					{
-						m_sh_owner_next = __builtin_ctz(m_hq_loaded);
-						m_sh_relay = true;
-					}
-					else if (u16(w) != m_hq_disp)
-						m_sh_owner_next = (m_hq_lastdata + 1) % ges();
-				}
-				// a flush whose sync loop found the rotator already at GE 0
-				// leaves the broadcast unarmed (no control 0x1800): the same
-				// re-dispatch, only the slot status and the held flags
-				// loaded into one GE (eight GEs, a material change inside a
-				// lit mesh) - a re-dispatch of the vertex routine (an
-				// integer polygon's dispatch can look the same)
-				else if (!m_hq_data && __builtin_popcount(m_hq_loaded) == 1 && m_hq_pf_n && u16(w) == m_hq_vtxdisp)
-				{
-					m_sh_owner_next = __builtin_ctz(m_hq_loaded);
-					m_sh_relay = true;
-				}
-				if (m_sh_owner_next >= 0)
-				{
-					mask = all;
-					handover = false;
-				}
-				// a vertex dispatch (after control 0x70: slot step and next
-				// GE) runs on every GE in lockstep: each keeps its own copy
-				// of the previous vertices (RAM1/RAM2, written by its own
-				// run of each vertex), the GEs not loaded taking the vertex
-				// over the bus, and only the loaded GE writes the RE3 (an
-				// OpenGL line's second vertex, on the next GE, draws from
-				// the first vertex in that GE's RAM1)
-				// only that GE stores to shared RAM, in a per-GE section
-				// too: the other GEs transform their stale RAM0 vertex,
-				// and one whose stale outcodes send it into the clipper
-				// (0x7938, a per-GE section) would store its clip vertices
-				// over the context's matrix (an OpenGL strip drawn after
-				// lines that left a GE's RAM0 vertex outside the window)
-				m_sh_vertex = (m_hq_ctl & 0x70) == 0x70;
-				m_hq_lastvtx = m_sh_vertex;
-				if (m_sh_vertex)
-				{
-					m_hq_vtxge = m_hq_lastload;
+				// a vertex dispatch: control 0x70 (slot step and next GE)
+				if ((m_hq_ctl & 0x70) == 0x70)
 					m_hq_vtxdisp = u16(w);
+				u8 order[8];
+				unsigned n = 0;
+				if (!m_hq_data && u16(w) == m_hq_vtxdisp)
+				{
+					// a re-dispatch of the vertex routine with no new
+					// position has nothing to do, as on one GE: the HQ's
+					// hand-over of the newest vertex to the next GE (a
+					// strip's, a mesh's end) and its lit-mesh form, the
+					// flush (the vertex's attributes reloaded into the next
+					// GE, flags 0x8c/0xea), only bring that vertex into the
+					// next GE's window, and the window moves with the work
 				}
-				if (m_sh_vertex)
-					mask = all;
+				else if (m_hq_loaded)
+				{
+					for (unsigned i = 1; i <= ges(); i++)
+					{
+						unsigned const g = (m_hq_lastload + i) % ges();
+						if (BIT(m_hq_loaded, g))
+							order[n++] = g;
+					}
+				}
+				else
+				{
+					for (unsigned i = 0; i < ges(); i++)
+						order[n++] = (m_hq_rot + i) % ges();
+				}
+				u8 mask = 0;
+				for (unsigned i = 0; i < n; i++)
+					mask |= 1U << order[i];
 				if (m_hq_bcast)
 					m_hq_rotbase = m_hq_rot;
-				m_hq_loaded &= ~mask;
+				m_hq_loaded = 0;
 				m_hq_bcast = false;
 				m_hq_disp = u16(w);
 				m_hq_lastrun = u16(w);
@@ -1811,7 +1742,7 @@ void sgi_gr2_device::hq_run()
 				m_hq_data = false;
 				m_hq_bcastflag = false;
 				m_hq_bcastagain = false;
-				ge_run_set(mask, u16(w), handover);
+				ge_run_set(order, n, u16(w));
 				if (m_ge_susp)
 				{
 					m_ge_susp_mask = mask;
@@ -2074,7 +2005,7 @@ void sgi_gr2_device::hq_run()
 					m_hq_data = true;
 					m_hq_loaded |= tg;
 					if (!BIT(w, 14))
-						m_hq_lastload = m_hq_lastdata = m_hq_rot;
+						m_hq_lastload = m_hq_rot;
 				}
 				if (dst < 128)
 					hq_ram0_write(tg, dst, v);
@@ -2088,20 +2019,10 @@ void sgi_gr2_device::hq_run()
 				}
 				else if (dst >= HQS_SLOTFLAG && dst < HQS_SLOTFLAG + 0x80)
 				{
-					// on several GEs a condition flag waits for the next
-					// dispatch and goes to the GE that owns it: a vertex's
-					// to the loaded GE, the texture span's advance flag to
-					// the last GE (its re-run's owner), the mesh flush's
-					// first-vertex and keep flags (0x8c, 0xea) to the GE its
-					// re-dispatch hands the newest vertex to; the slot
-					// status goes with the data
-					if (ges() > 1 && !BIT(w, 14) && (dst & 0x1f) && m_hq_pf_n < std::size(m_hq_pf_dst))
-					{
-						m_hq_pf_dst[m_hq_pf_n] = dst;
-						m_hq_pf_val[m_hq_pf_n++] = v;
-					}
-					else
-						hq_flag_write(tg, dst, v);
+					// a condition flag goes to the GE the rotator points at
+					// (on several GEs the sync loops write 0x88 to each GE in
+					// turn: the next run of each takes it)
+					hq_flag_write(tg, dst, v);
 					// a one-shot flag (0x89-0x8f: set for the next dispatch,
 					// rarely cleared) is new work for the GE, so a repeated
 					// dispatch after it runs: OpenGL's texture spans (0x02a,
@@ -2434,22 +2355,21 @@ void sgi_gr2_device::ge_resume()
 	hq_run();
 }
 
-// several GEs: the GEs in mask run the routine at pc word by word together;
-// each word a GE receives what its upstream neighbour drove as of the
-// word's start, and a GE reaching a per-GE section (control e) waits until
-// the GEs before it in the dispatch have left theirs
-void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
+// several GEs: the GEs in order run the routine at pc one after another,
+// each to its end. RAM1/RAM2 hold one vertex window that moves with the
+// work: a GE takes it from the GE that last changed it before it runs, and
+// its GE-bus receives shift it in place, as on one GE. Every GE's shared-RAM
+// stores and RE3 writes land; a per-GE section (control e ... f) goes on
+// from where the GE before it in the dispatch left the pointer
+void sgi_gr2_device::ge_run_set(u8 const *order, unsigned n, u16 pc)
 {
 	std::vector<ge_run_state> &runs = m_set_runs;
 	runs.clear();
-	m_sec_n = 0;
-	m_sec_done = 0;
 	m_sec_carry = -1;
 	m_sec_carry_ge = -1;
-	for (unsigned i = 0; i < ges(); i++)
+	for (unsigned k = 0; k < n; k++)
 	{
-		if (!BIT(mask, i))
-			continue;
+		unsigned const i = order[k];
 		ge7_state &g = m_ge[i];
 		g.sort_mode = 0;
 		g.qsort = g.tsort = false;
@@ -2458,146 +2378,81 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 		g.tsort_restore = -1;
 		g.annul_ret = g.annul = false;
 		g.entry = true;
-		g.running = true;
-		g.idlehist[0] = g.idlehist[1] = 0;
 		g.secoff = 0;
 		g.insec = false;
-		m_sec_order[m_sec_n++] = i;
 		runs.push_back(ge_run_state{ i, pc, {}, -1, true });
 	}
-
-	// the GEs of one dispatch run in lockstep, but only the GE the HQ last
-	// loaded alone writes the RE3 and, outside a per-GE section, stores to
-	// shared RAM: a light definition (token 0x07e) dispatches 0x4018 to
-	// every GE after loading the colour into one GE's RAM0, and the other
-	// GEs' stale RAM0 must not replace it; a line strip's hand-over draws
-	// nothing from the other GEs.  In a hand-over (nothing loaded) every
-	// GE hears that GE's bus instead of its upstream neighbour's, so the
-	// newest vertex reaches every GE's window and the GE that has it keeps
-	// it (a closed line's last segment starts there)
-	m_sh_owner = (runs.size() > 1) ? ((m_sh_owner_next >= 0) ? m_sh_owner_next : m_hq_lastload) : -1;
-	m_sh_owner_next = -1;
-	// the held condition flags go to the dispatch's owner
-	if (m_hq_pf_n && !runs.empty())
-	{
-		unsigned const og = (m_sh_owner >= 0) ? unsigned(m_sh_owner) : runs[0].ge;
-		for (unsigned i = 0; i < m_hq_pf_n; i++)
-			hq_flag_write(u8(1U << og), m_hq_pf_dst[i], m_hq_pf_val[i]);
-		m_hq_pf_n = 0;
-	}
-	// in a hand-over, and in a vertex dispatch (control 0x70), every GE
-	// hears the bus of the GE the HQ last loaded: each window, the loaded
-	// GE's own included, takes the new vertex from it (a lit quad strip's
-	// sync tail returns the rotator to GE 0, which then needs its own pair)
-	m_bus_owner = ((handover || m_sh_vertex) && runs.size() > 1) ? m_hq_lastload : -1;
-	// and in the mesh flush's ring re-dispatch every GE hears the GE the
-	// last vertex dispatch loaded, the one holding the newest vertex: on four
-	// GEs a lit vertex and its flush can both go to GE 1, whose upstream
-	// neighbour holds a stale vertex (the GE last loaded with any data can be
-	// another: a material change loads its values between flushes)
-	if (m_sh_relay && runs.size() > 1)
-		m_bus_owner = m_hq_vtxge;
-	m_set_alive = runs.size();
 	ge_run_set_loop();
 }
 
-// the lockstep run itself; a wait for the host's words (a funnel wait
-// after a host-to-shared-RAM start) suspends it at the end of the word
+// the runs themselves; a wait for the host's words (a funnel wait after a
+// host-to-shared-RAM start) suspends them at the end of the word
 void sgi_gr2_device::ge_run_set_loop()
 {
-	std::vector<ge_run_state> &runs = m_set_runs;
-	unsigned &alive = m_set_alive;
-	for (unsigned n = 0; alive && n < 1'000'000; n++)
+	for (ge_run_state &r : m_set_runs)
 	{
-		u32 snap[8];
-		for (unsigned i = 0; i < ges(); i++)
-			snap[i] = m_ge[i].gbus[0];
-		for (unsigned k = 0; k < runs.size(); k++)
+		if (!r.alive)
+			continue;
+		ge7_state &g = m_ge[r.ge];
+		if (!r.started)
 		{
-			ge_run_state &r = runs[k];
-			if (!r.alive)
-				continue;
-			ge7_state &g = m_ge[r.ge];
-			// a GE leaves a per-GE section only when every running GE of
-			// the dispatch has left it: the GEs go on in step, so the bus
-			// transfers after it pair each receive with the drive two words
-			// before (a lit vertex's two-word section in its light loop
-			// left the next GE two words behind, its window receiving the
-			// colours two words off)
-			if (r.sechold)
+			if (m_win_ge >= 0 && m_win_ge != int(r.ge))
 			{
-				bool wait = false;
-				for (unsigned j = 0; j < runs.size(); j++)
-					if (j != k && runs[j].alive && runs[j].secn < r.secn)
-						wait = true;
-				if (wait)
-					continue;
-				r.sechold = false;
+				std::copy(std::begin(m_ge[m_win_ge].ram1), std::end(m_ge[m_win_ge].ram1), std::begin(g.ram1));
+				std::copy(std::begin(m_ge[m_win_ge].ram2), std::end(m_ge[m_win_ge].ram2), std::begin(g.ram2));
 			}
-			// and enters it once the GEs before it have left the same one
-			if (m_gedecode[r.pc].ctl == 0xe && r.pending < 0)
-			{
-				bool wait = false;
-				for (unsigned j = 0; j < k; j++)
-					if (runs[j].alive && runs[j].secn <= r.secn)
-						wait = true;
-				if (wait)
-					continue;
-			}
-			g.upsnap = snap[(m_bus_owner >= 0) ? unsigned(m_bus_owner) : (r.ge + ges() - 1) % ges()];
+			std::copy(std::begin(g.ram1), std::end(g.ram1), &r.win0[0]);
+			std::copy(std::begin(g.ram2), std::end(g.ram2), &r.win0[32]);
+			r.started = true;
+		}
+		for (unsigned n = 0; r.alive && n < 1'000'000; n++)
+		{
 			u16 target = 0;
 			int const act = ge_step(r.ge, r.pc, r.stack, target);
-			if (m_gedecode[r.pc].ctl == 0xf)
-			{
-				r.secn++;
-				r.sechold = true;
-			}
 			if (r.pending >= 0)
 			{
 				if (r.pending == 0x10000)
 				{
 					ge_flush(r.ge);
-					g.running = false;
-					m_sec_done |= 1U << r.ge;
 					r.alive = false;
-					alive--;
-					continue;
 				}
-				r.pc = u16(r.pending);
-				r.pending = -1;
-				ge_tsort_restore(g);
-				g.annul = g.annul_ret;
-				g.annul_ret = false;
-				continue;
+				else
+				{
+					r.pc = u16(r.pending);
+					r.pending = -1;
+					ge_tsort_restore(g);
+					g.annul = g.annul_ret;
+					g.annul_ret = false;
+				}
 			}
-			switch (act)
+			else
 			{
-			case 0: r.pc++; break;
-			case 1: r.pc = target; break;
-			case 2: r.pending = target; r.pc++; break;
-			case 3: r.pending = 0x10000; r.pc++; break;
+				switch (act)
+				{
+				case 0: r.pc++; break;
+				case 1: r.pc = target; break;
+				case 2: r.pending = target; r.pc++; break;
+				case 3: r.pending = 0x10000; r.pc++; break;
+				}
 			}
-		}
-		if (m_ge_stall)
-		{
+			if (m_ge_stall && r.alive)
+			{
+				m_ge_stall = false;
+				m_ge_susp = true;
+				m_ge_susp_set = true;
+				return;
+			}
 			m_ge_stall = false;
-			m_ge_susp = true;
-			m_ge_susp_set = true;
-			return;
 		}
-	}
-	for (ge_run_state &r : runs)
-	{
 		if (r.alive)
 		{
 			ge_flush(r.ge);
 			logerror("ge%u runaway at 0x%04x\n", r.ge, r.pc);
+			r.alive = false;
 		}
-		m_ge[r.ge].running = false;
+		if (m_win_ge < 0 || !std::equal(std::begin(g.ram1), std::end(g.ram1), &r.win0[0]) || !std::equal(std::begin(g.ram2), std::end(g.ram2), &r.win0[32]))
+			m_win_ge = int(r.ge);
 	}
-	m_sh_owner = -1;
-	m_bus_owner = -1;
-	m_sh_relay = false;
 }
 
 // the RAM0 write still in the pipeline and the held GE-bus receives, at
@@ -2642,15 +2497,6 @@ void sgi_gr2_device::hq_repeat_skipped()
 	{
 		for (unsigned i = 0; i < ges(); i++)
 			m_ge[i].cflags &= ~1U;
-		// on several GEs it may still wait for the next dispatch
-		unsigned n = 0;
-		for (unsigned i = 0; i < m_hq_pf_n; i++)
-			if (m_hq_pf_dst[i] != HQS_CFLAG)
-			{
-				m_hq_pf_dst[n] = m_hq_pf_dst[i];
-				m_hq_pf_val[n++] = m_hq_pf_val[i];
-			}
-		m_hq_pf_n = n;
 	}
 	m_hq_bcastagain = false;
 }
@@ -2712,7 +2558,7 @@ void sgi_gr2_device::ge_ram0_commit(ge7_state &g, u32 *ram0)
 	u32 *const r = (g.ram0_wreg >= 0) ? ge_flag_reg(g, g.ram0_wreg) : nullptr;
 	if (r)
 		*r = g.ram0_wv;
-	else if (!m_sh_relay || m_sh_owner < 0 || &g == &m_ge[m_sh_owner]) // a relay keeps its RAM0
+	else
 		ram0[g.ram0_wa] = g.ram0_wv;
 }
 
@@ -3209,43 +3055,18 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	case 1: g.ram1[ram1a] = ram0[qmux(ram0a)]; break; // the IRIX quad routine copies slot 2 here
 	case 3: sorted(2, ram1a) = ov; break;
 	}
-	// GE-bus receive: a lone GE hears what it drove two words before; D92
-	// holds the write to the end of the routine (IDE SPFCOND VPSAM), where a
-	// mesh swap can cancel the RAM1 ones (ge_flush)
-	u32 rx = g.gbus[0];
-	int rxsrc = -1;
-	if (ges() > 1)
-	{
-		// several GEs: the bus comes from the upstream neighbour GE n - 1
-		// (IDE GEBUS: each GE writes its id to its neighbour), what it
-		// drove two words before when it runs in this dispatch; with it
-		// idle a driven word is this GE's own drive (the vertex window's
-		// shift stays local) and an undriven one RAM0 of the GE the HQ last
-		// loaded alone (the newest vertex: this GE in its own run, the
-		// previous one in a strip's hand-over)
-		unsigned const src = (m_bus_owner >= 0) ? unsigned(m_bus_owner) : (ge + ges() - 1) % ges();
-		if (src != ge)
-			rxsrc = int(src);
-		// (a hand-over's own GE hears itself, as a lone GE does)
-		if (src != ge && m_ge[src].running)
-			rx = g.upsnap;
-		else if (src != ge)
-		{
-			rx = g.idlehist[0];
-			g.idlehist[0] = g.idlehist[1];
-			g.idlehist[1] = w.drive ? dv : m_ram0[m_hq_lastload * 256 + ram0a];
-		}
-	}
-	// (a relay of the mesh flush's re-dispatch keeps its window)
-	bool const relay = m_sh_relay && m_sh_owner >= 0 && m_sh_owner != int(ge);
-	if ((w.flags & ge7_word::RX2) && !relay)
+	// GE-bus receive: the GE hears what it drove two words before (with
+	// several GEs too: the window moves between GEs with the work); D92
+	// holds the write to the end of the routine (IDE SPFCOND VPSAM)
+	u32 const rx = g.gbus[0];
+	if (w.flags & ge7_word::RX2)
 	{
 		if (BIT(sort, 2))
 			g.deferred.emplace_back(2, ram2a, rx);
 		else
 			g.ram2[ram2a] = rx;
 	}
-	if ((w.flags & ge7_word::RX1) && !relay)
+	if (w.flags & ge7_word::RX1)
 	{
 		// a triangle mesh swap (HQ flag 0x89, GE condition 0x21) and the
 		// mesh flush's re-dispatch of the newest vertex (HQ flag 0xea,
@@ -3254,10 +3075,6 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// (the strip clipper's emitter) does not stay
 		if (BIT(sort, 2) && (BIT(g.cflags, 1) || BIT(g.cflags, 26)))
 			g.deferred.emplace_back(1, ram1a, g.ram1[ram1a]);
-		// and a swapping GE sends that older vertex down the ring: the
-		// next GE's window gets the fan's centre, not the vertex before
-		else if (BIT(sort, 2) && rxsrc >= 0 && BIT(m_ge[rxsrc].cflags, 1))
-			g.deferred.emplace_back(1, ram1a, m_ge[rxsrc].ram1[ram1a]);
 		else if (BIT(sort, 2))
 			g.deferred.emplace_back(1, ram1a, rx);
 		else
@@ -3271,15 +3088,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// before it in the dispatch stopped (IDE GESHRAM: GE n's id at
 	// GE_STATUS + MAXCONS + n; GEBUS: GE n's ten words at + 10n); a GE's
 	// own later section (the quad routine's, then the clipper entry
-	// 0x1e02's) stores where its pointer says, and so does the loaded GE
-	// in a vertex dispatch, the only one that stores there (the strip
-	// clipper's vertex ring, read back from its own pointer: carried on
-	// from the GE before it, a clipped fan's triangles on the second GE
-	// read garbage and drew nothing)
+	// 0x1e02's) stores where its pointer says, as does a GE a dispatch
+	// starts alone (the strip clipper's vertex ring, read back from its own
+	// pointer)
 	if (ctl == 0xe && ges() > 1)
 	{
 		g.insec = true;
-		g.secoff = (m_sec_carry >= 0 && m_sec_carry_ge != int(ge) && !m_sh_vertex) ? int(u32(m_sec_carry) - g.ptr) : 0;
+		g.secoff = (m_sec_carry >= 0 && m_sec_carry_ge != int(ge)) ? int(u32(m_sec_carry) - g.ptr) : 0;
 	}
 	// shared-RAM write and pointer update; codes 0x03-0x05 and 0x34/0x35
 	// drive the shared-RAM <-> RE3 data funnel instead
@@ -3433,8 +3248,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	{
 		if ((g.ptr & 0xffff) >= 0x6450 && (g.ptr & 0xffff) <= 0x6453) { static unsigned n; if (n++ < 60) logerror("TEMPORG sh[%x] = %08x token %03x pc %04x mem %02x\n", g.ptr, sv, m_hq_token, pc, mem); } // TEMP
 		if ((g.ptr & 0xffff) == 0x6427) logerror("TEMP6427 = %08x token %03x pc %04x mem %02x base %x\n", sv, m_hq_token, pc, mem, g.base); // TEMP
-		if (m_sh_owner < 0 || (g.insec && !m_sh_vertex) || m_sh_owner == int(ge))
-			ge_mem(g.ptr + g.secoff) = sv;
+		ge_mem(g.ptr + g.secoff) = sv;
 	}
 	if (mem != GE7_MEM_RD && mem != GE7_MEM_PTR_BUS && !(mem >= GE7_MEM_BASE_ST && mem <= 0x10) && mem != GE7_MEM_FWAIT && mem != GE7_MEM_FSTART)
 	{
@@ -3472,12 +3286,11 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		// a per-GE section ends: the next GE's stores go on from here
 		m_sec_carry = (g.ptr + g.secoff) & 0xffff;
 		m_sec_carry_ge = ge;
-		m_sec_done |= 1U << ge;
 		g.secoff = 0;
 		g.insec = false;
 	}
 
-	if ((w.flags & ge7_word::RE3) && (m_sh_owner < 0 || m_sh_owner == int(ge)))
+	if (w.flags & ge7_word::RE3)
 		re3_write(w.re3_group << 5 | w.re3_reg, ov);
 
 	if (tmp_tile()) m_tt_left--; // TEMP
