@@ -1737,20 +1737,23 @@ void sgi_gr2_device::hq_run()
 						m_hq_bcast = false;
 						continue;
 					}
-					if (u16(w) != m_hq_disp)
-						m_sh_owner_next = (m_hq_lastdata + 1) % ges();
 					// the mesh flush's re-dispatch of the newest vertex
 					// (flags after the control, only the slot status loaded,
-					// into the next GE): every GE over the ring, so that GE
-					// hears the newest vertex, owned by the GE loaded; the
-					// others only relay it and keep their RAM0 (the GE that
-					// lit the vertex would light it again in place: an
-					// lmcolor vertex's colour is the lighting's input)
-					else if (m_hq_bcastflag && __builtin_popcount(m_hq_loaded) == 1)
+					// into the next GE), whatever routine ran before it (each
+					// material change inside a lit mesh starts with one):
+					// every GE runs, so that GE hears the newest vertex,
+					// owned by the GE loaded; the others only relay it and
+					// keep their RAM0 and their window (the GE that lit the
+					// vertex would light it again in place: an lmcolor
+					// vertex's colour is the lighting's input; a bystander's
+					// window, without the keep flag, would shift again)
+					if (m_hq_bcastflag && __builtin_popcount(m_hq_loaded) == 1)
 					{
 						m_sh_owner_next = __builtin_ctz(m_hq_loaded);
 						m_sh_relay = true;
 					}
+					else if (u16(w) != m_hq_disp)
+						m_sh_owner_next = (m_hq_lastdata + 1) % ges();
 				}
 				if (m_sh_owner_next >= 0)
 				{
@@ -3175,14 +3178,16 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 			g.idlehist[1] = w.drive ? dv : m_ram0[m_hq_lastload * 256 + ram0a];
 		}
 	}
-	if (w.flags & ge7_word::RX2)
+	// (a relay of the mesh flush's re-dispatch keeps its window)
+	bool const relay = m_sh_relay && m_sh_owner >= 0 && m_sh_owner != int(ge);
+	if ((w.flags & ge7_word::RX2) && !relay)
 	{
 		if (BIT(sort, 2))
 			g.deferred.emplace_back(2, ram2a, rx);
 		else
 			g.ram2[ram2a] = rx;
 	}
-	if (w.flags & ge7_word::RX1)
+	if ((w.flags & ge7_word::RX1) && !relay)
 	{
 		// a triangle mesh swap (HQ flag 0x89, GE condition 0x21) and the
 		// mesh flush's re-dispatch of the newest vertex (HQ flag 0xea,
