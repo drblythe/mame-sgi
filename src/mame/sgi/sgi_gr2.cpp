@@ -457,6 +457,8 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_sec_carry_ge));
 	save_item(NAME(m_sh_vertex));
 	save_item(NAME(m_sh_relay));
+	save_item(NAME(m_hq_vtxge));
+	save_item(NAME(m_hq_vtxdisp));
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
 	save_item(NAME(m_hq_ret));
@@ -551,6 +553,8 @@ void sgi_gr2_device::device_reset()
 	m_hq_bcast = false;
 	m_hq_loaded = 0;
 	m_hq_lastload = 0;
+	m_hq_vtxge = 0;
+	m_hq_vtxdisp = 0;
 	std::fill(std::begin(m_sec_order), std::end(m_sec_order), 0);
 	m_sec_n = m_sec_done = 0;
 	m_sec_carry = -1;
@@ -1755,6 +1759,17 @@ void sgi_gr2_device::hq_run()
 					else if (u16(w) != m_hq_disp)
 						m_sh_owner_next = (m_hq_lastdata + 1) % ges();
 				}
+				// a flush whose sync loop found the rotator already at GE 0
+				// leaves the broadcast unarmed (no control 0x1800): the same
+				// re-dispatch, only the slot status and the held flags
+				// loaded into one GE (eight GEs, a material change inside a
+				// lit mesh) - a re-dispatch of the vertex routine (an
+				// integer polygon's dispatch can look the same)
+				else if (!m_hq_data && __builtin_popcount(m_hq_loaded) == 1 && m_hq_pf_n && u16(w) == m_hq_vtxdisp)
+				{
+					m_sh_owner_next = __builtin_ctz(m_hq_loaded);
+					m_sh_relay = true;
+				}
 				if (m_sh_owner_next >= 0)
 				{
 					mask = all;
@@ -1775,6 +1790,11 @@ void sgi_gr2_device::hq_run()
 				// lines that left a GE's RAM0 vertex outside the window)
 				m_sh_vertex = (m_hq_ctl & 0x70) == 0x70;
 				m_hq_lastvtx = m_sh_vertex;
+				if (m_sh_vertex)
+				{
+					m_hq_vtxge = m_hq_lastload;
+					m_hq_vtxdisp = u16(w);
+				}
 				if (m_sh_vertex)
 					mask = all;
 				if (m_hq_bcast)
@@ -2457,12 +2477,13 @@ void sgi_gr2_device::ge_run_set(u8 mask, u16 pc, bool handover)
 	// GE's own included, takes the new vertex from it (a lit quad strip's
 	// sync tail returns the rotator to GE 0, which then needs its own pair)
 	m_bus_owner = ((handover || m_sh_vertex) && runs.size() > 1) ? m_hq_lastload : -1;
-	// and in the mesh flush's ring re-dispatch every GE hears the GE last
-	// loaded with data, the one holding the newest vertex: on four GEs a lit
-	// vertex and its flush can both go to GE 1, whose upstream neighbour
-	// holds a stale vertex
+	// and in the mesh flush's ring re-dispatch every GE hears the GE the
+	// last vertex dispatch loaded, the one holding the newest vertex: on four
+	// GEs a lit vertex and its flush can both go to GE 1, whose upstream
+	// neighbour holds a stale vertex (the GE last loaded with any data can be
+	// another: a material change loads its values between flushes)
 	if (m_sh_relay && runs.size() > 1)
-		m_bus_owner = m_hq_lastdata;
+		m_bus_owner = m_hq_vtxge;
 	m_set_alive = runs.size();
 	ge_run_set_loop();
 }

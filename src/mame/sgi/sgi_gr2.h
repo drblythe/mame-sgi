@@ -309,6 +309,8 @@ private:
 	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)
 	bool m_hq_bcast;                  // control 0x1000/0x800: the next dispatch starts the loaded GEs
 	u8 m_hq_loaded;                   // GEs given RAM0 data since they last ran
+	u8 m_hq_vtxge;                    // the GE the last vertex dispatch loaded (holds the newest vertex)
+	u16 m_hq_vtxdisp;                 // that dispatch's routine
 	u8 m_hq_lastload;                 // the GE last loaded alone
 	u8 m_sec_order[8];                // per-GE sections: the dispatch's GEs in order
 	u8 m_sec_n, m_sec_done;           // how many; which have left their section
