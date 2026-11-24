@@ -148,6 +148,7 @@ private:
 
 	// HQ2 command engine, GE7s and RE3
 	void hq_run();
+	void hq_repeat_skipped();
 	void ge_decode(unsigned pc);
 	void ge_run(unsigned ge, u16 pc);
 	void ge_run_from(unsigned ge, u16 pc, std::vector<u16> &stack, int pending);
@@ -304,6 +305,7 @@ private:
 	u16 m_hq_lastrun;                 // one GE: the routine it last ran (any token)
 	bool m_hq_movedrun;               // a MOVE since then
 	bool m_hq_bcastflag;              // a one-shot flag set since the broadcast was armed, in this token
+	bool m_hq_bcastagain;             // the repeat flag (0x88) set since the broadcast was armed, in this token
 	u8 m_hq_rot;                      // the GE rotator: the GE MOVEs go to
 	u8 m_hq_rotbase = 0;              // the rotator at the last 0x1000/0x800-armed dispatch (MOVE source 4 counts from it)
 	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)

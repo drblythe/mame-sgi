@@ -444,6 +444,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_lastrun));
 	save_item(NAME(m_hq_movedrun));
 	save_item(NAME(m_hq_bcastflag));
+	save_item(NAME(m_hq_bcastagain));
 	save_item(NAME(m_hq_rot));
 	save_item(NAME(m_hq_rotbase));
 	save_item(NAME(m_hq_wrapped));
@@ -547,6 +548,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_lastrun = 0xffff;
 	m_hq_movedrun = false;
 	m_hq_bcastflag = false;
+	m_hq_bcastagain = false;
 	m_hq_rot = 0;
 	m_hq_rotbase = 0;
 	m_hq_wrapped = true;
@@ -1602,6 +1604,7 @@ void sgi_gr2_device::hq_run()
 			m_hq_consumed = false;
 			m_hq_pending = true;
 			m_hq_bcastflag = false;
+			m_hq_bcastagain = false;
 			m_hq_ctl = 0;
 					m_funnel_armed = -1;
 			m_hq_sp = 0;
@@ -1739,6 +1742,7 @@ void sgi_gr2_device::hq_run()
 					if (u16(w) == m_hq_disp && !m_hq_bcastflag)
 					{
 						m_hq_bcast = false;
+						hq_repeat_skipped();
 						continue;
 					}
 					// the mesh flush's re-dispatch of the newest vertex
@@ -1806,6 +1810,7 @@ void sgi_gr2_device::hq_run()
 				m_hq_moved = false;
 				m_hq_data = false;
 				m_hq_bcastflag = false;
+				m_hq_bcastagain = false;
 				ge_run_set(mask, u16(w), handover);
 				if (m_ge_susp)
 				{
@@ -1852,9 +1857,12 @@ void sgi_gr2_device::hq_run()
 			bool const bcast = m_hq_bcast;
 			m_hq_bcast = false;
 			if (bcast && u16(w) == m_hq_lastrun && !m_hq_movedrun && !m_hq_bcastflag)
+			{
+				hq_repeat_skipped();
 				continue;
+			}
 			m_hq_disp = m_hq_lastrun = u16(w);
-			m_hq_moved = m_hq_movedrun = m_hq_bcastflag = false;
+			m_hq_moved = m_hq_movedrun = m_hq_bcastflag = m_hq_bcastagain = false;
 			ge_run(0, u16(w));
 			if (m_ge_susp)
 				return;
@@ -2094,18 +2102,23 @@ void sgi_gr2_device::hq_run()
 					}
 					else
 						hq_flag_write(tg, dst, v);
-					// a one-shot flag (0x88-0x8f: set for the next dispatch,
+					// a one-shot flag (0x89-0x8f: set for the next dispatch,
 					// rarely cleared) is new work for the GE, so a repeated
-					// dispatch after it runs: the IRIX glyph routine's second
-					// dispatch (0x03e1, 0x88) finishing the glyph, OpenGL's
-					// texture spans (0x02a, 0x8f); the other blocks hold
-					// state the microcode sets and clears (0xaa the polygon
-					// path, 0xce-0xe9 the context switch's). (Not the
-					// broadcast re-dispatch below: the mesh's hand-over.)
+					// dispatch after it runs: OpenGL's texture spans (0x02a,
+					// 0x8f); the other blocks hold state the microcode sets
+					// and clears (0xaa the polygon path, 0xce-0xe9 the
+					// context switch's). The repeat flag 0x88 is not: the
+					// IRIX glyph routine's repeat after the rotator wraps
+					// (0x03e1, 0x03e8) neither draws nor advances the
+					// character position on the hardware, but its flag is
+					// taken (hq_repeat_skipped). (Not the broadcast
+					// re-dispatch below: the mesh's hand-over.)
 					if (dst >= HQS_CFLAG && dst < HQS_CFLAG + 8)
 					{
 						m_hq_moved = true;
-						if (m_hq_bcast)
+						if (m_hq_bcast && dst == HQS_CFLAG)
+							m_hq_bcastagain = true;
+						else if (m_hq_bcast)
 							m_hq_bcastflag = true;
 					}
 				}
@@ -2616,6 +2629,30 @@ void sgi_gr2_device::hq_flag_write(u8 mask, unsigned dst, u32 v)
 			g.cflags = (g.cflags & ~(1U << bit)) | ((v ? 1U : 0U) << bit);
 		}
 	}
+}
+
+// a repeated dispatch that does not run (control 0x1000 / 0x800 armed, the
+// routine last run, nothing new in RAM0): its repeat flag 0x88, set after the
+// control, is taken all the same, or the next dispatch would see it (the IRIX
+// glyph routine's repeat after the rotator wraps, 0x03e1 / 0x03e8: the next
+// glyph would end after its first row)
+void sgi_gr2_device::hq_repeat_skipped()
+{
+	if (m_hq_bcastagain)
+	{
+		for (unsigned i = 0; i < ges(); i++)
+			m_ge[i].cflags &= ~1U;
+		// on several GEs it may still wait for the next dispatch
+		unsigned n = 0;
+		for (unsigned i = 0; i < m_hq_pf_n; i++)
+			if (m_hq_pf_dst[i] != HQS_CFLAG)
+			{
+				m_hq_pf_dst[n] = m_hq_pf_dst[i];
+				m_hq_pf_val[n++] = m_hq_pf_val[i];
+			}
+		m_hq_pf_n = n;
+	}
+	m_hq_bcastagain = false;
 }
 
 // an HQ write into the RAM0 of the GEs in mask
