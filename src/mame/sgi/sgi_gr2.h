@@ -295,13 +295,14 @@ private:
 	bool m_hq_movedrun;               // a MOVE since then
 	bool m_hq_bcastflag;              // a one-shot flag set since the broadcast was armed, in this token
 	bool m_hq_bcastagain;             // the repeat flag (0x88) set since the broadcast was armed, in this token
+	bool m_hq_newflag;                // a one-shot flag (0x89-0x8f) written right after an arming control, since the last dispatch
+	u16 m_hq_vtxdisp;                 // the routine of the last vertex dispatch (control 0x70)
 	u32 m_hq_flagset, m_hq_flagclr;   // condition flags set / cleared while a dispatch is armed (several GEs): they go to the GEs it starts
 	u8 m_hq_rot;                      // the GE rotator: the GE MOVEs go to
 	u8 m_hq_rotbase = 0;              // the rotator at the last 0x1000/0x800-armed dispatch (MOVE source 4 counts from it)
 	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)
 	bool m_hq_bcast;                  // control 0x1000/0x800: the next dispatch starts the loaded GEs
 	u8 m_hq_loaded;                   // GEs given RAM0 data since they last ran
-	u16 m_hq_vtxdisp;                 // the routine of the last vertex dispatch (control 0x70)
 	u8 m_hq_lastload;                 // the GE last loaded alone
 	int m_sec_carry;                  // where the next GE's section stores go on, or -1
 	int m_sec_carry_ge;               // the GE whose section left it

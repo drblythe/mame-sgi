@@ -440,6 +440,8 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_bcastflag));
 	save_item(NAME(m_hq_bcastagain));
 	save_item(NAME(m_hq_flagset));
+	save_item(NAME(m_hq_newflag));
+	save_item(NAME(m_hq_vtxdisp));
 	save_item(NAME(m_hq_flagclr));
 	save_item(NAME(m_hq_rot));
 	save_item(NAME(m_hq_rotbase));
@@ -450,7 +452,6 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_sec_carry));
 	save_item(NAME(m_sec_carry_ge));
 	save_item(NAME(m_win_ge));
-	save_item(NAME(m_hq_vtxdisp));
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
 	save_item(NAME(m_hq_ret));
@@ -537,13 +538,14 @@ void sgi_gr2_device::device_reset()
 	m_hq_bcastflag = false;
 	m_hq_bcastagain = false;
 	m_hq_flagset = m_hq_flagclr = 0;
+	m_hq_newflag = false;
+	m_hq_vtxdisp = 0;
 	m_hq_rot = 0;
 	m_hq_rotbase = 0;
 	m_hq_wrapped = true;
 	m_hq_bcast = false;
 	m_hq_loaded = 0;
 	m_hq_lastload = 0;
-	m_hq_vtxdisp = 0;
 	m_sec_carry = -1;
 	m_sec_carry_ge = -1;
 	m_win_ge = -1;
@@ -1690,35 +1692,26 @@ void sgi_gr2_device::hq_run()
 				if ((m_hq_ctl & 0x90) == 0x90 && !(m_hq_ctl & 0x60))
 					continue;
 				m_hq_chunk = false;
-				// as on one GE, a dispatch armed by control 0x1000/0x800
-				// with no RAM0 data since the last one (flags and the slot
-				// status don't count) repeating the routine the GEs last ran
-				// does nothing (an X batch end's re-dispatch), unless a
-				// condition flag was set after the control (OpenGL's
-				// texture span 0x02a: 0x7a0a, control 0x1000, flag 0x8f,
-				// 0x7a0a again, whose second run advances x)
-				if (m_hq_bcast && !m_hq_data && u16(w) == m_hq_disp && !m_hq_bcastflag)
-				{
-					m_hq_bcast = false;
-					m_hq_flagset = m_hq_flagclr = 0;
-					hq_repeat_skipped();
-					continue;
-				}
+				u8 order[8];
+				unsigned n = 0;
 				// a vertex dispatch: control 0x70 (slot step and next GE)
 				if ((m_hq_ctl & 0x70) == 0x70)
 					m_hq_vtxdisp = u16(w);
-				u8 order[8];
-				unsigned n = 0;
-				if (!m_hq_data && u16(w) == m_hq_vtxdisp)
+				// a repeat - the routine last run, or the last vertex
+				// routine - with no RAM0 data since and no one-shot flag
+				// (0x89-0x8f) right after an arming control does nothing, as
+				// on one GE: the second dispatch of a polygon vertex (step,
+				// flag 0xaa), a strip's or mesh end's hand-over, the lit-mesh
+				// flush (also after a material change) and the glyph repeat
+				// only hand the newest vertex to the next GE, and the vertex
+				// window already moves with the work. (The texture span's
+				// 0x7a0a, control 0x1000, flag 0x8f, 0x7a0a again is new
+				// work: its second run advances x.)
+				if ((u16(w) == m_hq_lastrun || u16(w) == m_hq_vtxdisp) && !m_hq_data && !m_hq_newflag)
 				{
-					// a re-dispatch of the vertex routine with no new
-					// position has nothing to do, as on one GE: the HQ's
-					// hand-over of the newest vertex to the next GE (a
-					// strip's, a mesh's end) and its lit-mesh form, the
-					// flush (the vertex's attributes reloaded into the next
-					// GE, flags 0x8c/0xea), only bring that vertex into the
-					// next GE's window, and the window moves with the work
 				}
+				// otherwise the GEs given RAM0 data since they last ran, in
+				// load order
 				else if (m_hq_loaded)
 				{
 					for (unsigned i = 1; i <= ges(); i++)
@@ -1728,6 +1721,9 @@ void sgi_gr2_device::hq_run()
 							order[n++] = g;
 					}
 				}
+				// and with none, every GE (in rotator order): a broadcast
+				// (the syncs, the context save and restore, the material
+				// re-read 0x4018, armed or not)
 				else
 				{
 					for (unsigned i = 0; i < ges(); i++)
@@ -1749,6 +1745,7 @@ void sgi_gr2_device::hq_run()
 				m_hq_lastrun = u16(w);
 				m_hq_moved = false;
 				m_hq_data = false;
+				m_hq_newflag = false;
 				m_hq_bcastflag = false;
 				m_hq_bcastagain = false;
 				ge_run_set(order, n, u16(w));
@@ -2058,6 +2055,10 @@ void sgi_gr2_device::hq_run()
 					// character position on the hardware, but its flag is
 					// taken (hq_repeat_skipped). (Not the broadcast
 					// re-dispatch below: the mesh's hand-over.)
+					// a one-shot flag right after an arming control makes a
+					// repeated dispatch new work
+					if (dst > HQS_CFLAG && dst < HQS_CFLAG + 8 && (m_hq_ctl & 0x1800))
+						m_hq_newflag = true;
 					if (dst >= HQS_CFLAG && dst < HQS_CFLAG + 8)
 					{
 						m_hq_moved = true;
