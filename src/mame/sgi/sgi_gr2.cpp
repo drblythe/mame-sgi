@@ -1960,7 +1960,10 @@ void sgi_gr2_device::hq_run()
 							status |= 1U << k;
 					u8 const tg = hq_targets(w);
 					hq_flag_write(tg, dst, status);
-					m_hq_loaded |= tg;
+					// the slot status doesn't load the GE for the next
+					// dispatch: the IRIS GL point vertex writes it after its
+					// own dispatch, and the next point's dispatch would run
+					// that GE again on its old point
 					for (unsigned k = 0; k < 16; k++)
 					{
 						if (!m_hq_ram[HQS_ACT_ATTR + k])
