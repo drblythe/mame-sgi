@@ -144,6 +144,8 @@ private:
 	// HQ2 command engine, GE7s and RE3
 	void hq_run();
 	void hq_repeat_skipped();
+	void hq_slot_status(u32 w);
+	void hq_early_slot_status();
 	void ge_decode(unsigned pc);
 	void ge_run(unsigned ge, u16 pc);
 	void ge_run_from(unsigned ge, u16 pc, std::vector<u16> &stack, int pending);

@@ -1686,6 +1686,7 @@ void sgi_gr2_device::hq_run()
 				// dispatch, and every GE runs; the context switch's base).
 				// The GEs run one after another, each to its routine's end
 				m_hq_pc++;
+				hq_early_slot_status();
 				// as on one GE, the quad strip's dispatch after a pair's
 				// first vertex (a slot step without the GE step) does
 				// nothing: the second vertex goes to the same GE, whose
@@ -1766,6 +1767,7 @@ void sgi_gr2_device::hq_run()
 			m_hq_chunk = false;
 			if (m_hq_token == 0x159 && m_hq[HQ_ATTRJMP] == 0x304) { static unsigned n; if (n++ < 40) logerror("TEMPDISP hq %04x ge %04x ram0 %08x %08x %08x %08x %08x %08x fifo %u\n", m_hq_pc, u16(w), m_ram0[0x20], m_ram0[0x21], m_ram0[0x22], m_ram0[0x23], m_ram0[0x24], m_ram0[0x25], unsigned(m_fifo.size())); } // TEMP
 			m_hq_pc++;
+			hq_early_slot_status();
 			// a dispatch right after a vertex slot step (control bits 7
 			// and 4) without the GE step bits 0x60 does nothing on one GE:
 			// the quad strip's dispatch after a pair's first vertex (IRIX
@@ -1942,42 +1944,7 @@ void sgi_gr2_device::hq_run()
 				}
 				else if (src == 3)
 				{
-					// the active attributes into vertex slot dst & 0x60, as
-					// their attribute routines would write the current slot
-					// (IRIX, after each vertex's attributes, to 0x80/0xa0/
-					// 0xc0/0xe0 by slot): every MOVE of an attribute
-					// register to 0x120-0x13f in the routine of each active
-					// attribute, up to its ending control bit 16
-					unsigned const slot = dst & 0x60;
-					// the slot's status word: bit k = attribute k active (the
-					// GE's conditions 0x40 + 8s + b; attributes 3 and 4, set
-					// by the v3f vertices, have empty routines)
-					u32 status = 0;
-					for (unsigned k = 0; k < 16; k++)
-						if (m_hq_ram[HQS_ACT_ATTR + k])
-							status |= 1U << k;
-					u8 const tg = hq_targets(w);
-					hq_flag_write(tg, dst, status);
-					// the slot status doesn't load the GE for the next
-					// dispatch: the IRIS GL point vertex writes it after its
-					// own dispatch, and the next point's dispatch would run
-					// that GE again on its old point
-					for (unsigned k = 0; k < 16; k++)
-					{
-						if (!m_hq_ram[HQS_ACT_ATTR + k])
-							continue;
-						u16 a = m_hq[HQ_ATTRJMP + k] & 0x1fff;
-						for (unsigned i = 0; i < 16; i++, a = (a + 1) & 0x1fff)
-						{
-							u32 const aw = m_hqucode[a];
-							unsigned const acls = BIT(aw, 21, 3);
-							if (acls == 4 && BIT(aw, 16))
-								break;
-							unsigned const as = BIT(aw, 0, 5), ad = BIT(aw, 5, 9);
-							if ((acls == 2 || acls == 3) && as >= 16 && ad >= HQS_RAM0 && ad < HQS_ATTR)
-								hq_ram0_write(tg, slot + ad - HQS_RAM0, m_hq_ram[HQS_ATTR + as - 16]);
-						}
-					}
+					hq_slot_status(w);
 					m_hq_moved = m_hq_movedrun = true;
 					m_hq_pc++;
 					break;
@@ -2547,6 +2514,65 @@ void sgi_gr2_device::hq_flag_write(u8 mask, unsigned dst, u32 v)
 		{
 			unsigned const bit = 8 * s + (o & 7);
 			g.cflags = (g.cflags & ~(1U << bit)) | ((v ? 1U : 0U) << bit);
+		}
+	}
+}
+
+// the slot status written right after a dispatch, before the next control
+// (the point vertices 0x0127 and 0x10db, the only IRIX sites), reaches the
+// GE while it runs, before it reads the vertex's attributes: it is done
+// before the run. (On several GEs the colour token loads the GE before
+// bgnpoint steps the rotator, so the GE the vertex goes to would draw it in
+// its stale colour, the previous point's.)
+void sgi_gr2_device::hq_early_slot_status()
+{
+	u32 const nw = m_hqucode[m_hq_pc & 0x1fff];
+	if (BIT(nw, 21, 3) == 2 && BIT(nw, 0, 5) == 3 && (BIT(nw, 5, 9) & 0x19f) == 0x80)
+	{
+		hq_slot_status(nw);
+		m_hq_pc++;
+	}
+}
+
+// a slot-status MOVE (source 3 to flag port 0x80 + 0x20s): the active
+// attributes into vertex slot s and the slot's status word
+void sgi_gr2_device::hq_slot_status(u32 w)
+{
+	unsigned const dst = BIT(w, 5, 9);
+	// the active attributes into vertex slot dst & 0x60, as
+	// their attribute routines would write the current slot
+	// (IRIX, after each vertex's attributes, to 0x80/0xa0/
+	// 0xc0/0xe0 by slot): every MOVE of an attribute
+	// register to 0x120-0x13f in the routine of each active
+	// attribute, up to its ending control bit 16
+	unsigned const slot = dst & 0x60;
+	// the slot's status word: bit k = attribute k active (the
+	// GE's conditions 0x40 + 8s + b; attributes 3 and 4, set
+	// by the v3f vertices, have empty routines)
+	u32 status = 0;
+	for (unsigned k = 0; k < 16; k++)
+		if (m_hq_ram[HQS_ACT_ATTR + k])
+			status |= 1U << k;
+	u8 const tg = hq_targets(w);
+	hq_flag_write(tg, dst, status);
+	// the slot status doesn't load the GE for the next
+	// dispatch: the IRIS GL point vertex writes it after its
+	// own dispatch, and the next point's dispatch would run
+	// that GE again on its old point
+	for (unsigned k = 0; k < 16; k++)
+	{
+		if (!m_hq_ram[HQS_ACT_ATTR + k])
+			continue;
+		u16 a = m_hq[HQ_ATTRJMP + k] & 0x1fff;
+		for (unsigned i = 0; i < 16; i++, a = (a + 1) & 0x1fff)
+		{
+			u32 const aw = m_hqucode[a];
+			unsigned const acls = BIT(aw, 21, 3);
+			if (acls == 4 && BIT(aw, 16))
+				break;
+			unsigned const as = BIT(aw, 0, 5), ad = BIT(aw, 5, 9);
+			if ((acls == 2 || acls == 3) && as >= 16 && ad >= HQS_RAM0 && ad < HQS_ATTR)
+				hq_ram0_write(tg, slot + ad - HQS_RAM0, m_hq_ram[HQS_ATTR + as - 16]);
 		}
 	}
 }
