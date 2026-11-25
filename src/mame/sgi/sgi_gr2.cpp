@@ -439,6 +439,8 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_movedrun));
 	save_item(NAME(m_hq_bcastflag));
 	save_item(NAME(m_hq_bcastagain));
+	save_item(NAME(m_hq_flagset));
+	save_item(NAME(m_hq_flagclr));
 	save_item(NAME(m_hq_rot));
 	save_item(NAME(m_hq_rotbase));
 	save_item(NAME(m_hq_wrapped));
@@ -534,6 +536,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_movedrun = false;
 	m_hq_bcastflag = false;
 	m_hq_bcastagain = false;
+	m_hq_flagset = m_hq_flagclr = 0;
 	m_hq_rot = 0;
 	m_hq_rotbase = 0;
 	m_hq_wrapped = true;
@@ -1697,6 +1700,7 @@ void sgi_gr2_device::hq_run()
 				if (m_hq_bcast && !m_hq_data && u16(w) == m_hq_disp && !m_hq_bcastflag)
 				{
 					m_hq_bcast = false;
+					m_hq_flagset = m_hq_flagclr = 0;
 					hq_repeat_skipped();
 					continue;
 				}
@@ -1732,6 +1736,11 @@ void sgi_gr2_device::hq_run()
 				u8 mask = 0;
 				for (unsigned i = 0; i < n; i++)
 					mask |= 1U << order[i];
+				// the flags written while the dispatch was armed go to the
+				// GEs it starts
+				for (unsigned i = 0; i < n; i++)
+					m_ge[order[i]].cflags = (m_ge[order[i]].cflags & ~m_hq_flagclr) | m_hq_flagset;
+				m_hq_flagset = m_hq_flagclr = 0;
 				if (m_hq_bcast)
 					m_hq_rotbase = m_hq_rot;
 				m_hq_loaded = 0;
@@ -2019,8 +2028,22 @@ void sgi_gr2_device::hq_run()
 				{
 					// a condition flag goes to the GE the rotator points at
 					// (on several GEs the sync loops write 0x88 to each GE in
-					// turn: the next run of each takes it)
-					hq_flag_write(tg, dst, v);
+					// turn: the next run of each takes it), but one written
+					// while a dispatch is armed (control 0x1000/0x800) goes to
+					// the GEs that dispatch starts: the state tokens end with
+					// control 0x1020, flag 0x88, control 0x40 and a dispatch
+					// of the GE they loaded, and the flag left on the GE the
+					// step moved to would end its next glyph after one row
+					if (ges() > 1 && m_hq_bcast && (dst & 0x1f) >= 8 && (dst & 0x1f) < 0x10)
+					{
+						u32 const bit = 1U << (8 * BIT(dst, 5, 2) + (dst & 7));
+						if (v)
+							m_hq_flagset |= bit, m_hq_flagclr &= ~bit;
+						else
+							m_hq_flagclr |= bit, m_hq_flagset &= ~bit;
+					}
+					else
+						hq_flag_write(tg, dst, v);
 					// a one-shot flag (0x89-0x8f: set for the next dispatch,
 					// rarely cleared) is new work for the GE, so a repeated
 					// dispatch after it runs: OpenGL's texture spans (0x02a,

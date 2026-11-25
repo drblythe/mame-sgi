@@ -295,6 +295,7 @@ private:
 	bool m_hq_movedrun;               // a MOVE since then
 	bool m_hq_bcastflag;              // a one-shot flag set since the broadcast was armed, in this token
 	bool m_hq_bcastagain;             // the repeat flag (0x88) set since the broadcast was armed, in this token
+	u32 m_hq_flagset, m_hq_flagclr;   // condition flags set / cleared while a dispatch is armed (several GEs): they go to the GEs it starts
 	u8 m_hq_rot;                      // the GE rotator: the GE MOVEs go to
 	u8 m_hq_rotbase = 0;              // the rotator at the last 0x1000/0x800-armed dispatch (MOVE source 4 counts from it)
 	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)
