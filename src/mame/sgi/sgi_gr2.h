@@ -295,6 +295,7 @@ private:
 	bool m_hq_movedrun;               // a MOVE since then
 	bool m_hq_bcastflag;              // a one-shot flag set since the broadcast was armed, in this token
 	bool m_hq_bcastagain;             // the repeat flag (0x88) set since the broadcast was armed, in this token
+	int m_re3_patshift = 0;           // a GE-placed one-bit pattern's one-pixel left/down shift (0 or 1)
 	bool m_hq_newflag;                // a one-shot flag (0x89-0x8f) written right after an arming control, since the last dispatch
 	u16 m_hq_vtxdisp;                 // the routine of the last vertex dispatch (control 0x70)
 	u32 m_hq_flagset, m_hq_flagclr;   // condition flags set / cleared while a dispatch is armed (several GEs): they go to the GEs it starts

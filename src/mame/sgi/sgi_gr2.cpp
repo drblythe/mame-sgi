@@ -441,6 +441,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_bcastagain));
 	save_item(NAME(m_hq_flagset));
 	save_item(NAME(m_hq_newflag));
+	save_item(NAME(m_re3_patshift));
 	save_item(NAME(m_hq_vtxdisp));
 	save_item(NAME(m_hq_flagclr));
 	save_item(NAME(m_hq_rot));
@@ -3684,6 +3685,15 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 					// whole words
 					m_re3_image = (m_re3[RE3_XFERMODE] & 0x180000) == 0x180000 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) != 3;
 					m_re3_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+					// a one-bit pattern placed by the GE (IRIS GL glyphs, float
+					// x and row top) starts one pixel left of and one below
+					// the pixel-centre rule spans use: the Indy draws IRIS GL
+					// text there, whether x is a whole number (cmov2i in an
+					// ortho2 window, 111.0 -> column 110) or a pixel centre
+					// (25.5 -> 25); X's fixed-point glyphs are not moved
+					m_re3_patshift = !m_re3_image && !re3_is_fixed(m_re3[RE3_XA]) && m_re3_rows > 0;
+					m_re3_x -= m_re3_patshift;
+					m_re3_y -= m_re3_patshift;
 					m_re3_byte = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 2);
 				}
 				else if (m_re3_rows > 0)
@@ -4285,12 +4295,12 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 	m_re3_rows--;
 	int const y = m_re3_y;
 	int const x0 = m_re3_x;
-	int const x1 = int(std::ceil(re3_coord(m_re3[RE3_XB]))) - 1;
+	int const x1 = int(std::ceil(re3_coord(m_re3[RE3_XB]))) - 1 - m_re3_patshift;
 	int const w = std::min(x1 - x0 + 1, 32);
 	m_re3_x += 32;
 	if (m_re3_x > x1)
 	{
-		m_re3_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+		m_re3_x = int(std::ceil(re3_coord(m_re3[RE3_XA]))) - m_re3_patshift;
 		m_re3_y--;
 	}
 	if (y < 0 || y >= int(FB_HEIGHT) || w <= 0)
