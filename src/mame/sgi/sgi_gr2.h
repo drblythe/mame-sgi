@@ -567,6 +567,8 @@ private:
 		std::vector<u16> stack;
 		int pending;
 		bool alive;
+		unsigned secn = 0;            // per-GE sections it has left
+		bool sechold = false;         // waiting for the others to leave theirs
 		bool started = false;         // has taken the vertex window
 		u32 win0[64] = {};            // its window (RAM1, RAM2) when it started
 	};

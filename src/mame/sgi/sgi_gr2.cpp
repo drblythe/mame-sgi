@@ -2353,12 +2353,15 @@ void sgi_gr2_device::ge_resume()
 	hq_run();
 }
 
-// several GEs: the GEs in order run the routine at pc one after another,
-// each to its end. RAM1/RAM2 hold one vertex window that moves with the
-// work: a GE takes it from the GE that last changed it before it runs, and
-// its GE-bus receives shift it in place, as on one GE. Every GE's shared-RAM
-// stores and RE3 writes land; a per-GE section (control e ... f) goes on
-// from where the GE before it in the dispatch left the pointer
+// several GEs: the GEs a dispatch starts start together on the shared clock
+// and run the routine at pc word by word, in step: their shared-RAM reads
+// see the same moment (the heavy-weight context restore sets every GE's
+// base from the same state), and a per-GE section (control e ... f) orders
+// their stores, each GE going on where the one before it in the dispatch
+// left the pointer. RAM1/RAM2 hold one vertex window that moves with the
+// work: the GEs take it, at their start, from the GE that last changed it,
+// and their GE-bus receives shift it in place, as on one GE. Every GE's
+// shared-RAM stores and RE3 writes land
 void sgi_gr2_device::ge_run_set(u8 const *order, unsigned n, u16 pc)
 {
 	std::vector<ge_run_state> &runs = m_set_runs;
@@ -2387,69 +2390,105 @@ void sgi_gr2_device::ge_run_set(u8 const *order, unsigned n, u16 pc)
 // host-to-shared-RAM start) suspends them at the end of the word
 void sgi_gr2_device::ge_run_set_loop()
 {
-	for (ge_run_state &r : m_set_runs)
+	std::vector<ge_run_state> &runs = m_set_runs;
+	int const src = m_win_ge;
+	for (ge_run_state &r : runs)
 	{
-		if (!r.alive)
+		if (r.started || !r.alive)
 			continue;
 		ge7_state &g = m_ge[r.ge];
-		if (!r.started)
+		if (src >= 0 && src != int(r.ge))
 		{
-			if (m_win_ge >= 0 && m_win_ge != int(r.ge))
-			{
-				std::copy(std::begin(m_ge[m_win_ge].ram1), std::end(m_ge[m_win_ge].ram1), std::begin(g.ram1));
-				std::copy(std::begin(m_ge[m_win_ge].ram2), std::end(m_ge[m_win_ge].ram2), std::begin(g.ram2));
-			}
-			std::copy(std::begin(g.ram1), std::end(g.ram1), &r.win0[0]);
-			std::copy(std::begin(g.ram2), std::end(g.ram2), &r.win0[32]);
-			r.started = true;
+			std::copy(std::begin(m_ge[src].ram1), std::end(m_ge[src].ram1), std::begin(g.ram1));
+			std::copy(std::begin(m_ge[src].ram2), std::end(m_ge[src].ram2), std::begin(g.ram2));
 		}
-		for (unsigned n = 0; r.alive && n < 1'000'000; n++)
+		std::copy(std::begin(g.ram1), std::end(g.ram1), &r.win0[0]);
+		std::copy(std::begin(g.ram2), std::end(g.ram2), &r.win0[32]);
+		r.started = true;
+	}
+	for (unsigned n = 0; n < 1'000'000; n++)
+	{
+		bool any = false;
+		for (unsigned k = 0; k < runs.size(); k++)
 		{
+			ge_run_state &r = runs[k];
+			if (!r.alive)
+				continue;
+			any = true;
+			ge7_state &g = m_ge[r.ge];
+			// a GE leaves a per-GE section only when every running GE of
+			// the dispatch has left it, so the GEs go on in step
+			if (r.sechold)
+			{
+				bool wait = false;
+				for (unsigned j = 0; j < runs.size(); j++)
+					if (j != k && runs[j].alive && runs[j].secn < r.secn)
+						wait = true;
+				if (wait)
+					continue;
+				r.sechold = false;
+			}
+			// and enters it once the GEs before it have left the same one
+			if (m_gedecode[r.pc].ctl == 0xe && r.pending < 0)
+			{
+				bool wait = false;
+				for (unsigned j = 0; j < k; j++)
+					if (runs[j].alive && runs[j].secn <= r.secn)
+						wait = true;
+				if (wait)
+					continue;
+			}
+			bool const secend = m_gedecode[r.pc].ctl == 0xf;
 			u16 target = 0;
 			int const act = ge_step(r.ge, r.pc, r.stack, target);
+			if (secend)
+			{
+				r.secn++;
+				r.sechold = true;
+			}
 			if (r.pending >= 0)
 			{
 				if (r.pending == 0x10000)
 				{
 					ge_flush(r.ge);
 					r.alive = false;
+					if (m_win_ge < 0 || !std::equal(std::begin(g.ram1), std::end(g.ram1), &r.win0[0]) || !std::equal(std::begin(g.ram2), std::end(g.ram2), &r.win0[32]))
+						m_win_ge = int(r.ge);
+					continue;
 				}
-				else
-				{
-					r.pc = u16(r.pending);
-					r.pending = -1;
-					ge_tsort_restore(g);
-					g.annul = g.annul_ret;
-					g.annul_ret = false;
-				}
+				r.pc = u16(r.pending);
+				r.pending = -1;
+				ge_tsort_restore(g);
+				g.annul = g.annul_ret;
+				g.annul_ret = false;
+				continue;
 			}
-			else
+			switch (act)
 			{
-				switch (act)
-				{
-				case 0: r.pc++; break;
-				case 1: r.pc = target; break;
-				case 2: r.pending = target; r.pc++; break;
-				case 3: r.pending = 0x10000; r.pc++; break;
-				}
+			case 0: r.pc++; break;
+			case 1: r.pc = target; break;
+			case 2: r.pending = target; r.pc++; break;
+			case 3: r.pending = 0x10000; r.pc++; break;
 			}
-			if (m_ge_stall && r.alive)
-			{
-				m_ge_stall = false;
-				m_ge_susp = true;
-				m_ge_susp_set = true;
-				return;
-			}
-			m_ge_stall = false;
 		}
+		if (!any)
+			return;
+		if (m_ge_stall)
+		{
+			m_ge_stall = false;
+			m_ge_susp = true;
+			m_ge_susp_set = true;
+			return;
+		}
+	}
+	for (ge_run_state &r : runs)
+	{
 		if (r.alive)
 		{
 			ge_flush(r.ge);
 			logerror("ge%u runaway at 0x%04x\n", r.ge, r.pc);
 			r.alive = false;
 		}
-		if (m_win_ge < 0 || !std::equal(std::begin(g.ram1), std::end(g.ram1), &r.win0[0]) || !std::equal(std::begin(g.ram2), std::end(g.ram2), &r.win0[32]))
-			m_win_ge = int(r.ge);
 	}
 }
 
