@@ -1709,9 +1709,17 @@ void sgi_gr2_device::hq_run()
 				// window already moves with the work. (The texture span's
 				// 0x7a0a, control 0x1000, flag 0x8f, 0x7a0a again is new
 				// work: its second run advances x.)
-				if ((u16(w) == m_hq_lastrun || u16(w) == m_hq_vtxdisp) && !m_hq_data && !m_hq_newflag)
+				bool const repeat = (u16(w) == m_hq_lastrun || u16(w) == m_hq_vtxdisp) && !m_hq_data;
+				if (repeat && !m_hq_newflag)
 				{
 				}
+				// a repeat made new work by a one-shot flag right after the
+				// arming control runs on the GE the flag was written for, the
+				// GE last loaded: OpenGL's texture span re-runs 0x7a0a when
+				// the rotator wraps, and that GE's run advances x by the
+				// pixels the GEs drew (every GE re-running wrote stale pixels)
+				else if (repeat)
+					order[n++] = m_hq_lastload;
 				// otherwise the GEs given RAM0 data since they last ran, in
 				// load order
 				else if (m_hq_loaded)
