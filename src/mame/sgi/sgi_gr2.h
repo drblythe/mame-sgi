@@ -96,6 +96,10 @@ private:
 		// per-GE section
 		int secoff = 0;
 		bool insec = false;           // between sequencer controls e and f
+		std::vector<u16> stack;       // its return addresses in the pass
+		// its RE3 writes in a several-GE pass: register (or RE3_DMA_WORD
+		// for a funnel word), data
+		std::vector<std::pair<u16, u32>> re3buf;
 	};
 
 	// a GE7 microword with its fields extracted
@@ -143,16 +147,25 @@ private:
 
 	// HQ2 command engine, GE7s and RE3
 	void hq_run();
+	void hq_token_end();
 	void hq_repeat_skipped();
 	void hq_slot_status(u32 w);
 	void hq_early_slot_status();
 	void ge_decode(unsigned pc);
-	void ge_run(unsigned ge, u16 pc);
-	void ge_run_from(unsigned ge, u16 pc, std::vector<u16> &stack, int pending);
 	void ge_resume();
 	void ge_tsort_restore(ge7_state &g);
-	void ge_run_set(u8 const *order, unsigned n, u16 pc);
-	void ge_run_set_loop();
+	static constexpr u16 RE3_DMA_WORD = 0xffff; // a funnel word in a GE's RE3 buffer
+	void ge_pass(u8 const *order, unsigned n, u16 pc, bool armed);
+	void ge_pass_loop();
+	void ge_pass_end();
+	void ge_idle(unsigned ge, u16 pc);
+	bool ge_drives(unsigned ge) const { return m_pass_drv < 0 || m_pass_drv == int(ge); }
+	void ge_re3(unsigned ge, u16 reg, u32 data);
+	void ge_re3_drain();
+	u32 ge_rx(unsigned ge, bool ram1, unsigned adr, u32 rx, bool &direct);
+	void hq_latch(u16 pc, u8 const *order, unsigned n, bool armed);
+	void hq_latch_start();
+	void hq_handover();
 	void hq_rotator(u32 w);
 	u8 hq_targets(u32 w) const { return BIT(w, 14) ? u8((1U << ges()) - 1) : u8(1U << m_hq_rot); }
 	void hq_ram0_write(u8 mask, unsigned a, u32 v);
@@ -293,23 +306,27 @@ private:
 	u16 m_hq_disp;                    // the last dispatch's GE address
 	bool m_hq_moved;                  // a MOVE since the last dispatch
 	bool m_hq_data;                   // several GEs: RAM0 data moved since the last dispatch (not flags or the slot status)
-	u16 m_hq_lastrun;                 // one GE: the routine it last ran (any token)
+	u16 m_hq_lastrun;                 // the routine last dispatched
+	bool m_hq_lastrun_tok;            // ... and it was in the current token
 	bool m_hq_movedrun;               // a MOVE since then
 	bool m_hq_bcastflag;              // a one-shot flag set since the broadcast was armed, in this token
 	bool m_hq_bcastagain;             // the repeat flag (0x88) set since the broadcast was armed, in this token
 	int m_re3_patshift = 0;           // a GE-placed one-bit pattern's one-pixel left/down shift (0 or 1)
 	bool m_hq_newflag;                // a one-shot flag (0x89-0x8f) written right after an arming control, since the last dispatch
 	u16 m_hq_vtxdisp;                 // the routine of the last vertex dispatch (control 0x70)
-	u32 m_hq_flagset, m_hq_flagclr;   // condition flags set / cleared while a dispatch is armed (several GEs): they go to the GEs it starts
 	u8 m_hq_rot;                      // the GE rotator: the GE MOVEs go to
 	u8 m_hq_rotbase = 0;              // the rotator at the last 0x1000/0x800-armed dispatch (MOVE source 4 counts from it)
 	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)
 	bool m_hq_bcast;                  // control 0x1000/0x800: the next dispatch starts the loaded GEs
 	u8 m_hq_loaded;                   // GEs given RAM0 data since they last ran
 	u8 m_hq_lastload;                 // the GE last loaded alone
-	int m_sec_carry;                  // where the next GE's section stores go on, or -1
-	int m_sec_carry_ge;               // the GE whose section left it
-	int m_win_ge;                     // several GEs: the GE holding the vertex window (RAM1/RAM2), or -1
+	// the dispatch latch: a GE dispatch names its GEs, and the next control
+	// with bit 0x400 or 0x800, a dispatch of another routine or a RAM0 write
+	// to one of them starts them as one pass
+	int m_latch_pc = -1;              // the latched routine, or -1
+	u8 m_latch_order[8] = {};         // its GEs, in load order
+	unsigned m_latch_n = 0;
+	bool m_latch_armed = false;       // they were loaded for it (not a broadcast)
 	u16 m_hq_pc;
 	u16 m_hq_token;
 	u16 m_hq_ret[8];                  // HQ2 call stack
@@ -557,29 +574,34 @@ private:
 	u32 m_shdma_addr;                 // next shared-RAM word
 	u32 m_shdma_left;                 // words still to go
 
-	// one GE waiting for the host's words (single-GE boards)
+	// a wait for the host's words suspends the pass at the end of the word
 	bool m_ge_stall;                  // the current word waits
-	bool m_ge_susp;                   // the routine is suspended
-	u16 m_ge_susp_pc;
-	int m_ge_susp_pending;
-	std::vector<u16> m_ge_susp_stack;
-	// several GEs in lockstep (one dispatch): each GE's place, kept across
-	// a wait for the host's words
-	struct ge_run_state
-	{
-		unsigned ge;
-		u16 pc;
-		std::vector<u16> stack;
-		int pending;
-		bool alive;
-		unsigned secn = 0;            // per-GE sections it has left
-		bool sechold = false;         // waiting for the others to leave theirs
-		bool started = false;         // has taken the vertex window
-		u32 win0[64] = {};            // its window (RAM1, RAM2) when it started
-	};
-	std::vector<ge_run_state> m_set_runs;
-	bool m_ge_susp_set = false;       // the suspended routine is a several-GE dispatch
-	u8 m_ge_susp_mask = 0;            // its GEs (their per-dispatch flags clear at the end)
+	bool m_ge_susp;                   // the pass is suspended
+	// the GE pass: one sequencer runs the routine on the GEs of a dispatch
+	// (SIMD); an active-GE mask decides which GEs execute each word
+	bool m_pass_on = false;           // a pass is running or suspended
+	u16 m_pass_pc = 0;
+	u8 m_pass_order[8] = {};          // its GEs, in load order (the first is the head)
+	unsigned m_pass_n = 0;
+	u8 m_pass_armed = 0;              // the GEs loaded with data for it
+	std::vector<u8> m_pass_mask;      // the GEs executing, in GE order
+	std::vector<std::vector<u8>> m_pass_frames; // the caller's mask at each call
+	struct pass_join { u16 pc; std::vector<u8> wait; size_t depth; };
+	std::vector<pass_join> m_pass_joins; // GEs waiting at a divergent jump's fall-through
+	int m_pass_pend = -1;             // the target after a delay slot (0x10000 the end), or -1
+	bool m_pass_pend_mask = false;    // the mask changes then
+	std::vector<u8> m_pass_pend_to;   // to this
+	std::vector<u8> m_pass_pend_movers; // the GEs that took the transfer
+	bool m_pass_sec = false;          // in a per-GE section
+	std::vector<u8> m_pass_sec_order; // its GEs, each running the body alone
+	unsigned m_pass_sec_i = 0;
+	u16 m_pass_sec_body = 0;
+	std::vector<u8> m_pass_sec_outer; // the mask around it
+	unsigned m_pass_steps = 0;
+	int m_pass_drv = -1;              // the GE driving the shared data bus this word, or -1 outside a pass
+	int m_pass_head = -1;             // the pass's first GE
+	u8 m_pass_run = 0;                // the GEs executing this word
+	u32 m_pass_snap[8] = {};          // each GE's GE bus two words earlier, at the start of the word
 	void funnel_tile();
 
 	// XMAP5s: identical copies (the board splits pixels among five)
