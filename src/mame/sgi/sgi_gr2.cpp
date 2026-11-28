@@ -621,8 +621,8 @@ void sgi_gr2_device::map(address_map &map)
 	map(0x68000, 0x69fff).rw(FUNC(sgi_gr2_device::ge_r), FUNC(sgi_gr2_device::ge_w));
 	map(0x6a000, 0x6a11f).rw(FUNC(sgi_gr2_device::hq_r), FUNC(sgi_gr2_device::hq_w));
 	map(0x6a120, 0x6bfff).lrw32(
-		NAME([this](offs_t offset) { if (!machine().side_effects_disabled()) LOGMASKED(LOG_UNKNOWN, "read 0x%05x (%s)\n", 0x6a120 + offset * 4, machine().describe_context()); return u32(0); }),
-		NAME([this](offs_t offset, u32 data) { LOGMASKED(LOG_UNKNOWN, "write 0x%05x 0x%08x (%s)\n", 0x6a120 + offset * 4, data, machine().describe_context()); }));
+		NAME([this](offs_t offset) { if (!machine().side_effects_disabled()) LOGMASKED(LOG_UNKNOWN, "read 0x%05x (%s)\n", 0x6a120 + offset * 4, log_context()); return u32(0); }),
+		NAME([this](offs_t offset, u32 data) { LOGMASKED(LOG_UNKNOWN, "write 0x%05x 0x%08x (%s)\n", 0x6a120 + offset * 4, data, log_context()); }));
 	// (later entries take precedence over the logged stubs)
 	map(0x6b000, 0x6b003).lw32(NAME([this](u32 data) { m_hq[HQ_VERSION] &= ~STATUS_FIN3; }));
 	map(0x6c000, 0x6c7ff).rw(FUNC(sgi_gr2_device::misc_r), FUNC(sgi_gr2_device::misc_w));
@@ -643,7 +643,7 @@ void sgi_gr2_device::map(address_map &map)
 		}),
 		NAME([this](offs_t offset, u32 data, u32 mem_mask)
 		{
-			LOGMASKED(LOG_VC1, "vc1_w %u [0x%02x%02x] 0x%08x & 0x%08x (%s)\n", offset, m_vc1->read(5), m_vc1->read(4), data, mem_mask, machine().describe_context());
+			LOGMASKED(LOG_VC1, "vc1_w %u [0x%02x%02x] 0x%08x & 0x%08x (%s)\n", offset, m_vc1->read(5), m_vc1->read(4), data, mem_mask, log_context());
 			if (ACCESSING_BITS_24_31)
 				m_vc1->write(offset, u8(data >> 24));
 			if (offset <= 2 && ACCESSING_BITS_16_23)
@@ -839,9 +839,9 @@ u32 sgi_gr2_device::shram_r(offs_t offset)
 {
 	u32 const data = m_shram[offset];
 
-	if ((VERBOSE & LOG_SHRAM) && !machine().side_effects_disabled())
+	if ((VERBOSE & LOG_SHRAM) && machine().allow_logging() && !machine().side_effects_disabled())
 	{
-		std::string const context = machine().describe_context();
+		std::string const context = log_context();
 		if (m_shlog_count && (offset != m_shlog_offset || data != m_shlog_data || context != m_shlog_context))
 			shram_log_flush();
 		if (!m_shlog_count)
@@ -861,7 +861,7 @@ void sgi_gr2_device::shram_w(offs_t offset, u32 data, u32 mem_mask)
 	if (VERBOSE & LOG_SHRAM)
 	{
 		shram_log_flush();
-		LOGMASKED(LOG_SHRAM, "sh_w [0x%04x] 0x%08x %s\n", offset, data, machine().describe_context());
+		LOGMASKED(LOG_SHRAM, "sh_w [0x%04x] 0x%08x %s\n", offset, data, log_context());
 	}
 
 	COMBINE_DATA(&m_shram[offset]);
@@ -870,7 +870,7 @@ void sgi_gr2_device::shram_w(offs_t offset, u32 data, u32 mem_mask)
 u32 sgi_gr2_device::fifo_r(offs_t offset)
 {
 	if (!machine().side_effects_disabled())
-		LOGMASKED(LOG_FIFO, "fifo_r token 0x%03x (%s)\n", offset, machine().describe_context());
+		LOGMASKED(LOG_FIFO, "fifo_r token 0x%03x (%s)\n", offset, log_context());
 
 	return 0;
 }
@@ -879,7 +879,7 @@ void sgi_gr2_device::fifo_w(offs_t offset, u32 data)
 {
 	if (VERBOSE & LOG_SHRAM)
 		shram_log_flush();
-	LOGMASKED(LOG_FIFO, "fifo token 0x%03x data 0x%08x (%s)\n", offset, data, machine().describe_context());
+	LOGMASKED(LOG_FIFO, "fifo token 0x%03x data 0x%08x (%s)\n", offset, data, log_context());
 
 	fifo_convert(u16(offset), data);
 	hq_run();
@@ -1061,7 +1061,7 @@ u32 sgi_gr2_device::hq_r(offs_t offset)
 	}
 
 	if (!machine().side_effects_disabled() && offset != HQ_MYSTERY && offset != HQ_GE7_LOAD_UCODE && offset != HQ_VERSION && offset != HQ_GEDMA)
-		LOGMASKED(LOG_HQ, "hq_r %s 0x%08x (%s)\n", offset < std::size(hq_name) && hq_name[offset] ? hq_name[offset] : "?", data, machine().describe_context());
+		LOGMASKED(LOG_HQ, "hq_r %s 0x%08x (%s)\n", offset < std::size(hq_name) && hq_name[offset] ? hq_name[offset] : "?", data, log_context());
 
 	return data;
 }
@@ -1117,7 +1117,7 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 
 	case HQ_UNSTALL:
 		m_hq_skipdata = false;
-		LOGMASKED(LOG_HQ, "unstall (%u tokens queued) (%s)\n", unsigned(m_fifo.size()), machine().describe_context());
+		LOGMASKED(LOG_HQ, "unstall (%u tokens queued) (%s)\n", unsigned(m_fifo.size()), log_context());
 		m_hq_running = true;
 		break;
 
@@ -1128,7 +1128,7 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 	COMBINE_DATA(&m_hq[offset]);
 
 	if (offset != HQ_GEPC)
-		LOGMASKED(LOG_HQ, "hq_w %s 0x%08x (%s)\n", offset < std::size(hq_name) && hq_name[offset] ? hq_name[offset] : "?", data, machine().describe_context());
+		LOGMASKED(LOG_HQ, "hq_w %s 0x%08x (%s)\n", offset < std::size(hq_name) && hq_name[offset] ? hq_name[offset] : "?", data, log_context());
 
 	if (offset == HQ_UNSTALL)
 		hq_run();
@@ -1356,7 +1356,7 @@ void sgi_gr2_device::xmap_w(offs_t offset, u32 data, u32 mem_mask)
 		switch (offset & 7)
 		{
 		case 0: LOGMASKED(LOG_XMAP, "xmap%s misc[%u] = 0x%02x\n", (n >= 5) ? "all" : "", x.count % 5, v); break;
-		case 1: LOGMASKED(LOG_XMAP, "xmap%s mode[wid %u] = 0x%08x (%s)\n", (n >= 5) ? "all" : "", (x.addr >> 2) & 0x1f, data, machine().describe_context()); break;
+		case 1: LOGMASKED(LOG_XMAP, "xmap%s mode[wid %u] = 0x%08x (%s)\n", (n >= 5) ? "all" : "", (x.addr >> 2) & 0x1f, data, log_context()); break;
 		case 2:
 			if (x.count == 2 && mem_mask == 0xff000000)
 				LOGMASKED(LOG_XMAP, "xmap%s clut[0x%04x] = %02x %02x %02x\n", (n >= 5) ? "all" : "", x.addr & 0x1fff, x.clut[x.addr & 0x1fff][0], x.clut[x.addr & 0x1fff][1], v);
@@ -1404,14 +1404,14 @@ void sgi_gr2_device::xmap_w(offs_t offset, u32 data, u32 mem_mask)
 u32 sgi_gr2_device::misc_r(offs_t offset)
 {
 	if (!machine().side_effects_disabled())
-		LOGMASKED(LOG_MISC, "misc_r 0x%05x (%s)\n", 0x6c000 + offset * 4, machine().describe_context());
+		LOGMASKED(LOG_MISC, "misc_r 0x%05x (%s)\n", 0x6c000 + offset * 4, log_context());
 
 	return m_misc[offset];
 }
 
 void sgi_gr2_device::misc_w(offs_t offset, u32 data, u32 mem_mask)
 {
-	LOGMASKED(LOG_MISC, "misc_w 0x%05x 0x%08x (%s)\n", 0x6c000 + offset * 4, data, machine().describe_context());
+	LOGMASKED(LOG_MISC, "misc_w 0x%05x 0x%08x (%s)\n", 0x6c000 + offset * 4, data, log_context());
 	if (offset == 0x20 / 4 && ACCESSING_BITS_24_31)
 		m_synth[BIT(data, 28, 4)] = BIT(data, 24, 4);
 

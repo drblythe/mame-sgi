@@ -183,6 +183,8 @@ private:
 	// the IRIX HQ2 microcode is loaded (its first attribute routine is at
 	// 0x304): the PROM's and the diagnostics' drawing take other RE3 paths
 	bool irix_ucode() const { return m_hq[0] == 0x304; }
+	// the caller description for a log line, built only when a log is open
+	std::string log_context() const { return machine().allow_logging() ? machine().describe_context() : std::string(); }
 	void ge_flush(unsigned ge);
 	void hq_flag_write(u8 mask, unsigned dst, u32 v);
 	u32 *ge_flag_reg(ge7_state &g, unsigned ram0a);
