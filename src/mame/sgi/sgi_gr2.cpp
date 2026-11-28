@@ -2302,7 +2302,7 @@ void sgi_gr2_device::ge_pass_loop()
 			m_pass_joins.pop_back();
 		}
 		u8 const ctl = m_gedecode[pc].ctl;
-		std::vector<u8> const run = m_pass_mask;
+		ge_set const run = m_pass_mask;
 		bool secstart = false;
 		if (ctl == 0xe && !m_pass_sec && m_pass_mask.size() > 1 && m_pass_pend < 0)
 		{
@@ -2410,7 +2410,7 @@ void sgi_gr2_device::ge_pass_loop()
 		else
 		{
 			// the sequencer's decision from the GEs' own conditions
-			std::vector<u8> taken;
+			ge_set taken;
 			for (u8 const i : run)
 				if (act[i] != 0)
 					taken.push_back(i);
@@ -2441,7 +2441,7 @@ void sgi_gr2_device::ge_pass_loop()
 				// target, the others wait at the fall-through until those
 				// get there (or end)
 				int const a = act[taken[0]];
-				std::vector<u8> wait;
+				ge_set wait;
 				for (u8 const i : run)
 					if (!act[i])
 						wait.push_back(i);
@@ -2468,7 +2468,7 @@ void sgi_gr2_device::ge_pass_loop()
 				int const a = act[taken[0]];
 				u16 const t = tgt[taken[0]];
 				bool setmask = false;
-				std::vector<u8> after;
+				ge_set after;
 				if (ctl == GE7_CTL_CALLD || ctl == GE7_CTL_CALL || ccall)
 				{
 					m_pass_frames.push_back(m_pass_mask);

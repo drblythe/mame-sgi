@@ -589,19 +589,36 @@ private:
 	u8 m_pass_order[8] = {};          // its GEs, in load order (the first is the head)
 	unsigned m_pass_n = 0;
 	u8 m_pass_armed = 0;              // the GEs loaded with data for it
-	std::vector<u8> m_pass_mask;      // the GEs executing, in GE order
-	std::vector<std::vector<u8>> m_pass_frames; // the caller's mask at each call
-	struct pass_join { u16 pc; std::vector<u8> wait; size_t depth; };
+	// a set of GEs (at most eight), held in place
+	struct ge_set
+	{
+		u8 n = 0;
+		u8 v[8] = {};
+		ge_set() = default;
+		ge_set(std::initializer_list<u8> l) { for (u8 const i : l) v[n++] = i; }
+		u8 *begin() { return v; }
+		u8 *end() { return v + n; }
+		u8 const *begin() const { return v; }
+		u8 const *end() const { return v + n; }
+		size_t size() const { return n; }
+		bool empty() const { return !n; }
+		u8 operator[](size_t i) const { return v[i]; }
+		void push_back(u8 i) { v[n++] = i; }
+		void clear() { n = 0; }
+	};
+	ge_set m_pass_mask;               // the GEs executing, in GE order
+	std::vector<ge_set> m_pass_frames; // the caller's mask at each call
+	struct pass_join { u16 pc; ge_set wait; size_t depth; };
 	std::vector<pass_join> m_pass_joins; // GEs waiting at a divergent jump's fall-through
 	int m_pass_pend = -1;             // the target after a delay slot (0x10000 the end), or -1
 	bool m_pass_pend_mask = false;    // the mask changes then
-	std::vector<u8> m_pass_pend_to;   // to this
-	std::vector<u8> m_pass_pend_movers; // the GEs that took the transfer
+	ge_set m_pass_pend_to;            // to this
+	ge_set m_pass_pend_movers; // the GEs that took the transfer
 	bool m_pass_sec = false;          // in a per-GE section
-	std::vector<u8> m_pass_sec_order; // its GEs, each running the body alone
+	ge_set m_pass_sec_order; // its GEs, each running the body alone
 	unsigned m_pass_sec_i = 0;
 	u16 m_pass_sec_body = 0;
-	std::vector<u8> m_pass_sec_outer; // the mask around it
+	ge_set m_pass_sec_outer; // the mask around it
 	unsigned m_pass_steps = 0;
 	int m_pass_drv = -1;              // the GE driving the shared data bus this word, or -1 outside a pass
 	int m_pass_head = -1;             // the pass's first GE
