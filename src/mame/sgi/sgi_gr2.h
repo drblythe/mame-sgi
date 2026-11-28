@@ -308,6 +308,7 @@ private:
 	bool m_hq_data;                   // several GEs: RAM0 data moved since the last dispatch (not flags or the slot status)
 	u16 m_hq_lastrun;                 // the routine last dispatched
 	bool m_hq_lastrun_tok;            // ... and it was in the current token
+	bool m_hq_rewind;                 // control bit 3: rewind the GE pointer at the next start
 	bool m_hq_movedrun;               // a MOVE since then
 	bool m_hq_bcastflag;              // a one-shot flag set since the broadcast was armed, in this token
 	bool m_hq_bcastagain;             // the repeat flag (0x88) set since the broadcast was armed, in this token

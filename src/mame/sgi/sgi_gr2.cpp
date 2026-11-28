@@ -435,6 +435,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_disp));
 	save_item(NAME(m_hq_moved));
 	save_item(NAME(m_hq_data));
+	save_item(NAME(m_hq_rewind));
 	save_item(NAME(m_hq_lastrun_tok));
 	save_item(NAME(m_hq_lastrun));
 	save_item(NAME(m_hq_movedrun));
@@ -534,6 +535,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_disp = 0;
 	m_hq_moved = false;
 	m_hq_data = false;
+	m_hq_rewind = false;
 	m_hq_lastrun = 0xffff;
 	m_hq_lastrun_tok = false;
 	m_hq_movedrun = false;
@@ -2855,6 +2857,21 @@ void sgi_gr2_device::hq_rotator(u32 w)
 		m_hq_rot = 0;
 		m_hq_rotbase = 0;
 		m_hq_wrapped = true;
+	}
+	// control bit 3 asks for a rewind of the GE pointer to GE 0 (not the
+	// wrap status), done at the next start (0x400 / 0x800): the state tokens
+	// end with 0x61d, start and rewind at once, so the next batch starts at
+	// GE 0 - X pads its segment batches (start 0x0d) to a multiple of the GE
+	// count, else the HQ pads the rest with zero segments drawn at the window
+	// origin; the point and primitive tokens' 0x1c waits for their batch
+	// start at the wrap, where the pointer is back at GE 0 already
+	if (BIT(w, 3))
+		m_hq_rewind = true;
+	if ((w & 0xc00) && m_hq_rewind)
+	{
+		m_hq_rewind = false;
+		m_hq_rot = 0;
+		m_hq_rotbase = 0;
 	}
 	if (BIT(w, 5))
 	{
