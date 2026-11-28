@@ -180,8 +180,9 @@ private:
 	u32 re3_colour(int x, int y) const;
 	u32 re3_rgb(u32 r, u32 g, u32 b, int x, int y) const;
 	u32 re3_rgb_pixel(u32 r, u32 g, u32 b, int x, int y) const;
-	bool tmp_tile() const { return m_tt_left > 0; } // TEMP
-	mutable int m_tt_left = 0; // TEMP
+	// the IRIX HQ2 microcode is loaded (its first attribute routine is at
+	// 0x304): the PROM's and the diagnostics' drawing take other RE3 paths
+	bool irix_ucode() const { return m_hq[0] == 0x304; }
 	void ge_flush(unsigned ge);
 	void hq_flag_write(u8 mask, unsigned dst, u32 v);
 	u32 *ge_flag_reg(ge7_state &g, unsigned ram0a);
