@@ -222,6 +222,7 @@ private:
 	// colour index window on a 24-bitplane board, RE3 3.03 pixel size 2; an
 	// index is written into both buffers, the write mask picking one
 	bool ci12() const { return !planes8() && BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_MODE], RE3_MODE_PIX8, 2) == 2; }
+	u32 re3_ci(u32 v, int x, int y) const;
 	u32 ci_pixel(u32 index) const { return ci12() ? (index & 0xfff) | (index & 0xfff) << 12 : index; }
 	// the stipple RAM is loaded like a pattern, with 3.07 bits 1-0 = 3
 	bool re3_stipple_load() const { return BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_STIPLOAD, 2) == 3; }

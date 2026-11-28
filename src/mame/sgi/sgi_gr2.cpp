@@ -4060,15 +4060,31 @@ u32 sgi_gr2_device::re3_rgb(u32 r8, u32 g8, u32 b8, int x, int y) const
 	return px;
 }
 
+// the 4x4 ordered dither matrix (RE2's and REX3's; the RE3's own is not
+// documented)
+static u8 const re3_dither[4][4] =
+{
+	{  0,  8,  2, 10 },
+	{ 12,  4, 14,  6 },
+	{  3, 11,  1,  9 },
+	{ 15,  7, 13,  5 },
+};
+
+// a shaded colour index from its 11-bit fraction: with 3.03 bit 19 the top
+// four fraction bits against the dither matrix, one up above it, else
+// rounded to the nearest index (OpenGL gives the raw fraction - 20.75 as
+// 0xa600 - and only switches the dither bit, as the REX3 does)
+u32 sgi_gr2_device::re3_ci(u32 v, int x, int y) const
+{
+	u32 index = v >> 11;
+	if (BIT(m_re3[RE3_MODE], RE3_MODE_DITHER) ? (((v >> 7) & 0xfU) > re3_dither[y & 3][x & 3]) : BIT(v, 10))
+		index = std::min<u32>(index + 1, 0xfff);
+	return ci_pixel(index);
+}
+
 u32 sgi_gr2_device::re3_rgb_pixel(u32 r8, u32 g8, u32 b8, int x, int y) const
 {
-	static u8 const matrix[4][4] =
-	{
-		{  0,  8,  2, 10 },
-		{ 12,  4, 14,  6 },
-		{  3, 11,  1,  9 },
-		{ 15,  7, 13,  5 },
-	};
+	auto const &matrix = re3_dither;
 
 	bool const four = rgb4();
 	// 24-bit pixels keep the 8-bit components (no dither)
@@ -4190,7 +4206,7 @@ void sgi_gr2_device::re3_triangle()
 		}
 		m_re3_apix = s32(v[3]);
 		// colour index: plane 0 is the index
-		return rgb ? re3_rgb(v[0], v[1], v[2], x, r) : ci_pixel(v[0] >> 11);
+		return rgb ? re3_rgb(v[0], v[1], v[2], x, r) : re3_ci(v[0], x, r);
 	};
 	if (std::isnan(ytop) || std::isnan(ybot) || ytop - ybot > FB_HEIGHT)
 		return;
@@ -4450,7 +4466,7 @@ void sgi_gr2_device::re3_gl_plot(int x, int y)
 // writes it
 void sgi_gr2_device::re3_shaded_put(u32 &px, u32 const *v, int x, int y)
 {
-	u32 const pix = BIT(m_re3[RE3_MODE], RE3_MODE_CI) ? ci_pixel(v[0] >> 11) : re3_rgb(v[0], v[1], v[2], x, y);
+	u32 const pix = BIT(m_re3[RE3_MODE], RE3_MODE_CI) ? re3_ci(v[0], x, y) : re3_rgb(v[0], v[1], v[2], x, y);
 	m_re3_apix = s32(v[3]);
 	re3_put(px, pix);
 	m_re3_apix = -1;
