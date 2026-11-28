@@ -2346,9 +2346,20 @@ void sgi_gr2_device::ge_pass_loop()
 				act[i] = ge_step(i, pc, m_ge[i].stack, tgt[i]);
 			}
 		}
+		// the GEs not executing still drive and receive the GE bus
+		ge7_word const &iw = m_gedecode[pc];
+		bool const irx = iw.flags & (ge7_word::RX1 | ge7_word::RX2);
 		for (unsigned i = 0; i < ges(); i++)
-			if (!BIT(m_pass_run, i))
-				ge_idle(i, pc);
+		{
+			if (BIT(m_pass_run, i))
+				continue;
+			ge7_state &g = m_ge[i];
+			u32 const dv = ge_drive(i, iw);
+			if (irx)
+				ge_idle_rx(i, iw);
+			g.gbus[0] = g.gbus[1];
+			g.gbus[1] = dv;
+		}
 		// the shared pointer and base are the driver's
 		for (unsigned i = 0; i < ges(); i++)
 		{
@@ -2537,18 +2548,22 @@ void sgi_gr2_device::ge_pass_end()
 // a GE outside the mask: it executes nothing but still drives the GE bus as
 // the word's drive field says, from its own state, and takes the word's
 // receives (held to the routine's end with D92)
-void sgi_gr2_device::ge_idle(unsigned ge, u16 pc)
+inline u32 sgi_gr2_device::ge_drive(unsigned ge, ge7_word const &w) const
 {
-	ge7_state &g = m_ge[ge];
-	ge7_word const &w = m_gedecode[pc];
-	u32 dv;
+	ge7_state const &g = m_ge[ge];
 	switch (w.drive)
 	{
-	case 1: dv = g.ram2[w.ram2a & 0x1f]; break;
-	case 2: dv = g.ram1[w.ram1a & 0x1f]; break;
-	case 3: dv = g.o; break;
-	default: dv = m_ram0[ge * 256 + (w.ram0a & 0x7f)]; break;
+	case 1: return g.ram2[w.ram2a & 0x1f];
+	case 2: return g.ram1[w.ram1a & 0x1f];
+	case 3: return g.o;
+	default: return m_ram0[ge * 256 + (w.ram0a & 0x7f)];
 	}
+}
+
+// an idle GE's receives in a word that has them
+void sgi_gr2_device::ge_idle_rx(unsigned ge, ge7_word const &w)
+{
+	ge7_state &g = m_ge[ge];
 	u32 const rx = m_pass_snap[(ge + ges() - 1) % ges()];
 	for (unsigned r = 0; r < 2; r++)
 	{
@@ -2578,8 +2593,6 @@ void sgi_gr2_device::ge_idle(unsigned ge, u16 pc)
 		else
 			g.ram2[adr] = v;
 	}
-	g.gbus[0] = g.gbus[1];
-	g.gbus[1] = dv;
 }
 
 // what an executing GE's GE-bus receive takes, from its upstream neighbour

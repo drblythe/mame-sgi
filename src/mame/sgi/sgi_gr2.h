@@ -158,7 +158,8 @@ private:
 	void ge_pass(u8 const *order, unsigned n, u16 pc, bool armed);
 	void ge_pass_loop();
 	void ge_pass_end();
-	void ge_idle(unsigned ge, u16 pc);
+	u32 ge_drive(unsigned ge, ge7_word const &w) const;
+	void ge_idle_rx(unsigned ge, ge7_word const &w);
 	bool ge_drives(unsigned ge) const { return m_pass_drv < 0 || m_pass_drv == int(ge); }
 	void ge_re3(unsigned ge, u16 reg, u32 data);
 	void ge_re3_drain();
