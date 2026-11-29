@@ -108,6 +108,10 @@ constexpr u32 STATUS_FIN1 = 1U << 2;
 constexpr u32 STATUS_FIN2 = 1U << 1;
 constexpr u32 STATUS_FIN3 = 1U << 0;
 
+// GE7 sequencer word rate: 32 MFLOPS from a multiplier and an adder, each
+// issuing once per microword
+constexpr u32 GE_WORD_CLOCK = 16'000'000;
+
 // RAM0 words of GE 0 that stage a GE7 microcode word, and its revision
 constexpr unsigned RAM0_UCODE = 0xf8;
 constexpr unsigned RAM0_REVISION = 0xfd;
@@ -339,6 +343,7 @@ sgi_gr2_device::sgi_gr2_device(machine_config const &mconfig, char const *tag, d
 	, m_vc1(*this, "vc1")
 	, m_config(*this, "CONFIG")
 	, m_vblank_cb(*this)
+	, m_fifo_cb(*this)
 	, m_board(BOARD_XS)
 {
 }
@@ -381,6 +386,7 @@ void sgi_gr2_device::device_start()
 	m_tmem = std::make_unique<u32[]>(TMEM_WORDS);
 	m_hqucode = std::make_unique<u32[]>(0x2000);
 	m_ram0 = std::make_unique<u32[]>(GE_WINDOWS * 256);
+	m_seq_timer = timer_alloc(FUNC(sgi_gr2_device::seq_done), this);
 	m_geucode = std::make_unique<u32[]>(GE_UCODE_WORDS * 5);
 	m_fb = std::make_unique<u32[]>(FB_WIDTH * FB_HEIGHT);
 	m_cid = std::make_unique<u8[]>(FB_WIDTH * FB_HEIGHT);
@@ -492,8 +498,12 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_shdma_left));
 	save_item(NAME(m_ge_stall));
 	save_item(NAME(m_ge_susp));
+	save_item(NAME(m_seq_busy));
+	save_item(NAME(m_seq_tok));
+	save_item(NAME(m_seq_words));
+	save_item(NAME(m_fifo_irq));
 	// (a pass suspended for the host's words is not saved: its masks and
-	// return stacks are vectors)
+	// return stacks are vectors; nor are the FIFO words' leave times)
 }
 
 void sgi_gr2_device::device_post_load()
@@ -513,6 +523,13 @@ void sgi_gr2_device::device_reset()
 	std::fill_n(m_hq, std::size(m_hq), 0);
 	std::fill_n(m_misc, std::size(m_misc), 0);
 	m_fifo.clear();
+	m_seq_busy = attotime::zero;
+	m_seq_tok = attotime::zero;
+	m_seq_leave.clear();
+	m_seq_words = 0;
+	m_seq_timer->adjust(attotime::never);
+	m_fifo_irq = false;
+	m_fifo_cb(0);
 
 	// HQ2 revision in VERSION bits 31:23
 	m_hq[HQ_VERSION] = 0;
@@ -1029,6 +1046,14 @@ u32 sgi_gr2_device::hq_r(offs_t offset)
 
 	switch (offset)
 	{
+	case HQ_VERSION:
+		// the FIFO count and low-water flag
+		{
+			unsigned const n = fifo_count();
+			data = (data & ~0x3fc0U) | (n << 6) | ((n < (m_hq[HQ_FIFO_EMPTY] & 0x7f)) ? 0x2000 : 0);
+		}
+		break;
+
 	case HQ_GE7_LOAD_UCODE:
 		// the word at GEPC: its sequencer part, and its datapath part back
 		// in GE 0's RAM0 0xf8-0xfb
@@ -1132,6 +1157,8 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 
 	if (offset == HQ_UNSTALL)
 		hq_run();
+	else if (offset == HQ_FIFO_FULL)
+		fifo_irq_update();
 }
 
 /*
@@ -1539,7 +1566,67 @@ void sgi_gr2_device::hq_token_end()
 	m_hq_active = false;
 }
 
+TIMER_CALLBACK_MEMBER(sgi_gr2_device::seq_done)
+{
+	fifo_irq_update();
+}
+
 void sgi_gr2_device::hq_run()
+{
+	size_t const before = m_fifo.size();
+	hq_run_tokens();
+	ge_time(before - std::min(before, m_fifo.size()));
+	fifo_irq_update();
+}
+
+/*
+ * The GE sequencer's time, kept beside the board's logic (which runs each
+ * token at once): one microword per GE_WORD_CLOCK tick, the same for one
+ * GE or several (they step together). The HQ takes a token when the words
+ * run before it are done, so each FIFO word leaves the FIFO at that time;
+ * the FIFO count the host sees, and the FIFO-full interrupt, are the words
+ * not yet gone by then.
+ */
+void sgi_gr2_device::ge_time(size_t taken)
+{
+	attotime const now = machine().time();
+	// the words of the passes run so far follow the token before them
+	if (m_seq_words)
+	{
+		m_seq_busy = std::max(m_seq_busy, m_seq_tok) + attotime::from_ticks(m_seq_words, GE_WORD_CLOCK);
+		m_seq_words = 0;
+	}
+	m_seq_tok = std::max(now, m_seq_busy);
+	while (taken--)
+		m_seq_leave.push_back(m_seq_tok);
+}
+
+unsigned sgi_gr2_device::fifo_count()
+{
+	attotime const now = machine().time();
+	while (!m_seq_leave.empty() && m_seq_leave.front() <= now)
+		m_seq_leave.pop_front();
+	return std::min<size_t>(m_fifo.size() + m_seq_leave.size(), 127);
+}
+
+// the FIFO-full interrupt: raised while the words waiting reach the
+// high-water mark, and dropped when enough of them have gone
+void sgi_gr2_device::fifo_irq_update()
+{
+	unsigned const full = m_hq[HQ_FIFO_FULL] & 0x7f;
+	fifo_count();
+	size_t const n = m_fifo.size() + m_seq_leave.size();
+	bool const state = full && n >= full;
+	if (state != m_fifo_irq)
+	{
+		m_fifo_irq = state;
+		m_fifo_cb(state);
+	}
+	if (state && m_fifo.size() < full)
+		m_seq_timer->adjust(m_seq_leave[n - full] - machine().time());
+}
+
+void sgi_gr2_device::hq_run_tokens()
 {
 	// a GE waiting for the host's words holds the HQ at its dispatch
 	if (!m_hq_running || m_ge_susp)
@@ -2286,6 +2373,7 @@ void sgi_gr2_device::ge_pass_loop()
 	u16 tgt[8] = {};
 	for (;;)
 	{
+		m_seq_words++;
 		if (++m_pass_steps > 1'000'000)
 		{
 			logerror("ge pass runaway at 0x%04x\n", pc);

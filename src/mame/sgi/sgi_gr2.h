@@ -26,6 +26,7 @@ public:
 	sgi_gr2_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock = 0);
 
 	auto write_vblank() { return m_vblank_cb.bind(); }
+	auto write_fifo() { return m_fifo_cb.bind(); } // FIFO at its high-water mark
 
 	void map(address_map &map) ATTR_COLD;
 
@@ -166,6 +167,11 @@ private:
 	u32 ge_rx(unsigned ge, bool ram1, unsigned adr, u32 rx, bool &direct);
 	void hq_latch(u16 pc, u8 const *order, unsigned n, bool armed);
 	void hq_latch_start();
+	void hq_run_tokens();
+	void ge_time(size_t taken);
+	void fifo_irq_update();
+	unsigned fifo_count();
+	TIMER_CALLBACK_MEMBER(seq_done);
 	void hq_handover();
 	void hq_rotator(u32 w);
 	u8 hq_targets(u32 w) const { return BIT(w, 14) ? u8((1U << ges()) - 1) : u8(1U << m_hq_rot); }
@@ -245,6 +251,13 @@ private:
 	required_device<sgi_vc1_device> m_vc1;
 	required_ioport m_config;
 	devcb_write_line m_vblank_cb;
+	devcb_write_line m_fifo_cb;
+	bool m_fifo_irq = false;
+	emu_timer *m_seq_timer = nullptr;
+	attotime m_seq_busy;              // the GE sequencer is busy until then
+	attotime m_seq_tok;               // when the HQ takes the current token
+	u64 m_seq_words = 0;              // words run, not yet timed
+	std::deque<attotime> m_seq_leave; // when the FIFO words taken leave the FIFO
 
 	u8 m_board;
 

@@ -905,6 +905,8 @@ void ip12_state::indigoe(machine_config &config)
 	m_gr2->write_vblank().set(FUNC(ip12_state::vblank_w));
 	// the GR2 PROM code waits for retrace edges in VRSTAT
 	m_gr2->write_vblank().append(m_int, FUNC(sgi_int2_device::vrstat_w));
+	// FIFO full, as GR1's
+	m_gr2->write_fifo().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO0>));
 
 	m_pic->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(indigo_pic1));
 	m_nvram->default_data(indigo_nvram, sizeof(indigo_nvram));
