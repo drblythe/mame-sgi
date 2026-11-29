@@ -253,6 +253,8 @@ private:
 	devcb_write_line m_vblank_cb;
 	devcb_write_line m_fifo_cb;
 	bool m_fifo_irq = false;
+	bool m_fin2_req = false;          // control bit 0 seen in this routine
+	bool m_fin2_pass = false;         // finish flag 2 at the pass end
 	emu_timer *m_seq_timer = nullptr;
 	attotime m_seq_busy;              // the GE sequencer is busy until then
 	attotime m_seq_tok;               // when the HQ takes the current token

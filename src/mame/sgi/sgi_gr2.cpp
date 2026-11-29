@@ -530,6 +530,7 @@ void sgi_gr2_device::device_reset()
 	m_seq_timer->adjust(attotime::never);
 	m_fifo_irq = false;
 	m_fifo_cb(0);
+	m_fin2_req = m_fin2_pass = false;
 
 	// HQ2 revision in VERSION bits 31:23
 	m_hq[HQ_VERSION] = 0;
@@ -1557,6 +1558,16 @@ bool sgi_gr2_device::hq_swap_stop()
 // written, if that is one: the host may still be writing it)
 void sgi_gr2_device::hq_token_end()
 {
+	// finish flag 2: requested by control bit 0, shown once the routine
+	// has ended and the GEs are done
+	if (m_fin2_req)
+	{
+		m_fin2_req = false;
+		if (m_pass_on)
+			m_fin2_pass = true;
+		else
+			m_hq[HQ_VERSION] |= STATUS_FIN2;
+	}
 	if (m_hq_pending && !m_fifo.empty() && !hq_swap_head())
 		m_fifo.pop_front();
 	else if (m_fifo.empty())
@@ -2115,7 +2126,7 @@ void sgi_gr2_device::hq_run_tokens()
 			// waits for end with it: 0x401, 0x41f, 0x601, or 0x600 then
 			// 0x001)
 			if (BIT(w, 0))
-				m_hq[HQ_VERSION] |= STATUS_FIN2;
+				m_fin2_req = true;
 			if (BIT(w, 15) && !m_hq_attr_run)
 			{
 				// the attribute sequence: the routine of every active
@@ -2623,6 +2634,12 @@ void sgi_gr2_device::ge_pass_loop()
 // per-dispatch flags (GE conditions 0x20-0x3f)
 void sgi_gr2_device::ge_pass_end()
 {
+	if (m_fin2_pass)
+	{
+		m_fin2_pass = false;
+		m_hq[HQ_VERSION] |= STATUS_FIN2;
+	}
+
 	m_pass_drv = -1;
 	m_pass_run = 0;
 	for (unsigned i = 0; i < ges(); i++)
