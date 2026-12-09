@@ -119,6 +119,25 @@ private:
 		u8 flags;
 		// what the word does, worked out once at decode (enum ge7_plan)
 		u16 plan;
+		// the ALU A, ALU B, multiplier A and multiplier B operands: where
+		// each comes from (enum ge7_opnd) and its offset, a byte offset into
+		// the GE state or a RAM0 address
+		u8 opdesc[4];
+		u16 opoff[4];
+	};
+
+	// an operand source as decoded: bits 0-1 the kind, bits 4-6 the sort
+	// modes (0-2) under which the operand is remapped and needs the
+	// general path
+	enum ge7_opnd : u8
+	{
+		OP_STATE = 0, // a u32 in the GE state at the offset
+		OP_RAM0  = 1, // RAM0 at the address
+		OP_ZERO  = 2, // the constant 0 (an undriven bus on ALU B)
+		OP_SLOW  = 3, // the general path only
+		OP_SORT1 = 1 << 5,
+		OP_SORT2 = 1 << 6,
+		OP_ALLSORT = 7 << 4
 	};
 
 	// the parts of a GE7 word that depend on the word alone

@@ -2327,6 +2327,54 @@ void sgi_gr2_device::ge_decode(unsigned pc)
 	if (mem == GE7_MEM_PTR_BUS || mem == GE7_MEM_BASE_ST || mem == GE7_MEM_FADDR || mem == GE7_MEM_FCOUNT ||
 			(step && ms != 6 && ms != 4 && ms != 5) || ctl == GE7_CTL_RETB)
 		plan |= P_PTRBASE;
+	// the operand sources (see ge_exec's src for the general path)
+	ge7_state const &s0 = m_ge[0];
+	auto at = [&s0](u32 const *p) { return u16(reinterpret_cast<u8 const *>(p) - reinterpret_cast<u8 const *>(&s0)); };
+	auto opnd = [&](unsigned k, unsigned code, unsigned regi, bool alu_b)
+	{
+		u8 d = OP_SLOW | OP_ALLSORT;
+		u16 off = 0;
+		switch (code)
+		{
+		case 0:
+			if (w.sel != GE7_SPF_FLAGREG)
+			{
+				// the quad sort muxes the address, the triangle sort the source
+				d = OP_RAM0 | OP_SORT1 | OP_SORT2;
+				off = w.ram0a;
+			}
+			break;
+		case 1: d = OP_STATE | OP_SORT2; off = at(&s0.ram2[0]) + 4 * w.ram2a; break;
+		case 2: d = OP_STATE | OP_SORT2; off = at(&s0.ram1[0]) + 4 * w.ram1a; break;
+		case 3: d = OP_STATE; off = at(&s0.reg[0]) + 4 * regi; break;
+		case 4:
+			if (alu_b && mem == GE7_MEM_NONE)
+				d = OP_ZERO;
+			else
+			{
+				d = OP_STATE;
+				off = at(&s0.bus);
+			}
+			break;
+		case 5: d = OP_STATE; off = at(&s0.bus); break;
+		case 6: d = OP_STATE; off = at(&s0.out); break;
+		default: d = OP_STATE; off = at(&s0.mout); break;
+		}
+		w.opdesc[k] = d;
+		w.opoff[k] = off;
+	};
+	opnd(0, w.alua, w.alua_reg, false);
+	opnd(1, w.alub, w.alub_reg, true);
+	opnd(2, w.mpya, w.mpya_reg, false);
+	if (w.mpyb == 4 || w.mpyb == 5)
+	{
+		// the seed ROMs
+		w.opdesc[3] = OP_SLOW | OP_ALLSORT;
+		w.opoff[3] = 0;
+	}
+	else
+		opnd(3, w.mpyb, w.mpyb_reg, false);
+
 	// a plain word: sequencer control 0, no condition or sort function, no
 	// sort control, receive or RE3 strobe, and a memory code that at most
 	// reads shared RAM onto the bus (no store, the pointer stays)
@@ -3191,10 +3239,28 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 		}
 	};
 
+	// an operand by its decoded source (k: ALU A, ALU B, multiplier A, B):
+	// a direct load unless this GE's sort mode remaps it
+	auto opnd = [&](unsigned k, unsigned code, unsigned regi, bool alu_a, bool alu_b = false) -> u32
+	{
+		unsigned const d = w.opdesc[k];
+		if (!BIT(d, 4 + g.sort_mode))
+		{
+			switch (d & 3)
+			{
+			case OP_STATE: return *reinterpret_cast<u32 const *>(reinterpret_cast<u8 const *>(&g) + w.opoff[k]);
+			case OP_RAM0: return ram0[w.opoff[k]];
+			case OP_ZERO: return 0;
+			default: break;
+			}
+		}
+		return src(code, g.reg[regi], alu_a, alu_b);
+	};
+
 	// ALU
 	unsigned const aop = w.aluop;
-	u32 a = (plan & P_A2) ? 0x40000000 : src(w.alua, g.reg[w.alua_reg], true);
-	u32 b = (plan & P_B2) ? 0x40000000 : src(w.alub, g.reg[w.alub_reg], false, true);
+	u32 a = (plan & P_A2) ? 0x40000000 : opnd(0, w.alua, w.alua_reg, true);
+	u32 b = (plan & P_B2) ? 0x40000000 : opnd(1, w.alub, w.alub_reg, false, true);
 	// the ops with B as their main operand (FRSUB, FIXB, FPASSB) see source
 	// 4 as the constant 2.0, unless the word stores to shared RAM (memory
 	// codes 0x1x), when the bus carries the store data: the IRIX microcode's
@@ -3309,7 +3375,7 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	// multiplier; B sources 4 and 5 are the seed ROMs, indexed by the B
 	// register port
 	unsigned const mop = w.mpyop;
-	u32 const ma = src(w.mpya, g.reg[w.mpya_reg], false);
+	u32 const ma = opnd(2, w.mpya, w.mpya_reg, false);
 	unsigned const mbsel = w.mpyb;
 	u32 const mreg = g.reg[w.mpyb_reg];
 	u32 mb;
@@ -3318,7 +3384,7 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	else if (mbsel == 5)
 		mb = (mreg & 0x80000000) | (((190 - (BIT(mreg, 23, 8) + 1) / 2) & 0xff) << 23) | (u32(seed_rsq[BIT(mreg, 17, 7)]) << 16);
 	else
-		mb = src(mbsel, mreg, false);
+		mb = opnd(3, mbsel, w.mpyb_reg, false);
 	u32 m;
 	bool mz;
 	switch (mop)
