@@ -117,6 +117,26 @@ private:
 		u8 regwe, regw, drive, ram0we, ram1we, ram2we;
 		u8 re3_group, re3_reg, store_reg;
 		u8 flags;
+		// what the word does, worked out once at decode (enum ge7_plan)
+		u16 plan;
+	};
+
+	// the parts of a GE7 word that depend on the word alone
+	enum ge7_plan : u16
+	{
+		P_MEMRD   = 1 << 0,  // shared RAM onto the internal bus
+		P_COND    = 1 << 1,  // a conditional jump or call
+		P_SPF     = 1 << 2,  // a sort-hardware special function
+		P_RA0SLOT = 1 << 3,  // sets the RAM0 slot register
+		P_UNCOND  = 1 << 4,  // an unconditional transfer (ends an annul)
+		P_SORTCTL = 1 << 5,  // a sort control (D90/D91)
+		P_PTRSTEP = 1 << 6,  // the pointer update of the memory code applies
+		P_FLOATOP = 1 << 7,  // a float ALU op (Z from the magnitude)
+		P_PASS    = 1 << 8,  // FPASSA/FPASSB
+		P_RA0OP   = 1 << 9,  // an ALU operand from RAM0
+		P_A2      = 1 << 10, // ALU A is the constant 2.0
+		P_B2      = 1 << 11, // ALU B is the constant 2.0
+		P_PTRBASE = 1 << 12  // can change a GE's pointer or base
 	};
 
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect);
@@ -176,7 +196,9 @@ private:
 	void hq_rotator(u32 w);
 	u8 hq_targets(u32 w) const { return BIT(w, 14) ? u8((1U << ges()) - 1) : u8(1U << m_hq_rot); }
 	void hq_ram0_write(u8 mask, unsigned a, u32 v);
-	int ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &target);
+	int ge_exec(ge7_word const &w, unsigned ge, u16 pc, u16 &target);
+	int ge_step(ge7_word const &word, unsigned ge, u16 pc, u16 &target);
+	void ge_step_all(ge7_word const &word, u16 pc, int *act, u16 *tgt);
 	void re3_write(unsigned reg, u32 data);
 	void re3_fill(u32 color);
 	void re3_fill_fixed(u32 color);

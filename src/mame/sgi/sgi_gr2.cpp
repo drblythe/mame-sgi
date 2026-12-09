@@ -2293,6 +2293,41 @@ void sgi_gr2_device::ge_decode(unsigned pc)
 		(BIT(d[2], D_RE3_STROBE - 64) ? ge7_word::RE3 : 0) |
 		(BIT(d[2], D_REGSTORE - 64) ? ge7_word::REGST : 0) |
 		(BIT(d[2], D_OUTCODE - 64) ? ge7_word::D83 : 0);
+
+	unsigned const ctl = w.ctl, mem = w.mem, aop = w.aluop;
+	bool const cond = ctl == GE7_CTL_JCD || ctl == GE7_CTL_CCALLD || ctl == GE7_CTL_JC || ctl == GE7_CTL_CCALL;
+	bool const step = mem != GE7_MEM_RD && mem != GE7_MEM_PTR_BUS && !(mem >= GE7_MEM_BASE_ST && mem <= 0x10) && mem != GE7_MEM_FWAIT && mem != GE7_MEM_FSTART;
+	unsigned plan = 0;
+	if (mem == GE7_MEM_RD || (mem & 0x20))
+		plan |= P_MEMRD;
+	if (cond)
+		plan |= P_COND;
+	else if (BIT(w.sel, 5, 2) == 3)
+		plan |= P_SPF;
+	if ((w.alua == 0 || w.alub == 0 || w.ram0we) && w.sel != GE7_SPF_FLAGREG)
+		plan |= P_RA0SLOT;
+	if (ctl == GE7_CTL_JMPD || ctl == GE7_CTL_CALLD || ctl == GE7_CTL_JMP || ctl == GE7_CTL_CALL || ctl == GE7_CTL_RET || ctl == GE7_CTL_RETB)
+		plan |= P_UNCOND;
+	if (BIT(w.sort, 0, 2))
+		plan |= P_SORTCTL;
+	if (step)
+		plan |= P_PTRSTEP;
+	if (f_isfloat_op(aop))
+		plan |= P_FLOATOP;
+	if (aop == 4 || aop == 6)
+		plan |= P_PASS;
+	if (w.alua == 0 || w.alub == 0)
+		plan |= P_RA0OP;
+	// see ge_exec for the constant 2.0 operands
+	if (w.alua == 4 && (aop == 9 || (aop >= 60 && aop <= 62)))
+		plan |= P_A2;
+	if (w.alub == 4 && (aop == 9 || aop == 15 || aop == 6))
+		plan |= P_B2;
+	unsigned const ms = mem & 7;
+	if (mem == GE7_MEM_PTR_BUS || mem == GE7_MEM_BASE_ST || mem == GE7_MEM_FADDR || mem == GE7_MEM_FCOUNT ||
+			(step && ms != 6 && ms != 4 && ms != 5) || ctl == GE7_CTL_RETB)
+		plan |= P_PTRBASE;
+	w.plan = u16(plan);
 }
 
 /*
@@ -2382,6 +2417,7 @@ void sgi_gr2_device::ge_pass_loop()
 	u16 pc = m_pass_pc;
 	int act[8] = {};
 	u16 tgt[8] = {};
+	bool first = true;
 	for (;;)
 	{
 		m_seq_words++;
@@ -2400,7 +2436,8 @@ void sgi_gr2_device::ge_pass_loop()
 			std::sort(m_pass_mask.begin(), m_pass_mask.end());
 			m_pass_joins.pop_back();
 		}
-		u8 const ctl = m_gedecode[pc].ctl;
+		ge7_word const &w = m_gedecode[pc];
+		u8 const ctl = w.ctl;
 		ge_set const run = m_pass_mask;
 		bool secstart = false;
 		if (ctl == 0xe && !m_pass_sec && m_pass_mask.size() > 1 && m_pass_pend < 0)
@@ -2436,38 +2473,41 @@ void sgi_gr2_device::ge_pass_loop()
 		for (u8 const i : run)
 			m_pass_run |= 1U << i;
 
-		for (unsigned k = 1; k <= ges(); k++)
+		if (run.size() == 1)
 		{
-			unsigned const i = (m_pass_head + k) % ges();
-			if (BIT(m_pass_run, i))
-			{
-				tgt[i] = 0;
-				act[i] = ge_step(i, pc, m_ge[i].stack, tgt[i]);
-			}
+			unsigned const i = run[0];
+			tgt[i] = 0;
+			act[i] = ge_step(w, i, pc, tgt[i]);
 		}
+		else
+			ge_step_all(w, pc, act, tgt);
 		// the GEs not executing still drive and receive the GE bus
-		ge7_word const &iw = m_gedecode[pc];
-		bool const irx = iw.flags & (ge7_word::RX1 | ge7_word::RX2);
+		bool const irx = w.flags & (ge7_word::RX1 | ge7_word::RX2);
 		for (unsigned i = 0; i < ges(); i++)
 		{
 			if (BIT(m_pass_run, i))
 				continue;
 			ge7_state &g = m_ge[i];
-			u32 const dv = ge_drive(i, iw);
+			u32 const dv = ge_drive(i, w);
 			if (irx)
-				ge_idle_rx(i, iw);
+				ge_idle_rx(i, w);
 			g.gbus[0] = g.gbus[1];
 			g.gbus[1] = dv;
 		}
-		// the shared pointer and base are the driver's
-		for (unsigned i = 0; i < ges(); i++)
+		// the shared pointer and base are the driver's; a word that moves
+		// neither leaves them as the last copy made them
+		if (first || (w.plan & P_PTRBASE))
 		{
-			if (int(i) != drv)
+			for (unsigned i = 0; i < ges(); i++)
 			{
-				m_ge[i].ptr = m_ge[drv].ptr;
-				m_ge[i].base = m_ge[drv].base;
+				if (int(i) != drv)
+				{
+					m_ge[i].ptr = m_ge[drv].ptr;
+					m_ge[i].base = m_ge[drv].base;
+				}
 			}
 		}
+		first = false;
 
 		if (secstart)
 		{
@@ -3051,21 +3091,23 @@ void sgi_gr2_device::ge_flush(unsigned ge)
  * bus as last read from shared RAM. A register write takes the previous
  * word's ALU result, or with D72 its multiplier result.
  */
-int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &target)
+// one GE's step of the word w, which must be the caller's local copy: its
+// fields are bytes, which may alias the GE state, so through a reference to
+// the decoded table every store to the state would reload them
+ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned ge, u16 pc, u16 &target)
 {
 	ge7_state &g = m_ge[ge];
+	std::vector<u16> &stack = g.stack;
 	u32 *const ram0 = &m_ram0[ge * 256];
-	ge7_word const &w = m_gedecode[pc];
+	unsigned const plan = w.plan;
 
 	unsigned const ctl = w.ctl;
 	unsigned const mem = w.mem;
 	u16 const addr = w.addr;
 
 	// shared RAM onto the internal bus
-	if (mem == GE7_MEM_RD)
-		g.bus = ge_mem(addr);
-	else if (mem & 0x20)
-		g.bus = ge_mem(g.ptr);
+	if (plan & P_MEMRD)
+		g.bus = ge_mem((mem == GE7_MEM_RD) ? addr : g.ptr);
 
 	unsigned const sort = w.sort;
 	unsigned const ram0a = w.ram0a;
@@ -3141,8 +3183,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 
 	// ALU
 	unsigned const aop = w.aluop;
-	u32 a = src(w.alua, g.reg[w.alua_reg], true);
-	u32 b = src(w.alub, g.reg[w.alub_reg], false, true);
+	u32 a = (plan & P_A2) ? 0x40000000 : src(w.alua, g.reg[w.alua_reg], true);
+	u32 b = (plan & P_B2) ? 0x40000000 : src(w.alub, g.reg[w.alub_reg], false, true);
 	// the ops with B as their main operand (FRSUB, FIXB, FPASSB) see source
 	// 4 as the constant 2.0, unless the word stores to shared RAM (memory
 	// codes 0x1x), when the bus carries the store data: the IRIX microcode's
@@ -3151,21 +3193,12 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// 2) and step (FPASSB: each pass moves the stroke by it), the IRIS GL
 	// point command (FIXB); FIXB of a store word's data clears the line
 	// command at the start of a line token
-	if (aop == 9 || aop == 15 || aop == 6)
-	{
-		if (aop == 9 && w.alua == 4)
-			a = 0x40000000;
-		if (w.alub == 4)
-			b = 0x40000000;
-	}
 	// the shifts by an immediate count (SLRBR, SARBR, SLLBR) see source 4
 	// as 2.0 too: the GL line routines' wide-line flag and stippled pass
 	// step (OpenGL 0x3b2a, IRIS GL 0x7b5d: 2.0 >> 30 = 1), where the
 	// pointer sits on the context's colour bias (16.0 RGB, 1.0 colour
 	// index), which as the operand stopped colour-index stippled wide lines
 	// stepping
-	if (aop >= 60 && aop <= 62 && w.alua == 4)
-		a = 0x40000000;
 	unsigned const sel = w.sel;
 	u32 r = a;
 	int nin = -1;
@@ -3260,7 +3293,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: alu op %u\n", ge, pc, aop);
 		break;
 	}
-	bool const fz = (f_isfloat_op(aop)) ? !(r & 0x7fffffff) : !r;
+	bool const fz = (plan & P_FLOATOP) ? !(r & 0x7fffffff) : !r;
 	bool const fn = (nin >= 0) ? nin : BIT(r, 31);
 
 	// multiplier; B sources 4 and 5 are the seed ROMs, indexed by the B
@@ -3292,9 +3325,13 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 
 	// conditions test the flags of the word two before
 	u8 const ft = g.pipe[0].flags;
-	bool const cond_ctl = ctl == GE7_CTL_JCD || ctl == GE7_CTL_CCALLD || ctl == GE7_CTL_JC || ctl == GE7_CTL_CCALL;
+	bool const cond_ctl = plan & P_COND;
 	bool take = false;
-	if (cond_ctl && g.annul)
+	if (!(plan & (P_COND | P_SPF)))
+	{
+		// neither a condition nor a sort-hardware function
+	}
+	else if (cond_ctl && g.annul)
 	{
 		// returned to by ctl b: not taken
 	}
@@ -3419,7 +3456,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// polymode edge loop latches its compares while it loads each vertex
 	// into slot 1), through the quad mux under the quad sort (the IRIX
 	// quad's compares read the swapped pair)
-	if ((w.alua == 0 || w.alub == 0 || w.ram0we) && sel != GE7_SPF_FLAGREG)
+	if (plan & P_RA0SLOT)
 		g.ra0slot = ((g.sort_mode == 1) ? qmux(ram0a) : (ram0a ^ ((g.sort_mode == 2) ? g.vswap : 0))) & 0x60;
 	// a return by ctl b annuls every conditional call or jump after it
 	// until the next unconditional transfer (jump, call or return) or the
@@ -3429,7 +3466,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// passes and their stipple-position update (that update stores the
 	// length of the move from the previous point unconditionally: the
 	// skip at 0x3b5d tests the constant 0 at 0x40)
-	if (g.annul && (ctl == GE7_CTL_JMPD || ctl == GE7_CTL_CALLD || ctl == GE7_CTL_JMP || ctl == GE7_CTL_CALL || ctl == GE7_CTL_RET || ctl == GE7_CTL_RETB))
+	if (g.annul && (plan & P_UNCOND))
 		g.annul = false;
 	g.entry = false;
 	// sort controls, two latches for the routine: D90 selects the quad
@@ -3437,15 +3474,17 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	// pairs); the triangle sort wins while on, then the quad sort applies
 	// again (the lighting entries turn the triangle sort on, then select
 	// the quad sort for the lighting itself)
-	if (BIT(sort, 0))
+	if (plan & P_SORTCTL)
 	{
-		g.qsort = true;
-		g.tsort = false;
-	}
-	if (BIT(sort, 1))
-		g.tsort = !g.tsort;
-	if (BIT(sort, 0, 2))
+		if (BIT(sort, 0))
+		{
+			g.qsort = true;
+			g.tsort = false;
+		}
+		if (BIT(sort, 1))
+			g.tsort = !g.tsort;
 		g.sort_mode = g.tsort ? 2 : g.qsort ? 1 : 0;
+	}
 
 	// writes, at the end of the word
 	// with D83 the word's writes take the outcodes so far (the clipper's
@@ -3709,7 +3748,7 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		if (ge_drives(ge))
 			ge_mem(g.ptr + g.secoff) = sv;
 	}
-	if (mem != GE7_MEM_RD && mem != GE7_MEM_PTR_BUS && !(mem >= GE7_MEM_BASE_ST && mem <= 0x10) && mem != GE7_MEM_FWAIT && mem != GE7_MEM_FSTART)
+	if (plan & P_PTRSTEP)
 	{
 		switch (mem & 7)
 		{
@@ -3765,8 +3804,8 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 	g.pipe[0] = g.pipe[1];
 	g.pipe[1].flags = (fn ? F_N : 0) | (fz ? F_Z : 0) | (p ? F_P : 0) | mflags;
 	g.pipe[1].slot = g.ra0slot;
-	g.pipe[1].pass = (w.aluop == 4 || w.aluop == 6);
-	g.pipe[1].ra0op = (w.alua == 0 || w.alub == 0);
+	g.pipe[1].pass = plan & P_PASS;
+	g.pipe[1].ra0op = plan & P_RA0OP;
 	g.out = r;
 	g.mout = m;
 	g.prev_bus = g.bus;
@@ -3834,6 +3873,29 @@ int sgi_gr2_device::ge_step(unsigned ge, u16 pc, std::vector<u16> &stack, u16 &t
 		return 3;
 	default:
 		return 0;
+	}
+}
+
+// the word on a lone GE
+int sgi_gr2_device::ge_step(ge7_word const &word, unsigned ge, u16 pc, u16 &target)
+{
+	ge7_word const w = word;
+	return ge_exec(w, ge, pc, target);
+}
+
+// the word on every running GE, in pass order: with the step inlined here
+// the word's own work is shared across the GEs
+void sgi_gr2_device::ge_step_all(ge7_word const &word, u16 pc, int *act, u16 *tgt)
+{
+	ge7_word const w = word;
+	for (unsigned k = 1; k <= ges(); k++)
+	{
+		unsigned const i = (m_pass_head + k) % ges();
+		if (BIT(m_pass_run, i))
+		{
+			tgt[i] = 0;
+			act[i] = ge_exec(w, i, pc, tgt[i]);
+		}
 	}
 }
 
