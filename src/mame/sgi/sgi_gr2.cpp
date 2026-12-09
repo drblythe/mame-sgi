@@ -2327,6 +2327,13 @@ void sgi_gr2_device::ge_decode(unsigned pc)
 	if (mem == GE7_MEM_PTR_BUS || mem == GE7_MEM_BASE_ST || mem == GE7_MEM_FADDR || mem == GE7_MEM_FCOUNT ||
 			(step && ms != 6 && ms != 4 && ms != 5) || ctl == GE7_CTL_RETB)
 		plan |= P_PTRBASE;
+	// a plain word: sequencer control 0, no condition or sort function, no
+	// sort control, receive or RE3 strobe, and a memory code that at most
+	// reads shared RAM onto the bus (no store, the pointer stays)
+	if (ctl == GE7_CTL_CONT && !(plan & (P_COND | P_SPF | P_SORTCTL)) &&
+			!(w.flags & (ge7_word::RX1 | ge7_word::RX2 | ge7_word::RE3)) &&
+			(mem & 0x20) && ms == 6)
+		plan |= P_PLAIN;
 	w.plan = u16(plan);
 }
 
@@ -3094,6 +3101,9 @@ void sgi_gr2_device::ge_flush(unsigned ge)
 // one GE's step of the word w, which must be the caller's local copy: its
 // fields are bytes, which may alias the GE state, so through a reference to
 // the decoded table every store to the state would reload them
+// Plain: the word is a plain one (P_PLAIN), and the parts a plain word
+// leaves alone are compiled out
+template <bool Plain>
 ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned ge, u16 pc, u16 &target)
 {
 	ge7_state &g = m_ge[ge];
@@ -3327,7 +3337,7 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	u8 const ft = g.pipe[0].flags;
 	bool const cond_ctl = plan & P_COND;
 	bool take = false;
-	if (!(plan & (P_COND | P_SPF)))
+	if (Plain || !(plan & (P_COND | P_SPF)))
 	{
 		// neither a condition nor a sort-hardware function
 	}
@@ -3466,7 +3476,7 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	// passes and their stipple-position update (that update stores the
 	// length of the move from the previous point unconditionally: the
 	// skip at 0x3b5d tests the constant 0 at 0x40)
-	if (g.annul && (plan & P_UNCOND))
+	if (!Plain && g.annul && (plan & P_UNCOND))
 		g.annul = false;
 	g.entry = false;
 	// sort controls, two latches for the routine: D90 selects the quad
@@ -3474,7 +3484,7 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	// pairs); the triangle sort wins while on, then the quad sort applies
 	// again (the lighting entries turn the triangle sort on, then select
 	// the quad sort for the lighting itself)
-	if (plan & P_SORTCTL)
+	if (!Plain && (plan & P_SORTCTL))
 	{
 		if (BIT(sort, 0))
 		{
@@ -3559,24 +3569,27 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	// it at the end of the routine (IDE SPFCOND VPSAM; the strip clipper
 	// uses the previous-vertex slots as scratch meanwhile); over a link
 	// within the pass it is visible at once as well
-	u32 const rx = m_pass_on ? m_pass_snap[(ge + ges() - 1) % ges()] : g.gbus[0];
-	if (w.flags & ge7_word::RX2)
+	if constexpr (!Plain)
 	{
-		bool direct;
-		u32 const v = ge_rx(ge, false, ram2a, rx, direct);
-		if (BIT(sort, 2))
-			g.deferred.emplace_back(2, ram2a, v);
-		if (!BIT(sort, 2) || direct)
-			g.ram2[ram2a] = v;
-	}
-	if (w.flags & ge7_word::RX1)
-	{
-		bool direct;
-		u32 const v = ge_rx(ge, true, ram1a, rx, direct);
-		if (BIT(sort, 2))
-			g.deferred.emplace_back(1, ram1a, v);
-		if (!BIT(sort, 2) || direct)
-			g.ram1[ram1a] = v;
+		u32 const rx = m_pass_on ? m_pass_snap[(ge + ges() - 1) % ges()] : g.gbus[0];
+		if (w.flags & ge7_word::RX2)
+		{
+			bool direct;
+			u32 const v = ge_rx(ge, false, ram2a, rx, direct);
+			if (BIT(sort, 2))
+				g.deferred.emplace_back(2, ram2a, v);
+			if (!BIT(sort, 2) || direct)
+				g.ram2[ram2a] = v;
+		}
+		if (w.flags & ge7_word::RX1)
+		{
+			bool direct;
+			u32 const v = ge_rx(ge, true, ram1a, rx, direct);
+			if (BIT(sort, 2))
+				g.deferred.emplace_back(1, ram1a, v);
+			if (!BIT(sort, 2) || direct)
+				g.ram1[ram1a] = v;
+		}
 	}
 	g.gbus[0] = g.gbus[1];
 	g.gbus[1] = dv;
@@ -3585,207 +3598,210 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	// once per GE, and the shared pointer carries on from one GE to the next
 	// by itself (IDE GESHRAM: GE n's id at GE_STATUS + MAXCONS + n; GEBUS:
 	// GE n's ten words at + 10n)
-	if (ctl == 0xe)
+	if (!Plain && ctl == 0xe)
 	{
 		g.insec = true;
 		g.secoff = 0;
 	}
 	// shared-RAM write and pointer update; codes 0x03-0x05 and 0x34/0x35
 	// drive the shared-RAM <-> RE3 data funnel instead
-	if (mem == GE7_MEM_FCOUNT)
+	if constexpr (!Plain)
 	{
-		// the count word steps the pointer too (GL's pixel write, token
-		// 0x0b5, reads the window's y origin from the context word after
-		// its x origin)
-		if (ge_drives(ge))
-			m_funnel_count = sv;
-		g.ptr++;
-	}
-	else if (mem == 0x03 || mem == GE7_MEM_FADDR)
-	{
-		if (ge_drives(ge))
-			m_funnel_addr = sv;
-		// 0x04 also steps the pointer (GL's large read, token 0x0ac,
-		// reaches the context's 3.07 word past the one it addressed)
-		if (mem == GE7_MEM_FADDR)
+		if (mem == GE7_MEM_FCOUNT)
+		{
+			// the count word steps the pointer too (GL's pixel write, token
+			// 0x0b5, reads the window's y origin from the context word after
+			// its x origin)
+			if (ge_drives(ge))
+				m_funnel_count = sv;
 			g.ptr++;
-	}
-	else if (mem == GE7_MEM_FSTART && ge_drives(ge))
-	{
-		// S[2] the HQ context: S[3] its dump into shared RAM, else its load
-		// (S[1] the shared-RAM funnel, S[0] the host's, through gedma)
-		if (BIT(addr, 2))
-			m_funnel_hq = BIT(addr, 3) ? 1 : 0;
-		else if (BIT(addr, 11))
-		{
-			// S[11] the host's words to (S[3]) or from shared RAM, through
-			// gedma: OpenGL's zoomed pixel write (0x0b8) takes the image
-			// into shared RAM before funnelling its rows; the heavy-weight
-			// context save and restore (0x1e1-0x1e4)
-			m_shdma_armed = true;
-			m_shdma_in = BIT(addr, 3);
 		}
-		else if (BIT(addr, 1))
+		else if (mem == 0x03 || mem == GE7_MEM_FADDR)
 		{
-			m_funnel_armed = BIT(addr, 3) ? 1 : 0;
-			m_funnel_tile = BIT(addr, 6);
+			if (ge_drives(ge))
+				m_funnel_addr = sv;
+			// 0x04 also steps the pointer (GL's large read, token 0x0ac,
+			// reaches the context's 3.07 word past the one it addressed)
+			if (mem == GE7_MEM_FADDR)
+				g.ptr++;
 		}
-		else
-			m_funnel_armed = -1; // the host's funnel replaces it
-	}
-	else if (mem == GE7_MEM_FWAIT && ge_drives(ge))
-	{
-		// imm bit 3 (the last word of each IRIX context swap path, after
-		// it sets the base to the incoming context's slot): the base
-		// becomes the context base the context window maps to
-		if (BIT(addr, 3))
-			m_ctx_base = g.base & 0xffff;
-		// a host transfer: count + 1 words at the funnel address; one GE
-		// waits here for the host's words to come in
-		if (m_shdma_armed)
+		else if (mem == GE7_MEM_FSTART && ge_drives(ge))
 		{
-			m_shdma_armed = false;
-			m_shdma_addr = m_funnel_addr;
-			m_shdma_left = m_funnel_count + 1;
-			if (m_shdma_in)
-				m_ge_stall = true;
-		}
-		// the HQ context funnel: count + 1 words at the address, relative to
-		// the context base (IRIX: words 0x163-0x17f of the outgoing slot in
-		// the swap, of the incoming one in token 0x1e6)
-		if (m_funnel_hq >= 0)
-		{
-			u32 img[HQ_CTX_WORDS];
-			unsigned const n = std::min<unsigned>(m_funnel_count + 1, HQ_CTX_WORDS);
-			if (m_funnel_hq)
+			// S[2] the HQ context: S[3] its dump into shared RAM, else its load
+			// (S[1] the shared-RAM funnel, S[0] the host's, through gedma)
+			if (BIT(addr, 2))
+				m_funnel_hq = BIT(addr, 3) ? 1 : 0;
+			else if (BIT(addr, 11))
 			{
-				hq_ctx_dump(img);
-				for (unsigned i = 0; i < n; i++)
-					ge_mem((g.base + m_funnel_addr + i) & 0xffff) = img[i];
-				// an interrupted routine leaves with its context
-				m_hq_susp = false;
+				// S[11] the host's words to (S[3]) or from shared RAM, through
+				// gedma: OpenGL's zoomed pixel write (0x0b8) takes the image
+				// into shared RAM before funnelling its rows; the heavy-weight
+				// context save and restore (0x1e1-0x1e4)
+				m_shdma_armed = true;
+				m_shdma_in = BIT(addr, 3);
+			}
+			else if (BIT(addr, 1))
+			{
+				m_funnel_armed = BIT(addr, 3) ? 1 : 0;
+				m_funnel_tile = BIT(addr, 6);
 			}
 			else
-			{
-				hq_ctx_dump(img);
-				for (unsigned i = 0; i < n; i++)
-					img[i] = ge_mem((g.base + m_funnel_addr + i) & 0xffff);
-				hq_ctx_load(img);
-			}
-			m_funnel_hq = -1;
+				m_funnel_armed = -1; // the host's funnel replaces it
 		}
-		// wait for the funnel: it runs when its registers are all set
-		if (m_funnel_armed >= 0)
+		else if (mem == GE7_MEM_FWAIT && ge_drives(ge))
 		{
-			bool const to_re3 = m_funnel_armed;
-			if (to_re3 && m_funnel_tile)
+			// imm bit 3 (the last word of each IRIX context swap path, after
+			// it sets the base to the incoming context's slot): the base
+			// becomes the context base the context window maps to
+			if (BIT(addr, 3))
+				m_ctx_base = g.base & 0xffff;
+			// a host transfer: count + 1 words at the funnel address; one GE
+			// waits here for the host's words to come in
+			if (m_shdma_armed)
 			{
-				m_funnel_armed = -1;
-				if (m_dma_active)
-					funnel_tile();
+				m_shdma_armed = false;
+				m_shdma_addr = m_funnel_addr;
+				m_shdma_left = m_funnel_count + 1;
+				if (m_shdma_in)
+					m_ge_stall = true;
 			}
-			else
+			// the HQ context funnel: count + 1 words at the address, relative to
+			// the context base (IRIX: words 0x163-0x17f of the outgoing slot in
+			// the swap, of the incoming one in token 0x1e6)
+			if (m_funnel_hq >= 0)
 			{
-				m_funnel_armed = -1;
-				LOGMASKED(LOG_RE3, "funnel %s shram 0x%04x count %u\n", to_re3 ? "to RE3 from" : "from RE3 to", m_funnel_addr, m_funnel_count + 1);
-				// a readback sees the pass's RE3 writes so far
-				if (!to_re3)
-					ge_re3_drain();
-				for (u32 i = 0; i <= m_funnel_count && m_dma_active; i++)
+				u32 img[HQ_CTX_WORDS];
+				unsigned const n = std::min<unsigned>(m_funnel_count + 1, HQ_CTX_WORDS);
+				if (m_funnel_hq)
 				{
-					u32 &word = ge_mem(m_funnel_addr + i);
-					if (to_re3)
-						ge_re3(ge, RE3_DMA_WORD, word);
-					else
-						word = re3_dma_word(0);
+					hq_ctx_dump(img);
+					for (unsigned i = 0; i < n; i++)
+						ge_mem((g.base + m_funnel_addr + i) & 0xffff) = img[i];
+					// an interrupted routine leaves with its context
+					m_hq_susp = false;
 				}
-				// a funnel transfer reports through finish flag 3 (the host
-				// waits on it after GL readback and finish, X readback and
-				// colour-map load, and clears it at 0x6b000); host DMA
-				// spans report through finish flag 1
-				m_hq[HQ_VERSION] |= STATUS_FIN3;
+				else
+				{
+					hq_ctx_dump(img);
+					for (unsigned i = 0; i < n; i++)
+						img[i] = ge_mem((g.base + m_funnel_addr + i) & 0xffff);
+					hq_ctx_load(img);
+				}
+				m_funnel_hq = -1;
+			}
+			// wait for the funnel: it runs when its registers are all set
+			if (m_funnel_armed >= 0)
+			{
+				bool const to_re3 = m_funnel_armed;
+				if (to_re3 && m_funnel_tile)
+				{
+					m_funnel_armed = -1;
+					if (m_dma_active)
+						funnel_tile();
+				}
+				else
+				{
+					m_funnel_armed = -1;
+					LOGMASKED(LOG_RE3, "funnel %s shram 0x%04x count %u\n", to_re3 ? "to RE3 from" : "from RE3 to", m_funnel_addr, m_funnel_count + 1);
+					// a readback sees the pass's RE3 writes so far
+					if (!to_re3)
+						ge_re3_drain();
+					for (u32 i = 0; i <= m_funnel_count && m_dma_active; i++)
+					{
+						u32 &word = ge_mem(m_funnel_addr + i);
+						if (to_re3)
+							ge_re3(ge, RE3_DMA_WORD, word);
+						else
+							word = re3_dma_word(0);
+					}
+					// a funnel transfer reports through finish flag 3 (the host
+					// waits on it after GL readback and finish, X readback and
+					// colour-map load, and clears it at 0x6b000); host DMA
+					// spans report through finish flag 1
+					m_hq[HQ_VERSION] |= STATUS_FIN3;
+				}
+			}
+		}
+		else if (mem == GE7_MEM_BASE_ST)
+		{
+			// the base from the stored value (0x01 sets the pointer from the
+			// bus): the IRIX context swap (token 0x1f0) moves the base to the
+			// new context's shared-RAM slot
+			g.base = sv & 0xffff;
+		}
+		else if (mem >= GE7_MEM_TILE && mem <= 0x10)
+		{
+			// tile funnel parameters (see funnel_tile)
+			if (ge_drives(ge))
+				m_funnel_param[mem] = sv;
+			// other codes below 0x10 (the IRIX tile routines use 0x06, 0x08,
+			// 0x0b, 0x0e) are not shared-RAM accesses: they leave shared RAM
+			// and the pointer/base alone
+			LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: memory code 0x%02x\n", ge, pc, mem);
+		}
+		else if (mem == GE7_MEM_PTR_BUS)
+		{
+			// the pointer from the internal bus: a value this word drives onto
+			// it (RAM2, RAM1 or O: the large polygon's vertex ring walk follows
+			// its records' links), else the last shared-RAM word read (the IRIX
+			// tile loads read the tile's address, then store the tile there);
+			// with D88 the store register
+			u32 pv = g.bus;
+			if (w.flags & ge7_word::REGST)
+				pv = sv;
+			else if (w.drive == 3)
+				pv = ov;
+			else if (w.drive == 2)
+				pv = g.ram1[ram1a];
+			else if (w.drive == 1)
+				pv = g.ram2[ram2a];
+			g.ptr = pv & 0xffff;
+		}
+		else if (!(mem & 0x20))
+		{
+			// one GE drives the shared data bus: only its store lands
+			if (ge_drives(ge))
+				ge_mem(g.ptr + g.secoff) = sv;
+		}
+		if (plan & P_PTRSTEP)
+		{
+			switch (mem & 7)
+			{
+			case 7: g.ptr++; break;
+			case 6: break;
+			case 0: // the pointer steps back after the access (IRIX spans read
+				// the context's y origin, then the x origin below it; GL's
+				// colour mode stores two context words downwards)
+				g.ptr--;
+				break;
+			case 1:
+				// a read with bit 4 clear (0x21) follows the word read, as 0x01
+				// follows the bus: the shared-RAM vertex list walks (clipper,
+				// fan); 0x31 and the writes take base + address
+				if (BIT(mem, 5) && !BIT(mem, 4))
+					g.ptr = g.bus & 0xffff;
+				else
+					g.ptr = g.base + addr;
+				break;
+			case 3: g.base = g.ptr = addr; break;
+			case 2:
+				// the pointer takes the address, the base stays (0x32: the
+				// polygon orientation pass keeps its edge deltas at 0x7d00)
+				g.ptr = addr;
+				break;
+			default:
+				LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: shared-RAM code 0x%02x\n", ge, pc, mem);
+				break;
 			}
 		}
 	}
-	else if (mem == GE7_MEM_BASE_ST)
-	{
-		// the base from the stored value (0x01 sets the pointer from the
-		// bus): the IRIX context swap (token 0x1f0) moves the base to the
-		// new context's shared-RAM slot
-		g.base = sv & 0xffff;
-	}
-	else if (mem >= GE7_MEM_TILE && mem <= 0x10)
-	{
-		// tile funnel parameters (see funnel_tile)
-		if (ge_drives(ge))
-			m_funnel_param[mem] = sv;
-		// other codes below 0x10 (the IRIX tile routines use 0x06, 0x08,
-		// 0x0b, 0x0e) are not shared-RAM accesses: they leave shared RAM
-		// and the pointer/base alone
-		LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: memory code 0x%02x\n", ge, pc, mem);
-	}
-	else if (mem == GE7_MEM_PTR_BUS)
-	{
-		// the pointer from the internal bus: a value this word drives onto
-		// it (RAM2, RAM1 or O: the large polygon's vertex ring walk follows
-		// its records' links), else the last shared-RAM word read (the IRIX
-		// tile loads read the tile's address, then store the tile there);
-		// with D88 the store register
-		u32 pv = g.bus;
-		if (w.flags & ge7_word::REGST)
-			pv = sv;
-		else if (w.drive == 3)
-			pv = ov;
-		else if (w.drive == 2)
-			pv = g.ram1[ram1a];
-		else if (w.drive == 1)
-			pv = g.ram2[ram2a];
-		g.ptr = pv & 0xffff;
-	}
-	else if (!(mem & 0x20))
-	{
-		// one GE drives the shared data bus: only its store lands
-		if (ge_drives(ge))
-			ge_mem(g.ptr + g.secoff) = sv;
-	}
-	if (plan & P_PTRSTEP)
-	{
-		switch (mem & 7)
-		{
-		case 7: g.ptr++; break;
-		case 6: break;
-		case 0: // the pointer steps back after the access (IRIX spans read
-			// the context's y origin, then the x origin below it; GL's
-			// colour mode stores two context words downwards)
-			g.ptr--;
-			break;
-		case 1:
-			// a read with bit 4 clear (0x21) follows the word read, as 0x01
-			// follows the bus: the shared-RAM vertex list walks (clipper,
-			// fan); 0x31 and the writes take base + address
-			if (BIT(mem, 5) && !BIT(mem, 4))
-				g.ptr = g.bus & 0xffff;
-			else
-				g.ptr = g.base + addr;
-			break;
-		case 3: g.base = g.ptr = addr; break;
-		case 2:
-			// the pointer takes the address, the base stays (0x32: the
-			// polygon orientation pass keeps its edge deltas at 0x7d00)
-			g.ptr = addr;
-			break;
-		default:
-			LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: shared-RAM code 0x%02x\n", ge, pc, mem);
-			break;
-		}
-	}
-	if (ctl == 0xf)
+	if (!Plain && ctl == 0xf)
 	{
 		g.secoff = 0;
 		g.insec = false;
 	}
 
-	if (w.flags & ge7_word::RE3)
+	if (!Plain && (w.flags & ge7_word::RE3))
 		ge_re3(ge, w.re3_group << 5 | w.re3_reg, ov);
 
 	// O pipeline
@@ -3811,6 +3827,8 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	g.prev_bus = g.bus;
 
 	// sequencer
+	if constexpr (Plain)
+		return 0;
 	switch (ctl)
 	{
 	case GE7_CTL_JMPD: case GE7_CTL_JMP:
@@ -3880,7 +3898,9 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 int sgi_gr2_device::ge_step(ge7_word const &word, unsigned ge, u16 pc, u16 &target)
 {
 	ge7_word const w = word;
-	return ge_exec(w, ge, pc, target);
+	if (w.plan & P_PLAIN)
+		return ge_exec<true>(w, ge, pc, target);
+	return ge_exec<false>(w, ge, pc, target);
 }
 
 // the word on every running GE, in pass order: with the step inlined here
@@ -3888,13 +3908,26 @@ int sgi_gr2_device::ge_step(ge7_word const &word, unsigned ge, u16 pc, u16 &targ
 void sgi_gr2_device::ge_step_all(ge7_word const &word, u16 pc, int *act, u16 *tgt)
 {
 	ge7_word const w = word;
+	if (w.plan & P_PLAIN)
+	{
+		for (unsigned k = 1; k <= ges(); k++)
+		{
+			unsigned const i = (m_pass_head + k) % ges();
+			if (BIT(m_pass_run, i))
+			{
+				tgt[i] = 0;
+				act[i] = ge_exec<true>(w, i, pc, tgt[i]);
+			}
+		}
+		return;
+	}
 	for (unsigned k = 1; k <= ges(); k++)
 	{
 		unsigned const i = (m_pass_head + k) % ges();
 		if (BIT(m_pass_run, i))
 		{
 			tgt[i] = 0;
-			act[i] = ge_exec(w, i, pc, tgt[i]);
+			act[i] = ge_exec<false>(w, i, pc, tgt[i]);
 		}
 	}
 }

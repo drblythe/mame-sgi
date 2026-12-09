@@ -136,7 +136,9 @@ private:
 		P_RA0OP   = 1 << 9,  // an ALU operand from RAM0
 		P_A2      = 1 << 10, // ALU A is the constant 2.0
 		P_B2      = 1 << 11, // ALU B is the constant 2.0
-		P_PTRBASE = 1 << 12  // can change a GE's pointer or base
+		P_PTRBASE = 1 << 12, // can change a GE's pointer or base
+		P_PLAIN   = 1 << 13  // none of: a transfer, condition, sort, receive,
+		                     // RE3 write, shared-RAM store or pointer move
 	};
 
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect);
@@ -196,7 +198,7 @@ private:
 	void hq_rotator(u32 w);
 	u8 hq_targets(u32 w) const { return BIT(w, 14) ? u8((1U << ges()) - 1) : u8(1U << m_hq_rot); }
 	void hq_ram0_write(u8 mask, unsigned a, u32 v);
-	int ge_exec(ge7_word const &w, unsigned ge, u16 pc, u16 &target);
+	template <bool Plain> int ge_exec(ge7_word const &w, unsigned ge, u16 pc, u16 &target);
 	int ge_step(ge7_word const &word, unsigned ge, u16 pc, u16 &target);
 	void ge_step_all(ge7_word const &word, u16 pc, int *act, u16 *tgt);
 	void re3_write(unsigned reg, u32 data);
