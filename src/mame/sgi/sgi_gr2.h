@@ -156,6 +156,7 @@ private:
 		P_A2      = 1 << 10, // ALU A is the constant 2.0
 		P_B2      = 1 << 11, // ALU B is the constant 2.0
 		P_PTRBASE = 1 << 12, // can change a GE's pointer or base
+		P_UNK     = 1 << 14, // a case ge_exec has no model for (ge_unhandled)
 		P_PLAIN   = 1 << 13  // none of: a transfer, condition, sort, receive,
 		                     // RE3 write, shared-RAM store or pointer move
 	};
@@ -240,6 +241,9 @@ private:
 	u32 *ge_flag_reg(ge7_state &g, unsigned ram0a);
 	void ge_ram0_commit(ge7_state &g, u32 *ram0);
 	void ge_ram0_land(unsigned ge);
+	std::string ge_unhandled(ge7_word const &w) const;
+	void ge_unhandled_run(unsigned ge, u16 pc);
+	void ge_unhandled_list();
 	void re3_pattern_fixed(u32 bits);
 	void re3_image_fixed(u32 pixels);
 	void re3_line_fixed();
@@ -332,6 +336,9 @@ private:
 	// words (as RAM0 0xf8-0xfb present it, low word first) and the
 	// sequencer part S[25:0] that HQ2 keeps
 	std::unique_ptr<u32[]> m_geucode;
+	std::vector<bool> m_ge_unk_seen; // unhandled words already reported running
+	std::vector<bool> m_ge_unk_new;  // words loaded since the last dispatch
+	bool m_ge_unk_pending = false;
 	std::unique_ptr<ge7_word[]> m_gedecode;
 
 	u32 m_hq[0x48];                   // HQ2 registers 0x6a000-0x6a11f

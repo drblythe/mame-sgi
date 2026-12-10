@@ -63,6 +63,7 @@
 #define LOG_SHRAM   (1U << 9)
 #define LOG_XMAP    (1U << 10)
 #define LOG_VC1     (1U << 11)
+#define LOG_UNKLIST (1U << 12) // every loaded GE word with an unhandled case, at the next dispatch
 
 #define VERBOSE (LOG_GENERAL | LOG_FIFO | LOG_HQ | LOG_MISC | LOG_UNKNOWN | LOG_SHRAM | LOG_XMAP)
 #include "logmacro.h"
@@ -1110,6 +1111,22 @@ void sgi_gr2_device::hq_w(offs_t offset, u32 data, u32 mem_mask)
 			m_geucode[pc * 5 + 3] &= 0x7fU;
 			m_geucode[pc * 5 + 4] = data & 0x3ffffffU;
 			ge_decode(pc);
+			if (VERBOSE & (LOG_UNKNOWN | LOG_UNKLIST))
+			{
+				// a reloaded word is reported again when it runs; the words
+				// loaded since the last dispatch are listed then
+				if (m_ge_unk_seen.size() < GE_UCODE_WORDS)
+				{
+					m_ge_unk_seen.resize(GE_UCODE_WORDS, false);
+					m_ge_unk_new.resize(GE_UCODE_WORDS, false);
+				}
+				m_ge_unk_seen[pc] = false;
+				if (VERBOSE & LOG_UNKLIST)
+				{
+					m_ge_unk_new[pc] = true;
+					m_ge_unk_pending = true;
+				}
+			}
 			LOGMASKED(LOG_UCODE, "geucode[0x%04x] = %02x %08x %08x %08x / %07x\n", pc,
 				m_geucode[pc * 5 + 3], m_geucode[pc * 5 + 2], m_geucode[pc * 5 + 1], m_geucode[pc * 5 + 0], m_geucode[pc * 5 + 4]);
 		}
@@ -2382,7 +2399,12 @@ void sgi_gr2_device::ge_decode(unsigned pc)
 	// a plain word: sequencer control 0, no condition or sort function, no
 	// sort control, receive or RE3 strobe, and a memory code that at most
 	// reads shared RAM onto the bus (no store, the pointer stays)
-	if (ctl == GE7_CTL_CONT && !(plan & (P_COND | P_SPF | P_SORTCTL)) &&
+	// a case ge_exec has no model for: listed at the first dispatch after
+	// the microcode is loaded (ge_unhandled_list), and reported the first
+	// time it runs (never a plain word)
+	if ((VERBOSE & LOG_UNKNOWN) && !ge_unhandled(w).empty())
+		plan |= P_UNK;
+	if (ctl == GE7_CTL_CONT && !(plan & (P_COND | P_SPF | P_SORTCTL | P_UNK)) &&
 			!(w.flags & (ge7_word::RX1 | ge7_word::RX2 | ge7_word::RE3)) &&
 			(mem & 0x20) && ms == 6)
 		plan |= P_PLAIN;
@@ -2428,6 +2450,8 @@ void sgi_gr2_device::ge_pass(u8 const *order, unsigned n, u16 pc, bool armed)
 {
 	if (!n)
 		return;
+	if (m_ge_unk_pending)
+		ge_unhandled_list();
 	m_pass_on = true;
 	m_pass_pc = pc;
 	std::copy_n(order, n, m_pass_order);
@@ -3141,6 +3165,76 @@ void sgi_gr2_device::ge_ram0_land(unsigned ge)
 	}
 }
 
+// the cases of a word that ge_exec has no model for, decided from the word
+// as ge_exec decides them: branch conditions, special functions, pointer
+// updates, ALU ops (" condNN", " spfNN", " memNN", " aluopN")
+std::string sgi_gr2_device::ge_unhandled(ge7_word const &w) const
+{
+	std::string out;
+	unsigned const ctl = w.ctl, sel = w.sel, mem = w.mem, aop = w.aluop;
+	bool const cond_ctl = ctl == GE7_CTL_JCD || ctl == GE7_CTL_CCALLD || ctl == GE7_CTL_JC || ctl == GE7_CTL_CCALL;
+	if (cond_ctl)
+	{
+		bool const known = sel < GE7_COND_N ||
+			(w.d58 && (sel == GE7_CLIP_CLIP || sel == GE7_CLIP_REJECT || sel == GE7_CLIP_INSIDE)) ||
+			(sel <= 0x6b) || sel == 0x6f || sel == GE7_COND_T;
+		if (!known)
+			out += util::string_format(" cond%02x", sel);
+	}
+	else if (BIT(sel, 5, 2) == 3)
+	{
+		bool const known = sel == GE7_SPF_QLATCH || sel == GE7_SPF_TLATCH || sel == GE7_SPF_MFSET ||
+			sel == GE7_SPF_MFCLR || sel == GE7_SPF_OUTMERGE || sel == GE7_SPF_FLAGREG ||
+			(w.d58 && ((sel >= GE7_SPF_OUTCODE && sel <= GE7_SPF_OUTCODE + 5) || sel == GE7_SPF_OUTCLR || sel == GE7_SPF_PAIRTGL));
+		if (!known)
+			out += util::string_format(" spf%02x", sel);
+	}
+	bool const step = mem != GE7_MEM_RD && mem != GE7_MEM_PTR_BUS && !(mem >= GE7_MEM_BASE_ST && mem <= 0x10) &&
+		mem != GE7_MEM_FWAIT && mem != GE7_MEM_FSTART;
+	if (step && ((mem & 7) == 4 || (mem & 7) == 5))
+		out += util::string_format(" mem%02x", mem);
+	bool const alu_known = (aop >= 3 && aop <= 15) || aop == 20 || aop == 22 || (aop >= 30 && aop <= 42) ||
+		(aop >= 44 && aop <= 46) || (aop >= 48 && aop <= 57) || (aop >= 60 && aop <= 62);
+	if (!alu_known)
+		out += util::string_format(" aluop%u", aop);
+	return out;
+}
+
+// the first dispatch after a microcode load: list the loaded words with
+// unhandled cases (a load is many single-word writes; the PROM's memory
+// test fills every word with patterns before it loads anything, so the
+// list waits for code that runs)
+void sgi_gr2_device::ge_unhandled_list()
+{
+	m_ge_unk_pending = false;
+	unsigned loaded = 0, listed = 0;
+	for (unsigned pc = 0; pc < m_ge_unk_new.size(); pc++)
+	{
+		if (!m_ge_unk_new[pc])
+			continue;
+		m_ge_unk_new[pc] = false;
+		loaded++;
+		if (m_gedecode[pc].plan & P_UNK)
+		{
+			listed++;
+			LOGMASKED(LOG_UNKLIST, "ge unhandled 0x%04x:%s\n", pc, ge_unhandled(m_gedecode[pc]));
+		}
+	}
+	LOGMASKED(LOG_UNKLIST, "ge microcode: %u words loaded, %u with unhandled cases\n", loaded, listed);
+}
+
+// an unhandled word runs: report it the first time
+void sgi_gr2_device::ge_unhandled_run(unsigned ge, u16 pc)
+{
+	if (m_ge_unk_seen.size() <= pc)
+		m_ge_unk_seen.resize(GE_UCODE_WORDS, false);
+	if (!m_ge_unk_seen[pc])
+	{
+		m_ge_unk_seen[pc] = true;
+		LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: unhandled word runs:%s\n", ge, pc, ge_unhandled(m_gedecode[pc]));
+	}
+}
+
 void sgi_gr2_device::ge_flush(unsigned ge)
 {
 	ge7_state &g = m_ge[ge];
@@ -3186,6 +3280,9 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	unsigned const ctl = w.ctl;
 	unsigned const mem = w.mem;
 	u16 const addr = w.addr;
+	if constexpr (!Plain)
+		if (plan & P_UNK)
+			ge_unhandled_run(ge, pc);
 
 	// shared RAM onto the internal bus
 	if (plan & P_MEMRD)
@@ -3390,7 +3487,6 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	case 61: r = u32(s32(a) >> BIT(sel, 0, 5)); break;       // SARBR
 	case 62: r = a << BIT(sel, 0, 5); break;                 // SLLBR
 	default:
-		LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: alu op %u\n", ge, pc, aop);
 		break;
 	}
 	bool const fz = (plan & P_FLOATOP) ? !(r & 0x7fffffff) : !r;
@@ -3490,7 +3586,6 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 		case 0x6f: take = !(ft & F_Z); break; // not zero (the large polygon path's per-GE section)
 		case GE7_COND_T: take = true; break;
 		default:
-			LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: condition 0x%02x\n", ge, pc, sel);
 			break;
 		}
 	}
@@ -3892,7 +3987,6 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 				g.ptr = addr;
 				break;
 			default:
-				LOGMASKED(LOG_UNKNOWN, "ge%u 0x%04x: shared-RAM code 0x%02x\n", ge, pc, mem);
 				break;
 			}
 		}
