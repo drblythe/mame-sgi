@@ -3639,20 +3639,31 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 		ge_ram0_commit(g, ram0);
 		g.ram0_wa = -1;
 	}
-	if (w.ram0we == 3)
+	// write codes 1 and 2 copy one RAM into another, as the drive codes:
+	// RAM0 = RAM2 / RAM1, RAM2 = RAM0 / RAM1, RAM1 = RAM0 / RAM2 (the IRIX
+	// quad strip copies its previous-vertex slots into RAM0 for the clipper;
+	// the line clipper's interpolation 0x3926 saves the previous vertex's z,
+	// w and colours in RAM2, as the words that write RAM1 can't read it)
+	switch (w.ram0we)
 	{
+	case 1: ram0[ram0a] = g.ram2[ram2a]; break;
+	case 2: ram0[ram0a] = g.ram1[ram1a]; break;
+	case 3:
 		g.ram0_wa = qmux(ram0a);
 		g.ram0_wv = ov;
 		g.ram0_wreg = (w.sel == GE7_SPF_FLAGREG) ? int(ram0a) : -1;
+		break;
 	}
 	switch (w.ram2we)
 	{
 	case 1: g.ram2[ram2a] = ram0[qmux(ram0a)]; break;
+	case 2: g.ram2[ram2a] = g.ram1[ram1a]; break;
 	case 3: sorted(1, ram2a) = ov; break;
 	}
 	switch (w.ram1we)
 	{
 	case 1: g.ram1[ram1a] = ram0[qmux(ram0a)]; break; // the IRIX quad routine copies slot 2 here
+	case 2: g.ram1[ram1a] = g.ram2[ram2a]; break;
 	case 3: sorted(2, ram1a) = ov; break;
 	}
 	// GE-bus receive: what the upstream neighbour (GE n - 1; a lone GE is
