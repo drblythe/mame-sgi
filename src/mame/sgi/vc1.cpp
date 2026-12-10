@@ -266,9 +266,11 @@ bool sgi_vc1_device::timing(video_timing &t) const
 	int x0 = -1, x1 = 0, y0 = -1, y1 = 0;
 	unsigned active = 0;
 	int last_sync = -1;
+	u16 first_lp = 0; // the first active line's list
 	for (unsigned entries = 0; entries < 256; entries++, fp += 3)
 	{
 		u16 lp = ram16(fp);
+		u16 const line_lp = lp;
 		unsigned const count = ram(fp + 2);
 		if (lp == 0xffff || y >= lines)
 			break;
@@ -308,6 +310,7 @@ bool sgi_vc1_device::timing(video_timing &t) const
 			{
 				y0 = y;
 				x0 = ax0;
+				first_lp = line_lp;
 				x1 = ax1;
 			}
 			y1 = y + count;
@@ -327,5 +330,63 @@ bool sgi_vc1_device::timing(video_timing &t) const
 	t.active_lines = active;
 	// sync at the end of the frame comes before the next frame's lines
 	t.sync_end = (last_sync > y0) ? last_sync - int(y) : last_sync;
+	t.cursor_x0 = cursor_start(first_lp, x0);
 	return true;
+}
+
+/*
+ * Where the cursor's x count starts on a line, from two state signals of
+ * its line list: bit 2 of the state bytes with (b & 0x53) == 0x50 and bit 2
+ * of those with (b & 0x5b) == 0x13; the count starts where both are set,
+ * the last time they become so at or before the active area (x0). Each
+ * signal holds from one line into the next. The GR2 timing tables put it
+ * 250 pixels before the active area at 60 Hz and 240 at 72 Hz, and the
+ * cursor-workaround tables (line lists at 0x400, which IRIX selects while
+ * the cursor is away from the left edge) at the active area itself: the
+ * kernel adds those 250/240 to the cursor x it writes near the left edge.
+ */
+int sgi_vc1_device::cursor_start(u16 lp, int x0) const
+{
+	unsigned const RAM_SIZE = 0x8000;
+	bool a = false, b = false;
+	auto state = [&a, &b](u8 v)
+	{
+		if ((v & 0x53) == 0x50)
+			a = BIT(v, 2);
+		if ((v & 0x5b) == 0x13)
+			b = BIT(v, 2);
+	};
+	// one pass for the signals at the line's end, one for the start
+	int start = -1;
+	for (unsigned pass = 0; pass < 2; pass++)
+	{
+		u16 p = lp;
+		unsigned x = 0;
+		bool prev = a && b;
+		if (pass == 1 && prev)
+			start = 0;
+		for (unsigned steps = 0; steps < RAM_SIZE; steps++)
+		{
+			if (pass == 1 && int(x) > x0)
+				break;
+			u8 v;
+			do
+			{
+				v = ram(p++);
+				state(v);
+			} while (!(v & 0x80) && ++steps < RAM_SIZE);
+			u8 const duration = ram(p++);
+			if (pass == 1)
+			{
+				bool const now = a && b;
+				if (now && !prev)
+					start = x;
+				prev = now;
+			}
+			x += (duration & 0x7f) * 5;
+			if (duration & 0x80)
+				break;
+		}
+	}
+	return start;
 }

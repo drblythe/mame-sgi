@@ -1247,9 +1247,13 @@ void sgi_gr2_device::update_timing()
 	// offset for the video format, which is the lines from the end of
 	// vertical sync to the active area (IRIX's formats: 35 at 60 Hz, 34 at
 	// 72 Hz, 14 NTSC, 20 PAL; its 30 Hz and iris3k formats, whose sync the
-	// decode doesn't find, are a few lines off); the kernel's pixel offset
-	// doesn't reach them (the X server's hotspot takes it back out)
+	// decode doesn't find, are a few lines off); in x, the pixels from where
+	// the table starts the cursor's count to the active area: 0 in the
+	// cursor-workaround tables IRIX uses while the cursor is away from the
+	// left edge, 250 (60 Hz) or 240 (72 Hz) in the tables it switches to at
+	// the edge, when it adds that offset to the cursor x
 	m_cursor_y_offset = int(t.y0) - t.sync_end;
+	m_cursor_x_offset = (t.cursor_x0 >= 0) ? int(t.x0) - t.cursor_x0 : 0;
 	attoseconds_t const period = HZ_TO_ATTOSECONDS(pixel_clock()) * t.htotal * t.vtotal;
 	rectangle const visarea(0, width - 1, 0, height - 1);
 	if (t.htotal != unsigned(m_screen->width()) || t.vtotal != unsigned(m_screen->height()) || visarea != m_screen->visible_area() || period != m_screen->frame_period().attoseconds())

@@ -80,9 +80,11 @@ public:
 		unsigned x0, width, y0, height;
 		unsigned active_lines; // lines with active pixels (both fields of an interlaced frame)
 		int sync_end;          // the line after the last vertical sync line before the active area
+		int cursor_x0;         // the pixel of the active line where the cursor's x count starts (-1: none found)
 	};
 	u16 vid_ep() const { return u16(m_reg[0x00]) << 8 | m_reg[0x01]; }
 	bool timing(video_timing &t) const;
+	int cursor_start(u16 lp, int x0) const;
 	u8 ram(u16 address) const { return m_ram[address & 0x7fffU]; }
 	u16 ram16(u16 address) const { return u16(ram(address)) << 8 | ram(address + 1); }
 
