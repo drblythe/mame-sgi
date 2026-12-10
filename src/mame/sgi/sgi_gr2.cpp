@@ -4865,14 +4865,15 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 
 	// clear bits are left alone, or with 3.03 bit 14 (opaque: X image text,
 	// opaque stipples, CopyPlane) take the background colour 3.0e
-	// in RGB mode (3.03 bit 13 clear) the pattern colour is 3.0f, a packed
-	// ABGR word (OpenGL's glBitmap: its current raster colour), packed into
-	// the RGB pixel; a 12-bit colour index window takes its index from 3.0f
-	// too
-	u32 color = re3_colour();
-	if (ci12())
-		color = ci_pixel(m_re3[RE3_PATCOLOR]); // GL's glBitmap: the raster colour index
-	else if (!BIT(m_re3[RE3_MODE], RE3_MODE_CI))
+	// the pattern colour is 3.0f: in colour-index mode the index (X text:
+	// the X server's glyph token sets only 3.0f, leaving 2.00 at a fill's
+	// colour; GL's glBitmap: the raster colour index), in RGB mode (3.03
+	// bit 13 clear) a packed ABGR word (glBitmap's current raster colour)
+	// packed into the RGB pixel
+	u32 color;
+	if (BIT(m_re3[RE3_MODE], RE3_MODE_CI))
+		color = ci_pixel(m_re3[RE3_PATCOLOR]);
+	else
 	{
 		u32 const c = m_re3[RE3_PATCOLOR];
 		color = rgb24() ? (c & 0xffffff) : rgb12() ? re3_pack_abgr(c) : (BIT(c, 0, 8) & 0xe0) | ((BIT(c, 16, 8) >> 3) & 0x18) | (BIT(c, 8, 8) >> 5);
