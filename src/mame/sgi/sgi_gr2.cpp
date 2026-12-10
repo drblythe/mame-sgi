@@ -2133,6 +2133,17 @@ void sgi_gr2_device::hq_run_tokens()
 			break;
 
 		case 4:
+			// bit 0x200 clears every GE's clip outcodes, before the word
+			// starts a pass: the routines that latch and test them with no
+			// clear of their own (the cmov routine 0x5f04, the lines 0x3802
+			// and 0x3c02) are started with it, and the cmov routine leaves
+			// them set when it skips a point outside the viewport
+			if (BIT(w, 9))
+				for (unsigned i = 0; i < ges(); i++)
+				{
+					m_ge[i].cor = m_ge[i].ccv = m_ge[i].ccn = 0;
+					m_ge[i].cand = 0x3f;
+				}
 			// bits 0x400 and 0x800 start the latched pass; 0x800 is also one
 			// hand-over step (hq_handover)
 			if ((w & 0xc00) && m_latch_pc >= 0)
