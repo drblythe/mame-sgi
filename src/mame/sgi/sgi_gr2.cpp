@@ -2596,6 +2596,7 @@ void sgi_gr2_device::ge_pass_loop()
 					ge_tsort_restore(g);
 					g.annul = g.annul_ret;
 					g.annul_ret = false;
+					ge_ram0_land(i);
 				}
 				pc = u16(t);
 				if (m_pass_pend_mask)
@@ -2640,6 +2641,8 @@ void sgi_gr2_device::ge_pass_loop()
 				}
 				else
 				{
+					for (u8 const i : taken)
+						ge_ram0_land(i);
 					m_pass_mask = taken;
 					pc = tgt[taken[0]];
 				}
@@ -2666,6 +2669,8 @@ void sgi_gr2_device::ge_pass_loop()
 				else
 				{
 					m_pass_joins.push_back({ u16(pc + 1), std::move(wait), m_pass_frames.size() });
+					for (u8 const i : taken)
+						ge_ram0_land(i);
 					m_pass_mask = taken;
 					pc = tgt[taken[0]];
 				}
@@ -2703,6 +2708,8 @@ void sgi_gr2_device::ge_pass_loop()
 				}
 				else
 				{
+					for (u8 const i : run)
+						ge_ram0_land(i);
 					pc = t;
 					if (setmask)
 						m_pass_mask = after;
@@ -3119,6 +3126,19 @@ void sgi_gr2_device::ge_ram0_commit(ge7_state &g, u32 *ram0)
 		*r = g.ram0_wv;
 	else
 		ram0[g.ram0_wa] = g.ram0_wv;
+}
+
+// a GE's pending RAM0 write lands now: a taken transfer lands it before the
+// target word reads its operands (the line clipper 0x3a04 reads the clipped
+// w its per-plane step wrote in a return's delay slot, 0x391c -> 0x3a35)
+void sgi_gr2_device::ge_ram0_land(unsigned ge)
+{
+	ge7_state &g = m_ge[ge];
+	if (g.ram0_wa >= 0)
+	{
+		ge_ram0_commit(g, &m_ram0[ge * 256]);
+		g.ram0_wa = -1;
+	}
 }
 
 void sgi_gr2_device::ge_flush(unsigned ge)
@@ -3612,7 +3632,8 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	case 3: g.reg[w.regw] = (w.flags & ge7_word::REGBUS) ? g.mout : g.out; break;
 	}
 	// a RAM0 write lands after the next word has read its operands (the
-	// IRIX text routine overwrites a row word it reads in the next word)
+	// X glyph rows and lit strips read the old word in the next word), or
+	// before a taken transfer's target word (ge_ram0_land)
 	if (g.ram0_wa >= 0)
 	{
 		ge_ram0_commit(g, ram0);

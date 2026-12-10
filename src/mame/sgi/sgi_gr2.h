@@ -239,6 +239,7 @@ private:
 	void hq_flag_write(u8 mask, unsigned dst, u32 v);
 	u32 *ge_flag_reg(ge7_state &g, unsigned ram0a);
 	void ge_ram0_commit(ge7_state &g, u32 *ram0);
+	void ge_ram0_land(unsigned ge);
 	void re3_pattern_fixed(u32 bits);
 	void re3_image_fixed(u32 pixels);
 	void re3_line_fixed();
