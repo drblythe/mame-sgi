@@ -598,6 +598,8 @@ private:
 	bool m_re3_tri = false;            // a GL triangle waits for its last write (2.10)
 	u32 m_re3_gl0[2] = {}, m_re3_gl2[2] = {}; // the first and last writes to 1.00 and 1.02 since the last command
 	u32 m_re3_glc = 0;                  // the second write to 1.00 (a line's minor start)
+	u32 m_re3_glxa = 0;                 // the last 1.00 before a line's end coordinates
+	bool m_re3_gl1first = false;        // 1.01 came before the end coordinates (2D lines)
 	u8 m_re3_gln0 = 0, m_re3_gln2 = 0;   // their counts (1.00 to 3, 1.02 to 2)
 	bool m_gl_saved = false;            // the last GL line, for restarts at a new minor start
 	bool m_gl_svxmajor = false;

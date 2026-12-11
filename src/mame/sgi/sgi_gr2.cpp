@@ -4198,6 +4198,10 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 	}
 	if (reg == RE3_XA)
 	{
+		// the last x start before the end coordinates (the 2D lines' x0;
+		// a 1.00 after a command is the previous line's start nudge)
+		if (!m_re3_gln2)
+			m_re3_glxa = data;
 		if (!m_re3_gln0)
 			m_re3_gl0[0] = data;
 		else if (m_re3_gln0 == 1)
@@ -4217,6 +4221,9 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 	{
 		m_re3_gl1 = true;
 		m_re3_gl1v = data;
+		// 1.01 before the end coordinates: the 2D lines' order (x0, y0,
+		// x1, y1); the transformed lines write it after x1, y-major only
+		m_re3_gl1first = !m_re3_gln2;
 	}
 
 	// a write to the mode registers (3.04, 3.07) sets up another operation:
@@ -4722,15 +4729,19 @@ static inline int re3_line_px(double c) { return int(std::ceil(c)) - 1; }
  */
 void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 {
-	bool const line = m_re3_gln0 >= 2 && m_re3_gln2 >= 2;
+	// a line writes the end twice (x1, y1), a point once; its start is one
+	// 1.00 (the 2D lines' x0) or two (x0 and the minor start, the
+	// transformed lines)
+	bool const line = m_re3_gln0 >= 1 && m_re3_gln2 >= 2;
 	// a point writes 1.00, 1.01 and 1.02 afresh; a command after only a new
 	// start (the wide-line passes) is not one
 	bool const span = !line && m_re3_gl1 && m_re3_gln0 && m_re3_gln2;
 	bool const restart = !line && !span && !m_re3_gl1 && !m_re3_gln2 && (m_re3_gln0 || trig_minor) && m_gl_saved;
 	bool const has_y0 = m_re3_gl1;
+	bool const order2d = m_re3_gl1 && m_re3_gl1first;
 	unsigned const n0 = m_re3_gln0;
 	m_re3_gln0 = m_re3_gln2 = 0;
-	m_re3_gl1 = false;
+	m_re3_gl1 = m_re3_gl1first = false;
 	if (line || restart)
 	{
 		double x0, y0, x1, y1, c;
@@ -4738,12 +4749,30 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		if (line)
 		{
 			m_gl_saved = false;
-			c = re3_coord(m_re3_glc);
-			x0 = re3_coord(m_re3_gl0[0]);
-			y0 = has_y0 ? re3_coord(m_re3_gl1v) : c;
-			x1 = re3_coord(m_re3_gl2[0]);
-			y1 = re3_coord(m_re3_gl2[1]);
-			xmajor = !has_y0;
+			if (order2d)
+			{
+				// the untransformed (2D) lines: x0 in 1.00, y0 in 1.01, x1
+				// and y1 in 1.02, every segment; the 1.00 after the command
+				// only nudges the start (by under half a pixel), and its axis
+				// is not the minor step's. A first vertex sends x0 as a raw
+				// 0, fixed point (-2048): the line from there is dropped
+				x0 = m_re3_glxa ? re3_coord(m_re3_glxa) : -2048.0;
+				y0 = re3_coord(m_re3_gl1v);
+				x1 = re3_coord(m_re3_gl2[0]);
+				y1 = re3_coord(m_re3_gl2[1]);
+				xmajor = std::fabs(x1 - x0) >= std::fabs(y1 - y0);
+				c = xmajor ? y0 : x0;
+				trig_minor = false;
+			}
+			else
+			{
+				c = re3_coord(m_re3_glc);
+				x0 = re3_coord(m_re3_gl0[0]);
+				y0 = has_y0 ? re3_coord(m_re3_gl1v) : c;
+				x1 = re3_coord(m_re3_gl2[0]);
+				y1 = re3_coord(m_re3_gl2[1]);
+				xmajor = !has_y0;
+			}
 			if (std::isnan(x0) || std::isnan(y0) || std::isnan(x1) || std::isnan(y1) || std::isnan(c) ||
 					std::fabs(x1 - x0) > FB_WIDTH || std::fabs(y1 - y0) > FB_WIDTH)
 				return;
