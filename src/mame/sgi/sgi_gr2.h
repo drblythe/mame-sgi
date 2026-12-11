@@ -163,6 +163,7 @@ private:
 
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect);
 	rgb_t xmap_pixel(u32 mode, u32 p, rgb_t const *ci) const;
+	static u32 xmap_value(u32 mode, u32 p);
 
 	// host access
 	u32 fifo_r(offs_t offset);

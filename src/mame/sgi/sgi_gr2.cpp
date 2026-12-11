@@ -675,6 +675,20 @@ void sgi_gr2_device::map(address_map &map)
 	map(0x6c100, 0x6c1bf).rw(FUNC(sgi_gr2_device::xmap_r), FUNC(sgi_gr2_device::xmap_w));
 }
 
+// the displayed buffer's value of a pixel in an XMAP5 mode
+u32 sgi_gr2_device::xmap_value(u32 mode, u32 p)
+{
+	unsigned const pix_mode = BIT(mode, 24, 3);
+	switch (pix_mode)
+	{
+	case 0: case 1: return BIT(p, (pix_mode & 1) * 4, 4);
+	case 2: case 3: return BIT(p, (pix_mode & 1) * 8, 8);
+	case 4: case 5: return BIT(p, (pix_mode & 1) * 12, 12);
+	case 6: return p & 0xffff;
+	default: return p & 0xffffff;
+	}
+}
+
 /*
  * Display. The VC1's display-ID tables give each pixel of a scan line its
  * window ID (runs of IDs from a start x); the XMAP5 mode register of that ID
@@ -803,12 +817,22 @@ u32 sgi_gr2_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, r
 			// AUX_PG + the aux value (overlay in bits 3-2, pop-up in 1-0; X
 			// fills the pop-up values for every overlay value, so pop-ups
 			// are on top)
-			if (u8 const en = BIT(mode, 20, 4))
+			// with ULAYEN (mode bit 8) the aux planes OLAYEN leaves out are an
+			// underlay through the same colour-map entries, shown where the
+			// displayed buffer's pixel is zero (IRIS GL underlay(): flight's
+			// instrument scales in planes 3-2, OLAYEN 0x3)
+			u8 const en = BIT(mode, 20, 4);
+			u8 const ul = BIT(mode, 8) ? (~en & 0xf) : 0;
+			if (en | ul)
 			{
 				rgb_t const *const pens = &m_ci_pens[0x1c00 | (BIT(mode, 9, 5) << 4)];
 				for (int px = x0; px <= x1; px++)
+				{
 					if (u8 const a = aux[px] & en)
 						dst[px] = pens[a];
+					else if (u8 const u = aux[px] & ul; u && !xmap_value(mode, src[px]))
+						dst[px] = pens[u];
+				}
 			}
 		}
 	}
