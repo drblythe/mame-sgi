@@ -4175,7 +4175,16 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 			return;
 		}
 		if (irix_ucode())
+		{
+			// the write after a GL line's command starts it, a step too
+			// (the 2D lines' 0x3823 branch writes 0.08 after the command)
+			if (m_re3_glline)
+			{
+				m_re3_glline = false;
+				re3_gl_line(false, data);
+			}
 			return;
+		}
 		if (reg == RE3_DXA)
 			re3_pattern(data);
 		else
