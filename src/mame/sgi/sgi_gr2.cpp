@@ -2820,9 +2820,6 @@ void sgi_gr2_device::ge_idle_rx(unsigned ge, ge7_word const &w)
 		unsigned const up = (ge + ges() - 1) % ges();
 		ge7_state const &u = m_ge[up];
 		u32 v = rx;
-		// a mesh swap on the sending GE: it passes its older vertex on
-		if (ram1 && BIT(u.cflags, 1))
-			v = u.ram1[adr];
 		// a keep GE (the lit-mesh flush, 0xea) passes on what it receives,
 		// in the same word; a GE with no vertex in the pass its slots
 		if (BIT(u.cflags, 26))
@@ -3188,7 +3185,7 @@ std::string sgi_gr2_device::ge_unhandled(ge7_word const &w) const
 	{
 		bool const known = sel < GE7_COND_N ||
 			(w.d58 && (sel == GE7_CLIP_CLIP || sel == GE7_CLIP_REJECT || sel == GE7_CLIP_INSIDE)) ||
-			(sel <= 0x6b) || sel == 0x6f || sel == GE7_COND_T;
+			(sel <= 0x6b) || sel == 0x6f || sel == GE7_COND_T || sel == 0x78;
 		if (!known)
 			out += util::string_format(" cond%02x", sel);
 	}
@@ -3595,6 +3592,16 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 		case 0x6a: take = ft & F_P; break;
 		case GE7_COND_NP: take = !(ft & F_P); break;
 		case 0x6f: take = !(ft & F_Z); break; // not zero (the large polygon path's per-GE section)
+		case 0x78:
+			// a mesh swap (condition flag 1, HQ 0x89) with the downstream GE
+			// outside the pass: the vertex routines forward the older vertex
+			// (RAM1) to it through the GE bus (0x7625 -> 0x7742 and the
+			// like), so the idle GE holds it for its next vertex
+			{
+				unsigned const dn = (ge + 1) % ges();
+				take = BIT(m_ge[ge].cflags, 1) && m_pass_on && dn != ge && !BIT(m_pass_run, dn);
+			}
+			break;
 		case GE7_COND_T: take = true; break;
 		default:
 			break;
