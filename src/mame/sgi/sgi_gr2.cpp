@@ -3193,7 +3193,11 @@ std::string sgi_gr2_device::ge_unhandled(ge7_word const &w) const
 	{
 		bool const known = sel == GE7_SPF_QLATCH || sel == GE7_SPF_TLATCH || sel == GE7_SPF_MFSET ||
 			sel == GE7_SPF_MFCLR || sel == GE7_SPF_OUTMERGE || sel == GE7_SPF_FLAGREG ||
-			(w.d58 && ((sel >= GE7_SPF_OUTCODE && sel <= GE7_SPF_OUTCODE + 5) || sel == GE7_SPF_OUTCLR || sel == GE7_SPF_PAIRTGL));
+			(w.d58 && ((sel >= GE7_SPF_OUTCODE && sel <= GE7_SPF_OUTCODE + 5) || sel == GE7_SPF_OUTCLR || sel == GE7_SPF_PAIRTGL)) ||
+			// control/sync with no data effect seen (the PROM's and the
+			// diagnostics' routines that use them draw right without them;
+			// likely RE3 FIFO flow control)
+			(w.d58 && sel == 0x6c) || (!w.d58 && (sel == 0x62 || sel == 0x63 || sel == 0x70 || sel == 0x7d || sel == 0x7e));
 		if (!known)
 			out += util::string_format(" spf%02x", sel);
 	}
