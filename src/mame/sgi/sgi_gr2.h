@@ -222,7 +222,6 @@ private:
 	int ge_step(ge7_word const &word, unsigned ge, u16 pc, u16 &target);
 	void ge_step_all(ge7_word const &word, u16 pc, int *act, u16 *tgt);
 	void re3_write(unsigned reg, u32 data);
-	void re3_fill(u32 color);
 	void re3_fill_fixed(u32 color);
 	void re3_triangle();
 	void hq_slot(u32 w);
@@ -233,7 +232,6 @@ private:
 	u32 re3_rgb_pixel(u32 r, u32 g, u32 b, int x, int y) const;
 	// the IRIX HQ2 microcode is loaded (its first attribute routine is at
 	// 0x304): the PROM's and the diagnostics' drawing take other RE3 paths
-	bool irix_ucode() const { return m_hq[0] == 0x304; }
 	// the caller description for a log line, built only when a log is open
 	std::string log_context() const { return machine().allow_logging() ? machine().describe_context() : std::string(); }
 	void ge_flush(unsigned ge);
@@ -253,7 +251,8 @@ private:
 	void re3_gl_plot(int x, int y);
 	void re3_unpack(u32 px, u32 &r, u32 &g, u32 &b) const;
 	u32 re3_blend(const u32 &px, u32 src) const;
-	void re3_pattern(u32 bits);
+	void re3_data_word(u32 data);
+	void re3_command(u32 data);
 	void re3_put(u32 &px, u32 src);
 	void re3_put_pixel(u32 &px, u32 src);
 	u32 re3_dma_word(u32 data);
@@ -383,7 +382,6 @@ private:
 	bool m_hq_movedrun;               // a MOVE since then
 	bool m_hq_bcastflag;              // a one-shot flag set since the broadcast was armed, in this token
 	bool m_hq_bcastagain;             // the repeat flag (0x88) set since the broadcast was armed, in this token
-	int m_re3_patshift = 0;           // a GE-placed one-bit pattern's one-pixel left/down shift (0 or 1)
 	bool m_hq_newflag;                // a one-shot flag (0x89-0x8f) written right after an arming control, since the last dispatch
 	u16 m_hq_vtxdisp;                 // the routine of the last vertex dispatch (control 0x70)
 	u8 m_hq_rot;                      // the GE rotator: the GE MOVEs go to
@@ -593,9 +591,10 @@ private:
 	s32 m_re3_apix = -1;              // the pixel's interpolated alpha (8.11), -1 for 2.03
 	s32 m_re3_zval = 0;               // its depth
 	bool has_zbuffer() const { return m_board == BOARD_XSZ || m_board == BOARD_XS24Z || m_board == BOARD_XZ || m_board == BOARD_ELAN || m_board == BOARD_EXTREME; }
-	bool m_re3_armed;                 // a span command waits for its colour
-	bool m_re3_line;                  // a line span command waits for its end (1.02)
-	bool m_re3_tri = false;            // a GL triangle waits for its last write (2.10)
+	bool m_re3_wait = false;          // a command waits for the write that starts it
+	u32 m_re3_cmd = 0;                // the last command (2.1f)
+	bool m_re3_xfer = false;          // the command came under a host transfer mode
+	bool m_re3_first = false;         // no write since the command
 	u32 m_re3_gl0[2] = {}, m_re3_gl2[2] = {}; // the first and last writes to 1.00 and 1.02 since the last command
 	u32 m_re3_glc = 0;                  // the second write to 1.00 (a line's minor start)
 	u32 m_re3_glxa = 0;                 // the last 1.00 before a line's end coordinates
@@ -625,7 +624,7 @@ private:
 	bool m_hq_skipdata = false;       // a token ended before its trailing data word arrived
 	int m_re3_x;                      // next image column
 	int m_re3_byte;                   // first pixel byte of the next image word
-	bool m_re3_count_next = false;    // the next 2.1e is a row count (IRIX)
+	bool m_re3_count_next = false;    // the next 2.1e is the data's count
 	bool m_dma_active;                // a DMA span is open
 	bool m_dma_fresh = false;         // no pixel through it yet: coordinate writes still place it
 	u32 m_ls_pos = 0;                 // GL line stipple: pixels into the pattern

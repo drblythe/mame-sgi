@@ -283,21 +283,23 @@ inline bool f_isfloat_op(unsigned op)
  * IRIX microcode's (v ^ 0x800) * 0x800, whose upper bits are left over).
  * A value that isn't a plausible coordinate as a float is fixed point.
  *
- * The IRIX microcode's primitives (rows count up the screen, row = 1023 -
- * X's y; window origin from the GE context):
- *   rectangle  2.1f = 0, 1.01 x end, 1.03 = 1.04 bottom edge, 1.05 top
- *              row, 1.00 x start last, which fills; x in [1.00, 1.01),
- *              rows in (1.04, 1.05]
+ * The primitives (rows count up the screen, row = 1023 - X's y; window
+ * origin from the GE context); each starts with the write after its
+ * command (re3_write):
+ *   rectangle  1.00 / 1.01 x start / end, 1.03 = 1.04 bottom edge,
+ *              1.05 top row, 2.1f = 0 (X sends 1.00 after it, the
+ *              textport its colour 2.00); x in [1.00, 1.01), rows in
+ *              (1.04, 1.05]
  *   pattern    3.07 = 0x18fc18, the rectangle registers, 2.1f = 0, then
- *              2.1e = row count, then the rows to 2.1e (16-bit, MSB left)
+ *              2.1e = row count, then the rows to 2.1e or 0.00 (MSB left)
  *   image      2.1f = 1, 2.0b = 1, 3.07 = 0x188010 + pixel phase in bits
  *              11-10, 1.00/1.01 x start/end + 0.5 as floats, 1.05 top
  *              row, 1.04 bottom edge, 2.1f = 0, then 2.1e = word count and
  *              the words: four 8-bit pixels each, the first in bits 31-24,
  *              each row starting at the phase byte of a new word
  *   span       1.00 x, 1.01 row, 0.00/0.08 x/row step (0x8000 = 1), 1.02
- *              the end on the major axis, 2.1f = 2; the first write to
- *              1.00 or 1.02 after the command starts it (lines, span lists)
+ *              the end on the major axis, 2.1f = 2 (lines, span lists,
+ *              points)
  *   tile       a DMA span (2.1f = 0x200000) fed by the GE's tile funnel
  */
 // a GE value: a float (exponent bits set), or zero, the same in every
@@ -449,7 +451,6 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_bcastflag));
 	save_item(NAME(m_hq_bcastagain));
 	save_item(NAME(m_hq_newflag));
-	save_item(NAME(m_re3_patshift));
 	save_item(NAME(m_hq_vtxdisp));
 	save_item(NAME(m_hq_rot));
 	save_item(NAME(m_hq_rotbase));
@@ -467,10 +468,11 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_sp));
 	save_item(NAME(m_hq_ram));
 	save_item(NAME(m_re3));
-	save_item(NAME(m_re3_armed));
+	save_item(NAME(m_re3_wait));
+	save_item(NAME(m_re3_cmd));
+	save_item(NAME(m_re3_xfer));
+	save_item(NAME(m_re3_first));
 	save_item(NAME(m_re3_coords));
-	save_item(NAME(m_re3_tri));
-	save_item(NAME(m_re3_line));
 	save_item(NAME(m_re3_rows));
 	save_item(NAME(m_re3_stipple));
 	save_item(NAME(m_re3_stip_pos));
@@ -587,14 +589,15 @@ void sgi_gr2_device::device_reset()
 	// the screen masks start at the whole screen (the PROM's INIT values)
 	m_re3[RE3_SCRMASK_X] = 1279 << 11;
 	m_re3[RE3_SCRMASK_Y] = 1023 << 10;
-	m_re3_armed = false;
+	m_re3_wait = false;
+	m_re3_cmd = 0;
+	m_re3_xfer = false;
+	m_re3_first = false;
 	m_re3_coords = 0;
-	m_re3_tri = false;
 	m_re3_rows = 0;
 	std::fill(std::begin(m_re3_stipple), std::end(m_re3_stipple), ~u32(0));
 	m_re3_stip_pos = 0;
 	m_re3_image = false;
-	m_re3_line = false;
 	m_re3_x = 0;
 	m_re3_byte = 0;
 	m_re3_y = 0;
@@ -1548,11 +1551,11 @@ void sgi_gr2_device::hq_ctx_load(u32 const *img)
 	}
 }
 
-// the kernel's context swap token (IRIX) at the FIFO's head while another
+// the kernel's context swap token (0x1f0) at the FIFO's head while another
 // routine runs
 bool sgi_gr2_device::hq_swap_head() const
 {
-	return !m_fifo.empty() && (m_fifo.front().first & 0x1ff) == 0x1f0 && m_hq_token != 0x1f0 && irix_ucode();
+	return !m_fifo.empty() && (m_fifo.front().first & 0x1ff) == 0x1f0 && m_hq_token != 0x1f0;
 }
 
 // a word that would read or step past a FIFO word stops before the swap
@@ -4152,47 +4155,34 @@ void sgi_gr2_device::ge_step_all(ge7_word const &word, u16 pc, int *act, u16 *tg
 
 /*
  * An RE3 register write (reg = group << 5 | register, enum re3_reg). The
- * set-up registers are buffered; a command (CMD) arms an operation and a
- * later write starts it: a rectangle by its last coordinate, a triangle by
- * the last set-up write (DROW1_ZHI), a span by XA or XC, a GL line or point by the write after the
- * command. Under the PROM a span fills when its colour (RED) follows.
+ * set-up registers are buffered; a command (CMD) names the operation and
+ * a write after it starts it, applied first: a line, point or span the
+ * first write (its last colour component, a step, its end or start
+ * coordinate); a triangle its last set-up write (DROW1_ZHI; the depth
+ * set-up can follow the command); a rectangle the first write after the
+ * command (its last coordinate, its colour or alpha) when 1.00, 1.01 and
+ * 1.03-1.05 have all been written since the last operation, unless that
+ * write is DROW_ZLO (the close pair 2.1f = 0, 2.0b = 0, and a Z-buffered
+ * triangle's depth set-up after its command). A DMA
+ * command starts at once, and under a host transfer mode (3.07 bits
+ * 20-19) a rectangle takes its words from the data port instead.
  */
 void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 {
 	unsigned const group = reg >> 5;
 	LOGMASKED(LOG_RE3, "re3 %u.%02x = 0x%08x\n", group, reg & 31, data);
 
-	if (group == 0)
+	m_re3[reg] = data;
+
+	// the data port: after a command's count in 2.1e, its words arrive
+	// through 2.1e (patterns, images) or 0.00 (the textport's glyph rows,
+	// stipple RAM loads)
+	if (reg == RE3_DXA && m_re3_rows > 0)
 	{
-		// the PROM's pattern rows; IRIX writes the line steps here (0.00 x,
-		// 0.08 rows)
-		m_re3[reg] = data;
-		// a stipple RAM load (3.07 bits 1-0 = 3): the words after the count
-		if (reg == RE3_DXA && re3_stipple_load() && m_re3_rows > 0)
-		{
-			m_re3_stipple[m_re3_stip_pos++ & 31] = data;
-			m_re3_rows--;
-			return;
-		}
-		if (irix_ucode())
-		{
-			// the write after a GL line's command starts it, a step too
-			// (the 2D lines' 0x3823 branch writes 0.08 after the command)
-			if (m_re3_glline)
-			{
-				m_re3_glline = false;
-				re3_gl_line(false, data);
-			}
-			return;
-		}
-		if (reg == RE3_DXA)
-			re3_pattern(data);
-		else
-			LOGMASKED(LOG_UNKNOWN, "re3 %u.%02x = 0x%08x\n", group, reg & 31, data);
+		re3_data_word(data);
 		return;
 	}
 
-	m_re3[reg] = data;
 	// any line-style write starts its pattern from the beginning (OpenGL
 	// rewrites it at every GL_LINES segment and at the start of a strip or
 	// loop, never in between)
@@ -4207,15 +4197,23 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 		m_dma_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
 	}
 
-	// a GL line or point: its coordinates come before the command (2.1f =
-	// 2) and its colour's last component after it; that write draws it
-	if (m_re3_glline && reg != RE3_CMD)
+	// the write after a line command (or a GL point's) starts it
+	bool start = false;
+	if (m_re3_wait && reg != RE3_CMD && (m_re3_glline || (m_re3_cmd & 3) == 2))
 	{
-		m_re3_glline = false;
-		// (the write after the command still sets the line up: a new minor
-		// start in 1.00 places it)
-		re3_gl_line(reg == RE3_XA, data);
+		m_re3_wait = false;
+		if (m_re3_glline)
+		{
+			// a GL line or point: its coordinates came before the command
+			// as floats (the write after it still sets the line up: a new
+			// minor start in 1.00 places it)
+			m_re3_glline = false;
+			re3_gl_line(reg == RE3_XA, data);
+		}
+		else
+			start = true;
 	}
+
 	if (reg == RE3_XA)
 	{
 		// the last x start before the end coordinates (the 2D lines' x0;
@@ -4245,191 +4243,138 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 		// x1, y1); the transformed lines write it after x1, y-major only
 		m_re3_gl1first = !m_re3_gln2;
 	}
-
-	// a write to the mode registers (3.04, 3.07) sets up another operation:
-	// a span command still waiting for its start is dropped (the context
-	// switch's register writes after a GL line command)
-	if (reg == RE3_LINEMODE || reg == RE3_XFERMODE)
-		m_re3_line = false;
-
-	// an IRIX span: the first write to x start (1.00) or the end (1.02)
-	// after the command (2.1f = 2) starts it (lines write 1.02 last, the
-	// span list 1.00)
-	if ((reg == RE3_XA || reg == RE3_XC) && m_re3_line)
-	{
-		// X's spans are fixed point; a GE float here belongs to a GL line
-		// (the next one's set-up, or a new start for the wide-line passes)
-		// and leaves its state alone
-		m_re3_line = false;
-		if (!re3_from_ge(data))
-		{
-			re3_line_fixed();
-			m_re3_gln0 = m_re3_gln2 = 0;
-			m_re3_gl1 = false;
-		}
-	}
-
-	// the IRIX rectangle fill: armed by the command (2.1f = 0), started by
-	// the write that completes the rectangle (1.00, 1.01, 1.03, 1.04, 1.05)
-	// since the last operation; X writes x start (1.00) after the command,
-	// GL y top (1.05); not in the one-bit pattern mode (3.07 bits 4-3 = 3)
 	if (group == 1)
-	{
 		m_re3_coords |= 1U << (reg & 31);
-	}
-	if (group == 1 && reg != RE3_XC && (m_re3_coords & RE3_RECT) == RE3_RECT && m_re3_armed && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) != 3 && irix_ucode())
+
+	if (start)
 	{
-		m_re3_coords = 0;
-		m_re3_tri = false;
-		re3_fill_fixed(re3_colour());
-		m_re3_armed = false;
+		if ((m_re3_cmd & 3) == 2)
+		{
+			// a fixed-point line, point or span (X, the textport); GE floats
+			// in its coordinates belong to a GL line's set-up (the wide-line
+			// passes' new starts) and leave this one's state alone
+			if (re3_is_fixed(m_re3[RE3_XA]) && re3_is_fixed(m_re3[RE3_XC]))
+			{
+				re3_line_fixed();
+				m_re3_gln0 = m_re3_gln2 = 0;
+				m_re3_gl1 = false;
+			}
+		}
+	}
+	else if (m_re3_wait && reg != RE3_CMD && !m_re3_glline && (m_re3_cmd & 3) < 2)
+	{
+		bool const first = m_re3_first;
+		m_re3_first = false;
+		if (reg == RE3_DROW1_ZHI)
+		{
+			m_re3_wait = false;
+			m_re3_coords = 0;
+			re3_triangle();
+		}
+		else if (first && !(m_re3_cmd & 3) && !m_re3_xfer && (m_re3_coords & RE3_RECT) == RE3_RECT && reg != RE3_DROW_ZLO)
+		{
+			m_re3_wait = false;
+			m_re3_coords = 0;
+			re3_fill_fixed(re3_colour());
+		}
 	}
 
-	if (group == 2)
+	if (reg == RE3_CMD)
+		re3_command(data);
+	else if (reg == RE3_DATA)
 	{
-		switch (reg)
+		// the first word after a command is the count (rows, or words), the
+		// rest are the data; the microcode writes a fixed number per block,
+		// and those past the count are ignored
+		if (m_re3_count_next)
 		{
-		case RE3_DROW1_ZHI:
-			// a GL triangle: the command (2.1f = 1) comes before the
-			// colour slopes, and this, the last write, starts it
-			if (m_re3_tri)
-			{
-				// (the command is used up: a 2.1f = 0 triangle no longer
-				// arms the rectangle fill)
-				m_re3_tri = false;
-				m_re3_armed = false;
-				m_re3_coords = 0;
-				re3_triangle();
-			}
-			break;
-		case RE3_CMD:
-			m_re3_tri = data <= 1 && irix_ucode();
-			if (data != 0)
-				m_re3_coords = 0;
-			m_re3_count_next = true;
-			m_re3_rows = 0;
-			m_re3_armed = data == 0;
-			// (a stipple RAM load uses command 2 too)
-			m_re3_line = data == 2 && !re3_stipple_load() && irix_ucode();
-			if (data != 2)
-				m_gl_saved = false;
-			// GL wrote the line's coordinates before the command, as floats
-			// (X's fixed-point ones that come before it belong to its last
-			// operation; its line takes the ones after the command)
-			m_re3_glline = m_re3_line && ((m_re3_gln0 && !re3_is_fixed(m_re3_gl0[1])) || (m_re3_gln2 && !re3_is_fixed(m_re3_gl2[1])));
-			// a GL point: command 0 after x - 0.5 (1.00), y (1.01) and
-			// x + 0.5 (1.02) as floats with no y range (1.03-1.05): a
-			// one-row span, drawn by the colour's last component after it
-			if (data == 0 && (m_re3_coords & 0x3f) == RE3_EDGES && m_re3_gl1 && !re3_is_fixed(m_re3_gl1v))
-			{
-				m_re3_glline = true;
-				m_re3_coords = 0;
-				m_re3_tri = false;
-				m_re3_armed = false;
-				m_re3_count_next = true;
-				m_re3_rows = 0;
-				m_re3_line = false;
-				break;
-			}
-			// a rectangle whose coordinates came first, from the GE (floats,
-			// or its float-to-fixed form: GL's big points and clears): the
-			// command completes it, as the last coordinate does when the
-			// command comes first (X, whose raw fixed-point coordinates
-			// before the command belong to its last operation); 1.02 belongs
-			// to a triangle, and a DMA write (3.07 bit 19: X's 8-bit images,
-			// GL's lrectwrite) brings its own pixels
-			if (data == 0 && (m_re3_coords & (RE3_RECT | RE3_EDGES)) == RE3_RECT && re3_from_ge(m_re3[RE3_XA]) && !BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_TOFB) && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) != 3 && irix_ucode())
-			{
-				m_re3_coords = 0;
-				m_re3_tri = false;
-				m_re3_armed = false;
-				re3_fill_fixed(re3_colour());
-				break;
-			}
-			if (m_re3_glline)
-				m_re3_line = false;
-			if (!m_re3_glline)
-				m_re3_gln0 = m_re3_gln2 = 0;
-			m_re3_gl1 = m_re3_glline && m_re3_gl1;
-			if (BIT(data, 21))
-			{
-				// DMA span, direction from the mode register
-				m_dma_active = true;
-				m_dma_write = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_TOFB);
-				// the host pixel size (3.07 bits 4-3: 0 32 bits, a pixel a
-				// word, as in the PROM's DMA test and GL lrectread; 1 16
-				// bits, two a word, GL rectread; 2 8 bits, four a word, X
-				// images and readback; 3 one bit, the patterns) is latched
-				// at the span's start: the IRIX host readback (token 0x152)
-				// resets the mode before the host reads
-				m_dma_ppw = 1 << BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2);
-				m_dma_mono = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) == 3;
-				if (m_dma_mono)
-					m_dma_ppw = 1;
-				// the first pixel's byte in the word (bits 11-10), or bit
-				// (bits 14-10) for patterns
-				m_dma_phase = m_dma_mono ? BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 5) : BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 2) * m_dma_ppw / 4;
-				m_dma_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
-				m_dma_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
-				m_dma_fresh = true;
-				LOGMASKED(LOG_RE3, "re3 dma %s from %d,%d\n", m_dma_write ? "write" : "read", m_dma_x, m_dma_y);
-			}
-			break;
-		case RE3_DATA:
-			m_re3_armed = false;
-			m_re3_coords = 0;
-			if (irix_ucode())
-			{
-				// IRIX: the row count (the first write after a command), then
-				// the rows themselves, top down; the microcode writes a fixed
-				// number per block, and those past the count are ignored
-				// (X sends fixed-point coordinates, GL's lrectwrite floats)
-				if (m_re3_count_next)
-				{
-					m_re3_count_next = false;
-					// without 3.07 bit 19 (to the frame buffer) the words
-					// draw nothing: OpenGL's glBitmap follows its rows with a
-					// span command, 3.07 = 0x8000 and sixteen more words
-					m_re3_rows = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_TOFB) ? int(data) : 0;
-					m_re3_stip_pos = 0;
-					m_re3_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
-					// an image (host to frame buffer): 3.07 bits 4-3 give the
-					// host pixel size (0 32-bit, 1 16-bit, 2 8-bit, 3 one bit:
-					// a pattern); the count is in words, each row padded to
-					// whole words
-					m_re3_image = (m_re3[RE3_XFERMODE] & 0x180000) == 0x180000 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) != 3;
-					m_re3_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
-					// a one-bit pattern placed by the GE (IRIS GL glyphs, float
-					// x and row top) starts one pixel left of and one below
-					// the pixel-centre rule spans use: the Indy draws IRIS GL
-					// text there, whether x is a whole number (cmov2i in an
-					// ortho2 window, 111.0 -> column 110) or a pixel centre
-					// (25.5 -> 25); X's fixed-point glyphs are not moved
-					m_re3_patshift = !m_re3_image && !re3_is_fixed(m_re3[RE3_XA]) && m_re3_rows > 0;
-					m_re3_x -= m_re3_patshift;
-					m_re3_y -= m_re3_patshift;
-					m_re3_byte = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 2);
-				}
-				else if (m_re3_rows > 0)
-				{
-					if (m_re3_image)
-						re3_image_fixed(data);
-					else
-						re3_pattern_fixed(data);
-				}
-				break;
-			}
-			m_re3_rows = int(data);
+			m_re3_count_next = false;
+			// without 3.07 bit 19 (to the frame buffer) the words draw
+			// nothing: OpenGL's glBitmap follows its rows with a span
+			// command, 3.07 = 0x8000 and sixteen more words
+			m_re3_rows = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_TOFB) ? int(data) : 0;
+			m_re3_stip_pos = 0;
 			m_re3_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
-			break;
-		case RE3_RED:
-			// the PROM's fill starts on the colour; IRIX's on x start (above),
-			// and it leaves the command armed after images
-			if (m_re3_armed && !irix_ucode())
-				re3_fill(data >> 11);
-			m_re3_armed = false;
-			break;
+			// an image (host to frame buffer): 3.07 bits 4-3 give the host
+			// pixel size (0 32-bit, 1 16-bit, 2 8-bit, 3 one bit: a
+			// pattern); the count is in words, each row padded to whole
+			// words
+			m_re3_image = (m_re3[RE3_XFERMODE] & 0x180000) == 0x180000 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) != 3;
+			m_re3_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+			m_re3_byte = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 2);
 		}
+		else if (m_re3_rows > 0)
+			re3_data_word(data);
+	}
+}
+
+// a word through the data port: a stipple RAM word (3.07 bits 1-0 = 3), an
+// image word or a pattern row
+void sgi_gr2_device::re3_data_word(u32 data)
+{
+	if (re3_stipple_load())
+	{
+		m_re3_stipple[m_re3_stip_pos++ & 31] = data;
+		m_re3_rows--;
+	}
+	else if (m_re3_image)
+		re3_image_fixed(data);
+	else
+		re3_pattern_fixed(data);
+}
+
+// a command (2.1f): bits 1-0 the shape (0 rectangle, 1 triangle, 2 line,
+// point or span), bit 21 DMA
+void sgi_gr2_device::re3_command(u32 data)
+{
+	m_re3_cmd = data;
+	m_re3_count_next = true;
+	m_re3_rows = 0;
+	if (data != 2)
+		m_gl_saved = false;
+	// a DMA command starts at once; under a host transfer mode (3.07 bits
+	// 20-19) a rectangle takes its words from the data port, and a line
+	// command loading the stipple RAM draws nothing
+	m_re3_xfer = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_TOFB) && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_DMA);
+	m_re3_wait = !BIT(data, 21) && !(data == 2 && re3_stipple_load());
+	m_re3_first = true;
+	// GL wrote the line's coordinates before the command, as floats (X's
+	// and the textport's are fixed point)
+	m_re3_glline = m_re3_wait && data == 2 && ((m_re3_gln0 && !re3_is_fixed(m_re3_gl0[1])) || (m_re3_gln2 && !re3_is_fixed(m_re3_gl2[1])));
+	// a GL point: command 0 after x - 0.5 (1.00), y (1.01) and x + 0.5
+	// (1.02) as floats with no y range (1.03-1.05): a one-row span
+	if (m_re3_wait && data == 0 && (m_re3_coords & 0x3f) == RE3_EDGES && m_re3_gl1 && !re3_is_fixed(m_re3_gl1v))
+	{
+		m_re3_glline = true;
+		m_re3_coords = 0;
+		return;
+	}
+	if (data != 0)
+		m_re3_coords = 0;
+	if (!m_re3_glline)
+		m_re3_gln0 = m_re3_gln2 = 0;
+	m_re3_gl1 = m_re3_glline && m_re3_gl1;
+	if (BIT(data, 21))
+	{
+		// DMA span, direction from the mode register
+		m_dma_active = true;
+		m_dma_write = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_TOFB);
+		// the host pixel size (3.07 bits 4-3: 0 32 bits, a pixel a word, as
+		// in the PROM's DMA test and GL lrectread; 1 16 bits, two a word,
+		// GL rectread; 2 8 bits, four a word, X images and readback; 3 one
+		// bit, the patterns) is latched at the span's start: the IRIX host
+		// readback (token 0x152) resets the mode before the host reads
+		m_dma_ppw = 1 << BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2);
+		m_dma_mono = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) == 3;
+		if (m_dma_mono)
+			m_dma_ppw = 1;
+		// the first pixel's byte in the word (bits 11-10), or bit (bits
+		// 14-10) for patterns
+		m_dma_phase = m_dma_mono ? BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 5) : BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 2) * m_dma_ppw / 4;
+		m_dma_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+		m_dma_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
+		m_dma_fresh = true;
+		LOGMASKED(LOG_RE3, "re3 dma %s from %d,%d\n", m_dma_write ? "write" : "read", m_dma_x, m_dma_y);
 	}
 }
 
@@ -4675,37 +4620,21 @@ void sgi_gr2_device::re3_triangle()
 	}
 }
 
-void sgi_gr2_device::re3_fill(u32 color)
-{
-	int const x0 = std::max(0, int(std::ceil(re3_coord(m_re3[RE3_XA]))));
-	int const x1 = std::min(int(FB_WIDTH) - 1, int(std::floor(re3_coord(m_re3[RE3_XB]))));
-	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[RE3_YMID]))) + 1);
-	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[RE3_YTOP]))));
-	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
-
-	for (int y = y0; y <= y1; y++)
-		for (int x = x0; x <= x1; x++)
-		{
-			u32 &px = m_fb[y * FB_WIDTH + x];
-			re3_put(px, color);
-		}
-}
-
 /*
- * The IRIX microcode's rectangle (token 0x130, GE routine 0x8102): fixed
- * point, x start 1.00 and end 1.01; y negated, -y end in 1.03/1.04 and
- * -y start in 1.05, plus the window origin from the GE's context. Frame
- * buffer rows count up from the bottom, so row = 1023 + the RE3 y.
+ * A rectangle: x start 1.00 and end 1.01, rows in (1.04, 1.05] (X's token
+ * 0x130 sends y negated plus the window origin; frame buffer rows count up
+ * from the bottom, so row = 1023 + the RE3 y), as fixed point or GE floats.
  */
 void sgi_gr2_device::re3_fill_fixed(u32 color)
 {
-	// columns: GL's big points (plain floats, not FLAT) take
-	// [floor(x0), floor(x1)), which puts every point size on the OpenGL
-	// square (centres, corners, +0.25, +0.75); the host's pixels in the
-	// float-to-fixed form (x0 = n, x1 = n + 1/2048, token 0x02b) and the
-	// FLAT window clear take [ceil(x0), ceil(x1)). Fitted: no single rule
-	// fits all three producers
-	bool const point = !re3_is_fixed(m_re3[RE3_XA]) && !BIT(m_re3[RE3_MODE], RE3_MODE_FLAT);
+	// columns [ceil(x0), ceil(x1)): the textport's boxes (x1 + 1/2^23 of
+	// itself, so the last column is drawn), X, the FLAT window clear and the
+	// host's pixels in the float-to-fixed form (x0 = n, x1 = n + 1/2048,
+	// token 0x02b). GL's big points (plain floats, not FLAT, with SKIPLAST
+	// as every OpenGL set-up has it) take [floor(x0), floor(x1)), which puts
+	// every point size on the OpenGL square (centres, corners, +0.25,
+	// +0.75). Fitted: which state selects the second rule is not known
+	bool const point = !re3_is_fixed(m_re3[RE3_XA]) && !BIT(m_re3[RE3_MODE], RE3_MODE_FLAT) && BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_SKIPLAST);
 	double const xa = re3_coord(m_re3[RE3_XA]), xb = re3_coord(m_re3[RE3_XB]);
 	int const x0 = std::max(0, int(point ? std::floor(xa) : std::ceil(xa)));
 	int const x1 = std::min(int(FB_WIDTH) - 1, int(point ? std::floor(xb) : std::ceil(xb)) - 1);
@@ -4986,7 +4915,7 @@ void sgi_gr2_device::re3_line_fixed()
 	}
 }
 
-// an IRIX image word: four 8-bit pixels, the leftmost in bits 31-24; each
+// an image word: four 8-bit pixels, the leftmost in bits 31-24; each
 // row starts at the pixel phase (3.07 bits 11-10) of its first word, ends at
 // x end, and the next starts on the next word, one row down
 void sgi_gr2_device::re3_image_fixed(u32 pixels)
@@ -5033,7 +4962,7 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 	}
 }
 
-// an IRIX pattern word (mono image, text, stippled spans): 32 pixels, the
+// a pattern word (glyphs, mono images, stippled spans): 32 pixels, the
 // leftmost in bit 31, the current colour where a bit is set; a row wider
 // than 32 pixels takes several words, and the next word after the row's end
 // starts the row below
@@ -5042,12 +4971,12 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 	m_re3_rows--;
 	int const y = m_re3_y;
 	int const x0 = m_re3_x;
-	int const x1 = int(std::ceil(re3_coord(m_re3[RE3_XB]))) - 1 - m_re3_patshift;
+	int const x1 = int(std::ceil(re3_coord(m_re3[RE3_XB]))) - 1;
 	int const w = std::min(x1 - x0 + 1, 32);
 	m_re3_x += 32;
 	if (m_re3_x > x1)
 	{
-		m_re3_x = int(std::ceil(re3_coord(m_re3[RE3_XA]))) - m_re3_patshift;
+		m_re3_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
 		m_re3_y--;
 	}
 	if (y < 0 || y >= int(FB_HEIGHT) || w <= 0)
@@ -5076,31 +5005,6 @@ void sgi_gr2_device::re3_pattern_fixed(u32 bits)
 			continue;
 		u32 &px = m_fb[y * FB_WIDTH + x];
 		re3_put(px, BIT(bits, 31 - i) ? color : m_re3[RE3_BGCOLOR]);
-	}
-}
-
-void sgi_gr2_device::re3_pattern(u32 bits)
-{
-	if (m_re3_rows <= 0)
-		return;
-	m_re3_rows--;
-
-	int const y = m_re3_y--;
-	int const x0 = int(std::ceil(re3_coord(m_re3[RE3_XA])));
-	int const x1 = int(std::ceil(re3_coord(m_re3[RE3_XB]))) - 1;
-	int const w = x1 - x0 + 1;
-	if (y < 0 || y >= int(FB_HEIGHT) || w <= 0 || w > 32)
-		return;
-
-	u32 const color = m_re3[RE3_PATCOLOR];
-	LOGMASKED(LOG_RE3, "re3 row %d-%d,%d bits 0x%08x colour %u\n", x0, x1, y, bits, color);
-	for (int i = 0; i < w; i++)
-	{
-		int const x = x0 + i;
-		if (x < 0 || x >= int(FB_WIDTH) || !BIT(bits, 31 - i))
-			continue;
-		u32 &px = m_fb[y * FB_WIDTH + x];
-		re3_put(px, color);
 	}
 }
 
