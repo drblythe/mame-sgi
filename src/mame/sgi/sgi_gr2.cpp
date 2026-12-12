@@ -2514,8 +2514,11 @@ void sgi_gr2_device::ge_pass(u8 const *order, unsigned n, u16 pc, bool armed)
 	for (u8 const i : m_pass_mask)
 	{
 		ge7_state &g = m_ge[i];
-		// the vertex sort mode lasts for the routine
+		// the vertex sort mode lasts for the routine, and so does the
+		// triangle sort's pair toggle (0x6b with D58): carried over, a second
+		// run of the IDE SPFCOND routines read the other slot pair
 		g.sort_mode = 0;
+		g.vswap = 0;
 		g.qsort = g.tsort = false;
 		g.tsort_stack.clear();
 		g.ptr_stack.clear();
