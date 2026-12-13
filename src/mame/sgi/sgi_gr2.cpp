@@ -2985,9 +2985,16 @@ void sgi_gr2_device::hq_latch_start()
 // neighbour. The lit-mesh flush's fill loop flags the GEs from the newest
 // vertex's successor to the rotator's wrap and gives one such control per
 // flagged GE, so the slots that GE received over the ring reach GE 0, where
-// the rotator starts again
+// the rotator starts again. Only the mesh routine's exchange window moves:
+// the RAM2/RAM1 words routine 0x7602 receives over the ring (31 data words),
+// one ring link per control. What carries them on the board is not known;
+// this states what moves, when and how far.
 void sgi_gr2_device::hq_handover()
 {
+	static constexpr u8 win2[] = { 0x03, 0x04, 0x05, 0x06, 0x0a, 0x10, 0x11, 0x12, 0x13,
+		0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f };
+	static constexpr u8 win1[] = { 0x03, 0x04, 0x05, 0x06, 0x0a, 0x10,
+		0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f };
 	u32 r1[8][32], r2[8][32];
 	u8 from = 0;
 	for (unsigned i = 0; i < ges(); i++)
@@ -3004,8 +3011,10 @@ void sgi_gr2_device::hq_handover()
 		if (!BIT(from, i))
 			continue;
 		ge7_state &d = m_ge[(i + 1) % ges()];
-		std::copy_n(r1[i], 32, d.ram1);
-		std::copy_n(r2[i], 32, d.ram2);
+		for (u8 a : win1)
+			d.ram1[a] = r1[i][a];
+		for (u8 a : win2)
+			d.ram2[a] = r2[i][a];
 	}
 }
 
