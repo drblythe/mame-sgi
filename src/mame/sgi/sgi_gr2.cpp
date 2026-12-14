@@ -1836,14 +1836,14 @@ void sgi_gr2_device::hq_run_tokens()
 			// the quad strip's dispatch after a pair's first vertex (a slot
 			// step without the GE step) does nothing: the second vertex goes
 			// to the same GE, whose vertex dispatch draws the quad
-			if ((m_hq_ctl & 0x90) == 0x90 && !(m_hq_ctl & 0x60))
+			if ((m_hq_ctl & (HQCTL_SLOT0 | HQCTL_SLOT1)) == (HQCTL_SLOT0 | HQCTL_SLOT1) && !(m_hq_ctl & (HQCTL_GESTEP | HQCTL_CTRSTEP)))
 				continue;
 			m_hq_chunk = false;
 			u8 order[8];
 			unsigned n = 0;
 			bool armed = true;
 			// a vertex dispatch: control 0x70 (slot step and next GE)
-			if ((m_hq_ctl & 0x70) == 0x70)
+			if ((m_hq_ctl & (HQCTL_SLOT0 | HQCTL_GESTEP | HQCTL_CTRSTEP)) == (HQCTL_SLOT0 | HQCTL_GESTEP | HQCTL_CTRSTEP))
 				m_hq_vtxdisp = u16(w);
 			// a repeat - the routine last dispatched in this token, or the
 			// last vertex routine - with no RAM0 data since (a token that
@@ -2109,7 +2109,7 @@ void sgi_gr2_device::hq_run_tokens()
 					// goes to the GE last loaded: OpenGL's texture span sets
 					// 0x8f for the batch's last GE when the rotator wraps, and
 					// that GE stores the next span x
-					u8 const ftg = (dst > HQS_CFLAG && dst < HQS_CFLAG + 8 && (m_hq_ctl & 0x1800) && !BIT(w, 14))
+					u8 const ftg = (dst > HQS_CFLAG && dst < HQS_CFLAG + 8 && (m_hq_ctl & (HQCTL_B11 | HQCTL_ALL)) && !BIT(w, 14))
 						? u8(1U << m_hq_lastload) : tg;
 					hq_flag_write(ftg, dst, v);
 					// a one-shot flag (0x89-0x8f: set for the next dispatch,
@@ -2125,7 +2125,7 @@ void sgi_gr2_device::hq_run_tokens()
 					// re-dispatch below: the mesh's hand-over.)
 					// a one-shot flag right after an arming control makes a
 					// repeated dispatch new work
-					if (dst > HQS_CFLAG && dst < HQS_CFLAG + 8 && (m_hq_ctl & 0x1800))
+					if (dst > HQS_CFLAG && dst < HQS_CFLAG + 8 && (m_hq_ctl & (HQCTL_B11 | HQCTL_ALL)))
 						m_hq_newflag = true;
 					if (dst >= HQS_CFLAG && dst < HQS_CFLAG + 8)
 					{
@@ -2165,7 +2165,7 @@ void sgi_gr2_device::hq_run_tokens()
 			// clear of their own (the cmov routine 0x5f04, the lines 0x3802
 			// and 0x3c02) are started with it, and the cmov routine leaves
 			// them set when it skips a point outside the viewport
-			if (BIT(w, 9))
+			if (w & HQCTL_CLIPCLR)
 				for (unsigned i = 0; i < ges(); i++)
 				{
 					m_ge[i].cor = m_ge[i].ccv = m_ge[i].ccn = 0;
@@ -2173,20 +2173,20 @@ void sgi_gr2_device::hq_run_tokens()
 				}
 			// bits 0x400 and 0x800 start the latched pass; 0x800 is also one
 			// hand-over step (hq_handover)
-			if ((w & 0xc00) && m_latch_pc >= 0)
+			if ((w & (HQCTL_GO | HQCTL_B11)) && m_latch_pc >= 0)
 			{
 				hq_latch_start();
 				if (m_ge_susp)
 					return; // this word again once the pass is done
 			}
-			if (w & 0x800)
+			if (w & HQCTL_B11)
 				hq_handover();
 			// control bits: bit 0 sets finish flag 2 (the routines the host
 			// waits for end with it: 0x401, 0x41f, 0x601, or 0x600 then
 			// 0x001)
-			if (BIT(w, 0))
+			if (w & HQCTL_SETFIN2)
 				m_fin2_req = true;
-			if (BIT(w, 15) && !m_hq_attr_run)
+			if ((w & HQCTL_ATTRSEQ) && !m_hq_attr_run)
 			{
 				// the attribute sequence: the routine of every active
 				// attribute (HQ register 0x180 + k), from attribute jump
@@ -2202,7 +2202,7 @@ void sgi_gr2_device::hq_run_tokens()
 				m_hq_attr_ret = m_hq_pc + 1 + 8 * m_hq_vc;
 				m_hq_attr_ctl = w;
 			}
-			if (BIT(w, 15) || BIT(w, 16))
+			if (w & (HQCTL_ATTRSEQ | HQCTL_ATTREND))
 			{
 				// (bit 16 outside a sequence does nothing)
 				if (!m_hq_attr_run)
@@ -2283,16 +2283,16 @@ unsigned sgi_gr2_device::hq_slot_base() const
 
 void sgi_gr2_device::hq_slot(u32 w)
 {
-	if ((w & 0x90) == 0x90)
+	if ((w & (HQCTL_SLOT0 | HQCTL_SLOT1)) == (HQCTL_SLOT0 | HQCTL_SLOT1))
 	{
 		m_hq_vc = std::min(m_hq_vc + 1, 4U);
 		m_hq_rel = hq_slot_base();
 	}
-	else if (BIT(w, 2))
+	else if (w & HQCTL_EMPTY)
 		m_hq_vc = m_hq_rel = 0;
-	else if (BIT(w, 4) && !(w & 0x60))
+	else if ((w & HQCTL_SLOT0) && !(w & (HQCTL_GESTEP | HQCTL_CTRSTEP)))
 		m_hq_rel = 0; // (not with the GE step bits: the strip vertices' 0x70 keeps slot 1)
-	else if (BIT(w, 7))
+	else if (w & HQCTL_SLOT1)
 	{
 		// bit 7 alone: slot 1, or the next slot right after a full
 		// 16-word load with no dispatch since (OpenGL's pixel rows: token
@@ -2302,9 +2302,9 @@ void sgi_gr2_device::hq_slot(u32 w)
 		m_hq_rel = (m_hq_chunk && m_hq_rel >= 0x20) ? std::min<unsigned>(m_hq_rel + 0x20, 0x60) : 0x20;
 		m_hq_chunk = false;
 	}
-	else if (BIT(w, 2))
+	else if (w & HQCTL_EMPTY)
 		m_hq_rel = 0;
-	if ((w & 0x100100) == 0x100100)
+	if ((w & (HQCTL_FREESLOT | HQCTL_B20)) == (HQCTL_FREESLOT | HQCTL_B20))
 		m_hq_rel = hq_slot_base();
 }
 
@@ -3138,9 +3138,9 @@ void sgi_gr2_device::hq_ram0_write(u8 mask, unsigned a, u32 v)
 // jump while not wrapped)
 void sgi_gr2_device::hq_rotator(u32 w)
 {
-	if (w & 0x1800)
+	if (w & (HQCTL_B11 | HQCTL_ALL))
 		m_hq_bcast = true;
-	if (BIT(w, 1))
+	if (w & HQCTL_GERESET)
 	{
 		// control bit 1 puts the rotator back at GE 0: the per-GE loops of
 		// the diagnostics start with control 0x1f (IDE GECTR, ATTR visit
@@ -3156,15 +3156,15 @@ void sgi_gr2_device::hq_rotator(u32 w)
 	// count, else the HQ pads the rest with zero segments drawn at the window
 	// origin; the point and primitive tokens' 0x1c waits for their batch
 	// start at the wrap, where the pointer is back at GE 0 already
-	if (BIT(w, 3))
+	if (w & HQCTL_REWIND)
 		m_hq_rewind = true;
-	if ((w & 0xc00) && m_hq_rewind)
+	if ((w & (HQCTL_GO | HQCTL_B11)) && m_hq_rewind)
 	{
 		m_hq_rewind = false;
 		m_hq_rot = 0;
 		m_hq_rotbase = 0;
 	}
-	if (BIT(w, 5))
+	if (w & HQCTL_GESTEP)
 	{
 		m_hq_rot = (m_hq_rot + 1) % ges();
 		m_hq_wrapped = m_hq_rot == 0;

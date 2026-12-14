@@ -418,6 +418,28 @@ private:
 		HQS_ACT_ATTR   = 0x180, // to 0x18f
 		HQS_CUR_ATTR   = 0x190, // to 0x19f
 		HQS_FLAG_REG   = 0x1a0, // to 0x1af
+		HQS_CMD_STORE  = 0x1b3,
+	};
+	// HQ2 CTL instruction bits (instruction bits 20-0); several combine in one
+	// CTL instruction
+	enum : u32
+	{
+		HQCTL_SETFIN2  = 0x000001, // raise finish flag 2 at the routine end
+		HQCTL_GERESET  = 0x000002, // ge_ptr and ge_ctr back to GE 0
+		HQCTL_EMPTY    = 0x000004, // empty the vertex buffer
+		HQCTL_REWIND   = 0x000008, // ge_ptr back to GE 0 at the next go
+		HQCTL_SLOT0    = 0x000010, // vertex slot 0; with SLOT1: next slot
+		HQCTL_GESTEP   = 0x000020, // ge_ptr to the next GE
+		HQCTL_CTRSTEP  = 0x000040, // ge_ctr to the next GE
+		HQCTL_SLOT1    = 0x000080, // vertex slot 1; with SLOT0: next slot
+		HQCTL_FREESLOT = 0x000100, // with B20: the next free vertex slot
+		HQCTL_CLIPCLR  = 0x000200, // clear the GEs' clip outcodes
+		HQCTL_GO       = 0x000400, // start the pending pass
+		HQCTL_B11      = 0x000800, // unknown; the models start the pass and copy
+		HQCTL_ALL      = 0x001000, // the next pass runs every GE
+		HQCTL_ATTRSEQ  = 0x008000, // run the active attributes' routines
+		HQCTL_ATTREND  = 0x010000, // end of an attribute routine
+		HQCTL_B20      = 0x100000, // with FREESLOT: the next free slot
 	};
 	// GE7 sequencer control (word bits 25-22)
 	enum : u8
