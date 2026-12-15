@@ -3469,12 +3469,32 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	case 7: r = b ^ 0x80000000; nin = b >> 31; p = true; break;
 	case 10: case 11: case 30: case 31:                      // FMIN, FMAX, FMINABS, FMAXABS
 		{
-			double qa = f_special(a) ? 0.0 : f_value(a);
-			double qb = f_special(b) ? 0.0 : f_value(b);
-			if (aop >= 30)
+			// a denormal operand is ordered by its raw sign and magnitude
+			// bits, not flushed to zero: the large-polygon edge pass
+			// (0x207f) counts its vertices with FMIN on small integers
+			// (denormal floats) and leaves its loop on which operand passed
+			bool const den_a = !(a & 0x7f800000) && (a & 0x007fffff);
+			bool const den_b = !(b & 0x7f800000) && (b & 0x007fffff);
+			double qa, qb;
+			if ((den_a || den_b) && !f_special(a) && !f_special(b))
 			{
-				qa = std::fabs(qa);
-				qb = std::fabs(qb);
+				qa = double(a & 0x7fffffff);
+				qb = double(b & 0x7fffffff);
+				if (aop < 30)
+				{
+					if (BIT(a, 31)) qa = -qa;
+					if (BIT(b, 31)) qb = -qb;
+				}
+			}
+			else
+			{
+				qa = f_special(a) ? 0.0 : f_value(a);
+				qb = f_special(b) ? 0.0 : f_value(b);
+				if (aop >= 30)
+				{
+					qa = std::fabs(qa);
+					qb = std::fabs(qb);
+				}
 			}
 			p = (aop == 10 || aop == 30) ? (qb < qa) : (qb > qa);
 			r = p ? b : a;
