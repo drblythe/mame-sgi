@@ -1756,8 +1756,17 @@ void sgi_gr2_device::hq_run_tokens()
 			LOGMASKED(LOG_CE, "token 0x%03x\n", m_hq_token);
 		}
 
-		u32 const w = m_hqucode[m_hq_pc & 0x1fff];
-		unsigned const cls = BIT(w, 21, 3);
+		u32 w = m_hqucode[m_hq_pc & 0x1fff];
+		unsigned cls = BIT(w, 21, 3);
+		if (BIT(w, 18, 6) == 0x2c)
+		{
+			// 0xb0xxxx is a control word (bits 21 and 20 set): its bits
+			// 20-0 act as control bits. The quad strip's begin is 0xb00014
+			// (slot 0, empty), so a strip after one with an odd vertex count
+			// starts at slot 0 again
+			w = 0x800000 | BIT(w, 0, 21);
+			cls = 4;
+		}
 
 		// 0x100000 also ends the routine: in IRIX and the IDE it sits just
 		// before another token's entry point (0x641, 0x705; IDE 0x50b)
