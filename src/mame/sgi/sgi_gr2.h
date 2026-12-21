@@ -723,6 +723,9 @@ private:
 	u32 m_pass_snap[8] = {};          // each GE's GE bus two words earlier, at the start of the word
 	u8 m_ring_up[8] = {};             // each GE's ring input this word: the nearest driving GE upstream
 	bool m_ring_none = false;         // no GE drives the ring this word
+	u8 m_ring_drives = 0;             // the driving set m_ring_up was made for (0: none yet)
+	u8 m_pass_in = 0;                 // the GEs the pass started
+	u16 m_pass_wpc[2] = {};           // its last two words (the drive of the GEs outside it)
 	void funnel_tile();
 
 	// XMAP5s: identical copies (the board splits pixels among five)

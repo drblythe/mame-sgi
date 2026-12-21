@@ -467,6 +467,8 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_ring_keya));
 	save_item(NAME(m_ring_keyv));
 	save_item(NAME(m_ring_snap));
+	save_item(NAME(m_pass_in));
+	save_item(NAME(m_pass_wpc));
 	save_item(NAME(m_hq_pc));
 	save_item(NAME(m_hq_token));
 	save_item(NAME(m_hq_ret));
@@ -2467,6 +2469,7 @@ void sgi_gr2_device::ge_pass(u8 const *order, unsigned n, u16 pc)
 	u8 started = 0;
 	for (unsigned k = 0; k < n; k++)
 		started |= 1U << order[k];
+	m_pass_in = started;
 	m_ring_live = m_ring_livenext & started;
 	m_ring_seen &= ~started;
 	m_ring_livenext &= ~started;
@@ -2580,14 +2583,20 @@ void sgi_gr2_device::ge_pass_loop()
 				if (!BIT(m_ge[i].cflags, 26))
 					drives |= 1U << i;
 			m_ring_none = !drives;
-			if (drives)
-				for (unsigned i = 0; i < ges(); i++)
+			// (the table changes only with the driving set)
+			if (drives && drives != m_ring_drives)
+			{
+				m_ring_drives = drives;
+				unsigned const n = ges();
+				for (unsigned i = 0; i < n; i++)
 				{
-					unsigned k = 1;
-					while (!BIT(drives, (i + ges() - k) % ges()))
-						k++;
-					m_ring_up[i] = (i + ges() - k) % ges();
+					unsigned u = i;
+					do
+						u = u ? u - 1 : n - 1;
+					while (!BIT(drives, u));
+					m_ring_up[i] = u;
 				}
+			}
 		}
 
 		if (run.size() == 1)
@@ -2598,12 +2607,23 @@ void sgi_gr2_device::ge_pass_loop()
 		}
 		else
 			ge_step_all(w, pc, act, tgt);
-		// the GEs not executing still drive and receive the GE bus
+		// the GEs not executing still drive and receive the GE bus. A GE
+		// outside the pass drives no GE of this pass (only executing GEs
+		// drive the ring), so its drive is needed only from the pass's last
+		// two words, for the next pass: ge_pass_end sets it
 		bool const irx = w.flags & (ge7_word::RX1 | ge7_word::RX2);
+		m_pass_wpc[0] = m_pass_wpc[1];
+		m_pass_wpc[1] = pc;
 		for (unsigned i = 0; i < ges(); i++)
 		{
 			if (BIT(m_pass_run, i))
 				continue;
+			if (!BIT(m_pass_in, i))
+			{
+				if (irx)
+					ge_idle_rx(i, w);
+				continue;
+			}
 			ge7_state &g = m_ge[i];
 			u32 const dv = ge_drive(i, w);
 			if (irx)
@@ -2806,6 +2826,20 @@ void sgi_gr2_device::ge_pass_end()
 
 	m_pass_drv = -1;
 	m_pass_run = 0;
+	// the GEs outside the pass: their GE bus as the pass's last two words
+	// drove it (the words before are never read)
+	for (unsigned i = 0; i < ges(); i++)
+	{
+		if (BIT(m_pass_in, i))
+			continue;
+		ge7_state &g = m_ge[i];
+		if (m_pass_steps >= 2)
+			g.gbus[0] = ge_drive(i, m_gedecode[m_pass_wpc[0]]);
+		else if (m_pass_steps == 1)
+			g.gbus[0] = g.gbus[1];
+		if (m_pass_steps >= 1)
+			g.gbus[1] = ge_drive(i, m_gedecode[m_pass_wpc[1]]);
+	}
 	for (unsigned i = 0; i < ges(); i++)
 		ge_flush(i);
 	m_pass_on = false;
