@@ -192,14 +192,12 @@ private:
 	// HQ2 command engine, GE7s and RE3
 	void hq_run();
 	void hq_token_end();
-	void hq_repeat_skipped();
 	void hq_slot_status(u32 w);
-	void hq_early_slot_status();
 	void ge_decode(unsigned pc);
 	void ge_resume();
 	void ge_tsort_restore(ge7_state &g);
 	static constexpr u16 RE3_DMA_WORD = 0xffff; // a funnel word in a GE's RE3 buffer
-	void ge_pass(u8 const *order, unsigned n, u16 pc, bool armed);
+	void ge_pass(u8 const *order, unsigned n, u16 pc);
 	void ge_pass_loop();
 	void ge_pass_end();
 	u32 ge_drive(unsigned ge, ge7_word const &w) const;
@@ -207,15 +205,15 @@ private:
 	bool ge_drives(unsigned ge) const { return m_pass_drv < 0 || m_pass_drv == int(ge); }
 	void ge_re3(unsigned ge, u16 reg, u32 data);
 	void ge_re3_drain();
-	u32 ge_rx(unsigned ge, bool ram1, unsigned adr, u32 rx, bool &direct);
-	void hq_latch(u16 pc, u8 const *order, unsigned n, bool armed);
-	void hq_latch_start();
+	u32 ge_rx(unsigned ge, bool ram1, unsigned adr, u32 rx);
+	void hq_written(u8 mask);
+	void hq_dispatch(u16 pc);
+	void hq_start();
 	void hq_run_tokens();
 	void ge_time(size_t taken);
 	void fifo_irq_update();
 	unsigned fifo_count();
 	TIMER_CALLBACK_MEMBER(seq_done);
-	void hq_handover();
 	void hq_rotator(u32 w);
 	u8 hq_targets(u32 w) const { return BIT(w, 14) ? u8((1U << ges()) - 1) : u8(1U << m_hq_rot); }
 	void hq_ram0_write(u8 mask, unsigned a, u32 v);
@@ -376,28 +374,37 @@ private:
 	u32 m_hq_ctl;                     // the last control word's bits
 	u16 m_hq_disp;                    // the last dispatch's GE address
 	bool m_hq_moved;                  // a MOVE since the last dispatch
-	bool m_hq_data;                   // several GEs: RAM0 data moved since the last dispatch (not flags or the slot status)
-	u16 m_hq_lastrun;                 // the routine last dispatched
-	bool m_hq_lastrun_tok;            // ... and it was in the current token
 	bool m_hq_rewind;                 // control bit 3: rewind the GE pointer at the next start
 	bool m_hq_movedrun;               // a MOVE since then
-	bool m_hq_bcastflag;              // a one-shot flag set since the broadcast was armed, in this token
-	bool m_hq_bcastagain;             // the repeat flag (0x88) set since the broadcast was armed, in this token
-	bool m_hq_newflag;                // a one-shot flag (0x89-0x8f) written right after an arming control, since the last dispatch
-	u16 m_hq_vtxdisp;                 // the routine of the last vertex dispatch (control 0x70)
+	bool m_hq_bcastagain;             // the repeat flag (0x88) written since a control 0x1000/0x800, before the next dispatch
 	u8 m_hq_rot;                      // the GE rotator: the GE MOVEs go to
 	u8 m_hq_rotbase = 0;              // the rotator at the last 0x1000/0x800-armed dispatch (MOVE source 4 counts from it)
 	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)
-	bool m_hq_bcast;                  // control 0x1000/0x800: the next dispatch starts the loaded GEs
-	u8 m_hq_loaded;                   // GEs given RAM0 data since they last ran
+	bool m_hq_bcast;                  // a control 0x1000/0x800 since the last dispatch
 	u8 m_hq_lastload;                 // the GE last loaded alone
-	// the dispatch latch: a GE dispatch names its GEs, and the next control
-	// with bit 0x400 or 0x800, a dispatch of another routine or a RAM0 write
-	// to one of them starts them as one pass
-	int m_latch_pc = -1;              // the latched routine, or -1
-	u8 m_latch_order[8] = {};         // its GEs, in load order
+	// which GEs a start runs: the write mask W (the GEs given RAM0 data since
+	// the last dispatch, in write order), the dispatch latch (an address, its
+	// valid bit V and a mask), the every-GE mark E and the GE last written
+	u8 m_wr_order[8] = {};
+	unsigned m_wr_n = 0;
+	u8 m_latch_order[8] = {};
 	unsigned m_latch_n = 0;
-	bool m_latch_armed = false;       // they were loaded for it (not a broadcast)
+	u16 m_latch_pc = 0;
+	bool m_latch_valid = false;
+	bool m_hq_every = false;
+	u8 m_hq_lastwr = 0;
+	bool m_hq_reptake = false;        // the start takes its GEs' flag 0x88 (a skipped repeat)
+	// the GE-bus receive's per-GE live bit: SEEN is set by a GE's first HQ
+	// RAM0 data write since it last ran, LIVE_NEXT then takes the upstream
+	// GE's SEEN (a write of one address and value to several GEs, a
+	// broadcast, samples SEEN before it), and a start latches LIVE
+	u8 m_ring_seen = 0;
+	u8 m_ring_livenext = 0;
+	u8 m_ring_live = 0;
+	bool m_ring_keyed = false;
+	u8 m_ring_keya = 0;
+	u32 m_ring_keyv = 0;
+	u8 m_ring_snap = 0;
 	u16 m_hq_pc;
 	u16 m_hq_token;
 	u16 m_hq_ret[8];                  // HQ2 call stack
@@ -679,7 +686,6 @@ private:
 	u16 m_pass_pc = 0;
 	u8 m_pass_order[8] = {};          // its GEs, in load order (the first is the head)
 	unsigned m_pass_n = 0;
-	u8 m_pass_armed = 0;              // the GEs loaded with data for it
 	// a set of GEs (at most eight), held in place
 	struct ge_set
 	{
@@ -715,6 +721,8 @@ private:
 	int m_pass_head = -1;             // the pass's first GE
 	u8 m_pass_run = 0;                // the GEs executing this word
 	u32 m_pass_snap[8] = {};          // each GE's GE bus two words earlier, at the start of the word
+	u8 m_ring_up[8] = {};             // each GE's ring input this word: the nearest driving GE upstream
+	bool m_ring_none = false;         // no GE drives the ring this word
 	void funnel_tile();
 
 	// XMAP5s: identical copies (the board splits pixels among five)
