@@ -463,6 +463,7 @@ private:
 		GE7_CTL_RET        = 0x09,
 		GE7_CTL_END        = 0x0a,
 		GE7_CTL_RETB       = 0x0b,
+		GE7_CTL_XD         = 0x0d,
 	};
 	// GE7 memory codes (bits 21-16)
 	enum : u8

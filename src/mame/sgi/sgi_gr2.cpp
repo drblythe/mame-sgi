@@ -2632,12 +2632,21 @@ void sgi_gr2_device::ge_pass_loop()
 			g.gbus[1] = dv;
 		}
 		// the shared pointer and base are the driver's; a word that moves
-		// neither leaves them as the last copy made them
+		// neither leaves them as the last copy made them. GEs suspended at a
+		// divergent jump keep the pointer and base they had at the split (the
+		// sequencer's divergence register holds them with the resume address:
+		// the swap save 0x2d02 with an open primitive, where the pointer's GE
+		// stores its element from 0x2d57 and ends on the context's line words
+		// while the others still store theirs from 0x2d19)
 		if (first || (w.plan & P_PTRBASE))
 		{
+			u8 waiting = 0;
+			for (pass_join const &j : m_pass_joins)
+				for (u8 const i : j.wait)
+					waiting |= 1U << i;
 			for (unsigned i = 0; i < ges(); i++)
 			{
-				if (int(i) != drv)
+				if (int(i) != drv && !BIT(waiting, i))
 				{
 					m_ge[i].ptr = m_ge[drv].ptr;
 					m_ge[i].base = m_ge[drv].base;
@@ -2697,6 +2706,18 @@ void sgi_gr2_device::ge_pass_loop()
 		}
 		else
 		{
+			// control d re-enables the GEs suspended at a divergent jump here:
+			// the explicit reconvergence of the clip loops (0x197e c, 0x197f
+			// jump on the vertex's clip outcome, 0x199b d), before their loop
+			// branch
+			if (ctl == GE7_CTL_XD && !m_pass_joins.empty() && m_pass_joins.back().depth == m_pass_frames.size())
+			{
+				for (u8 const i : m_pass_joins.back().wait)
+					if (std::find(m_pass_mask.begin(), m_pass_mask.end(), i) == m_pass_mask.end())
+						m_pass_mask.push_back(i);
+				std::sort(m_pass_mask.begin(), m_pass_mask.end());
+				m_pass_joins.pop_back();
+			}
 			// the sequencer's decision from the GEs' own conditions
 			ge_set taken;
 			for (u8 const i : run)
