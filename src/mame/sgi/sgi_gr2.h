@@ -206,9 +206,13 @@ private:
 	void ge_re3(unsigned ge, u16 reg, u32 data);
 	void ge_re3_drain();
 	u32 ge_rx(unsigned ge, bool ram1, unsigned adr, u32 rx);
-	void hq_written(u8 mask);
+	void hq_written(u8 mask, bool all);
+	void hq_padded(u8 mask, bool on);
+	bool hq_start_armed();
 	void hq_dispatch(u16 pc);
-	void hq_start();
+	void hq_go();
+	void hq_launch(u8 const *order, unsigned n, bool go, bool consume);
+	static bool hq_listed(u8 const *list, unsigned n, u8 ge) { return std::find(list, list + n, ge) != list + n; }
 	void hq_run_tokens();
 	void ge_time(size_t taken);
 	void fifo_irq_update();
@@ -348,10 +352,11 @@ private:
 	bool m_hq_consumed;               // the token's own data word was moved
 	bool m_hq_pending;               // the current FIFO word is still to be consumed (a plain MOVE read it, or the token's own word)
 	u8 m_hq_rel;                      // GE RAM0 word of MOVE destination 0x120
-	bool m_hq_chunk;                  // the last CTL 0x80's 16 words were all loaded, no dispatch since
+	bool m_hq_slot_written;           // the current vertex slot was written since the last dispatch
 	unsigned m_hq_vc = 0;              // vertices in the vertex buffer (0-4)
 	bool m_hq_attr_run = false;        // in the attribute sequence
 	u32 m_hq_attr_left = 0;            // active attributes still to run
+	bool m_hq_attr_ran = false;        // the token has run an attribute sequence
 	u16 m_hq_attr_ret = 0;             // where the sequence goes on
 	u32 m_hq_attr_ctl = 0;             // the control word that started it
 	u16 m_hq_vlatch = 0;               // routine for USEV vertices (LOADV, HQ command 0x32)
@@ -369,31 +374,32 @@ private:
 	bool m_hq_susp = false;             // a routine waits for its operands (a context swap interrupted it)
 	u16 m_hq_susp_pc = 0;               // where it goes on (the MOVE that met the swap)
 	u16 m_hq_susp_token = 0;
-	bool m_hq_susp_consumed = false, m_hq_susp_pending = false;
+	bool m_hq_susp_consumed = false, m_hq_susp_pending = false, m_hq_susp_attr_ran = false;
 	int m_funnel_hq = -1;               // the HQ context funnel: -1 idle, 0 load, 1 dump
 	u32 m_hq_ctl;                     // the last control word's bits
 	u16 m_hq_disp;                    // the last dispatch's GE address
 	bool m_hq_moved;                  // a MOVE since the last dispatch
 	bool m_hq_rewind;                 // control bit 3: rewind the GE pointer at the next start
 	bool m_hq_movedrun;               // a MOVE since then
-	bool m_hq_bcastagain;             // the repeat flag (0x88) written since a control 0x1000/0x800, before the next dispatch
 	u8 m_hq_rot;                      // the GE rotator: the GE MOVEs go to
 	u8 m_hq_rotbase = 0;              // the rotator at the last 0x1000/0x800-armed dispatch (MOVE source 4 counts from it)
 	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)
 	bool m_hq_bcast;                  // a control 0x1000/0x800 since the last dispatch
 	u8 m_hq_lastload;                 // the GE last loaded alone
-	// which GEs a start runs: the write mask W (the GEs given RAM0 data since
-	// the last dispatch, in write order), the dispatch latch (an address, its
-	// valid bit V and a mask), the every-GE mark E and the GE last written
-	u8 m_wr_order[8] = {};
-	unsigned m_wr_n = 0;
-	u8 m_latch_order[8] = {};
-	unsigned m_latch_n = 0;
-	u16 m_latch_pc = 0;
-	bool m_latch_valid = false;
-	bool m_hq_every = false;
-	u8 m_hq_lastwr = 0;
-	bool m_hq_reptake = false;        // the start takes its GEs' flag 0x88 (a skipped repeat)
+	// which GEs a start runs (see hq_written): masks by GE, lists in the
+	// order the GEs were closed
+	u8 m_disp_valid = 0;              // RAM0 written by the HQ, not yet run
+	u8 m_disp_tagged = 0;             // open under the pointer at the dispatch
+	u8 m_disp_closed[8] = {};         // the pointer has stepped past
+	u8 m_disp_nclosed = 0;
+	u8 m_disp_armed[8] = {};          // closed and bound to the dispatch register
+	u8 m_disp_narmed = 0;
+	s32 m_disp_addr = -1;             // the dispatch register, -1 before the first dispatch
+	bool m_disp_pending = false;      // a dispatch no go has taken yet
+	bool m_disp_every = false;        // command codes 2 and 3: every GE
+	u8 m_disp_pad = 0;                // marked empty with flag 0x88
+	s8 m_disp_last = -1;              // the GE last written alone, or -1
+	s8 m_disp_fresh = -1;             // the GE just marked with flag 0x88, or -1
 	// the GE-bus receive's per-GE live bit: SEEN is set by a GE's first HQ
 	// RAM0 data write since it last ran, LIVE_NEXT then takes the upstream
 	// GE's SEEN (a write of one address and value to several GEs, a
@@ -441,9 +447,9 @@ private:
 		HQCTL_SLOT1    = 0x000080, // vertex slot 1; with SLOT0: next slot
 		HQCTL_FREESLOT = 0x000100, // with B20: the next free vertex slot
 		HQCTL_CLIPCLR  = 0x000200, // clear the GEs' clip outcodes
-		HQCTL_GO       = 0x000400, // start the pending pass
-		HQCTL_B11      = 0x000800, // unknown; the models start the pass and copy
-		HQCTL_ALL      = 0x001000, // the next pass runs every GE
+		HQCTL_GO       = 0x000400, // start the pending dispatch
+		HQCTL_B11      = 0x000800, // with ALL (command code 3): start the closed GEs only; alone: unknown
+		HQCTL_ALL      = 0x001000, // a go that finds no GE with data runs every GE
 		HQCTL_ATTRSEQ  = 0x008000, // run the active attributes' routines
 		HQCTL_ATTREND  = 0x010000, // end of an attribute routine
 		HQCTL_B20      = 0x100000, // with FREESLOT: the next free slot

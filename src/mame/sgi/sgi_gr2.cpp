@@ -424,10 +424,11 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_pending));
 	save_item(NAME(m_hq_skipdata));
 	save_item(NAME(m_hq_rel));
-	save_item(NAME(m_hq_chunk));
+	save_item(NAME(m_hq_slot_written));
 	save_item(NAME(m_hq_vc));
 	save_item(NAME(m_hq_attr_run));
 	save_item(NAME(m_hq_attr_left));
+	save_item(NAME(m_hq_attr_ran));
 	save_item(NAME(m_hq_attr_ret));
 	save_item(NAME(m_hq_attr_ctl));
 	save_item(NAME(m_hq_vlatch));
@@ -439,27 +440,30 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_susp_token));
 	save_item(NAME(m_hq_susp_consumed));
 	save_item(NAME(m_hq_susp_pending));
+	save_item(NAME(m_hq_susp_attr_ran));
 	save_item(NAME(m_funnel_hq));
 	save_item(NAME(m_hq_ctl));
 	save_item(NAME(m_hq_disp));
 	save_item(NAME(m_hq_moved));
 	save_item(NAME(m_hq_rewind));
 	save_item(NAME(m_hq_movedrun));
-	save_item(NAME(m_hq_bcastagain));
 	save_item(NAME(m_hq_rot));
 	save_item(NAME(m_hq_rotbase));
 	save_item(NAME(m_hq_wrapped));
 	save_item(NAME(m_hq_bcast));
 	save_item(NAME(m_hq_lastload));
-	save_item(NAME(m_wr_order));
-	save_item(NAME(m_wr_n));
-	save_item(NAME(m_latch_order));
-	save_item(NAME(m_latch_n));
-	save_item(NAME(m_latch_pc));
-	save_item(NAME(m_latch_valid));
-	save_item(NAME(m_hq_every));
-	save_item(NAME(m_hq_lastwr));
-	save_item(NAME(m_hq_reptake));
+	save_item(NAME(m_disp_valid));
+	save_item(NAME(m_disp_tagged));
+	save_item(NAME(m_disp_closed));
+	save_item(NAME(m_disp_nclosed));
+	save_item(NAME(m_disp_armed));
+	save_item(NAME(m_disp_narmed));
+	save_item(NAME(m_disp_addr));
+	save_item(NAME(m_disp_pending));
+	save_item(NAME(m_disp_every));
+	save_item(NAME(m_disp_pad));
+	save_item(NAME(m_disp_last));
+	save_item(NAME(m_disp_fresh));
 	save_item(NAME(m_ring_seen));
 	save_item(NAME(m_ring_livenext));
 	save_item(NAME(m_ring_live));
@@ -554,29 +558,27 @@ void sgi_gr2_device::device_reset()
 	m_hq_pending = false;
 	m_hq_skipdata = false;
 	m_hq_rel = 0;
-	m_hq_chunk = false;
+	m_hq_slot_written = false;
 	m_hq_vc = 0;
 	m_hq_vlatch = 0;
 	m_hq_attr_run = false;
+	m_hq_attr_ran = false;
 	m_hq_attr_left = 0;
 	m_hq_ctl = 0;
 	m_hq_disp = 0;
 	m_hq_moved = false;
 	m_hq_rewind = false;
 	m_hq_movedrun = false;
-	m_hq_bcastagain = false;
 	m_hq_rot = 0;
 	m_hq_rotbase = 0;
 	m_hq_wrapped = true;
 	m_hq_bcast = false;
 	m_hq_lastload = 0;
-	m_wr_n = 0;
-	m_latch_n = 0;
-	m_latch_pc = 0;
-	m_latch_valid = false;
-	m_hq_every = false;
-	m_hq_lastwr = 0;
-	m_hq_reptake = false;
+	m_disp_valid = m_disp_tagged = m_disp_pad = 0;
+	m_disp_nclosed = m_disp_narmed = 0;
+	m_disp_addr = -1;
+	m_disp_pending = m_disp_every = false;
+	m_disp_last = m_disp_fresh = -1;
 	m_ring_seen = m_ring_livenext = m_ring_live = 0;
 	m_ring_keyed = false;
 	m_ring_keya = 0;
@@ -1581,6 +1583,7 @@ void sgi_gr2_device::hq_ctx_load(u32 const *img)
 		m_hq_susp_token = img[22] & 0x1ff;
 		m_hq_susp_pending = BIT(img[27], 24);
 		m_hq_susp_consumed = BIT(img[27], 25);
+		m_hq_susp_attr_ran = false;
 	}
 }
 
@@ -1604,6 +1607,7 @@ bool sgi_gr2_device::hq_swap_stop()
 	m_hq_susp_token = m_hq_token;
 	m_hq_susp_consumed = m_hq_consumed;
 	m_hq_susp_pending = m_hq_pending;
+	m_hq_susp_attr_ran = m_hq_attr_ran;
 	m_hq_active = false;
 	return true;
 }
@@ -1728,6 +1732,7 @@ void sgi_gr2_device::hq_run_tokens()
 					m_hq_token = m_hq_susp_token;
 					m_hq_consumed = m_hq_susp_consumed;
 					m_hq_pending = m_hq_susp_pending;
+					m_hq_attr_ran = m_hq_susp_attr_ran;
 					m_hq_sp = 0;
 					continue;
 				}
@@ -1754,6 +1759,7 @@ void sgi_gr2_device::hq_run_tokens()
 			m_hq_active = true;
 			m_hq_consumed = false;
 			m_hq_pending = true;
+			m_hq_attr_ran = false;
 			m_hq_ctl = 0;
 					m_funnel_armed = -1;
 			m_hq_sp = 0;
@@ -1846,15 +1852,10 @@ void sgi_gr2_device::hq_run_tokens()
 
 		if (BIT(w, 18, 6) == 0x36)
 		{
-			// GE dispatch: the GEs written since the last dispatch (W) go
-			// into the dispatch latch with its address (hq_dispatch); a
-			// dispatch of another routine first starts the latched work
-			if (m_latch_valid && m_latch_pc != u16(w) && m_latch_n)
-			{
-				hq_start();
-				if (m_ge_susp)
-					return; // this word again once the pass is done
-			}
+			// GE dispatch; one of another routine first starts the GEs
+			// bound to the last one
+			if (m_disp_addr != s32(u16(w)) && hq_start_armed())
+				return; // this word again once the pass is done
 			m_hq_pc++;
 			hq_dispatch(u16(w));
 			continue;
@@ -1963,24 +1964,20 @@ void sgi_gr2_device::hq_run_tokens()
 				u32 v = 0;
 				if ((src == 0 || BIT(w, 21)) && hq_swap_stop())
 					break;
-				// a write to an absolute RAM0 address (the state area) on a
-				// GE holding latched, unstarted work starts that work first:
-				// the next state token's broadcast load would overwrite the
-				// glyph token's last batch. Writes through the vertex slots
-				// (0x120-0x17f) and flag writes build the batch instead
-				if (dst < 0x80 && src != 3 && m_latch_valid && m_latch_n)
+				// data for the RAM0 of a GE whose work is bound to the
+				// dispatch register but not started: that work runs first
+				// (the attribute sequence's copies are no new data)
+				bool const slotdata = (dst >= HQS_RAM0 && dst < HQS_ATTR) || (dst >= HQS_ATTR_RAM0 && dst < HQS_ACT_ATTR);
+				bool const snapshot = src == 3 && !BIT(w, 21);
+				if (snapshot || (!m_hq_attr_run && (dst < 128 || slotdata)))
 				{
-					u8 const tg = hq_targets(w);
+					u8 const tg = snapshot ? u8(1U << m_hq_rot) : hq_targets(w);
 					bool hit = false;
-					for (unsigned k = 0; k < m_latch_n; k++)
-						if (BIT(tg, m_latch_order[k]))
+					for (unsigned k = 0; k < m_disp_narmed; k++)
+						if (BIT(tg, m_disp_armed[k]))
 							hit = true;
-					if (hit)
-					{
-						hq_start();
-						if (m_ge_susp)
-							return; // this word again once the pass is done
-					}
+					if (hit && hq_start_armed())
+						return; // this word again once the pass is done
 				}
 				if (src == 0)
 				{
@@ -2042,16 +2039,12 @@ void sgi_gr2_device::hq_run_tokens()
 				// GE (IDE ATTR loads each GE in a loop, ATTR_ALL the same
 				// with bit 14 and no loop)
 				u8 const tg = hq_targets(w);
-				if (dst < 128 || (dst >= HQS_RAM0 && dst < HQS_ATTR) || (dst >= HQS_ATTR_RAM0 && dst < HQS_ACT_ATTR))
+				if (dst < 128 || slotdata)
 				{
 					m_hq_moved = m_hq_movedrun = true;
-					// RAM0 data writes the GEs (W), except the attribute
-					// sequence's copies into the current slot: the polygon
-					// end's sequence runs after its step to the next GE,
-					// which must not run the end routine too
-					if (!m_hq_attr_run)
-						hq_written(tg);
-					m_hq_lastwr = m_hq_rot;
+					hq_written(tg, BIT(w, 14));
+					if (slotdata)
+						m_hq_slot_written = true;
 					if (!BIT(w, 14))
 						m_hq_lastload = m_hq_rot;
 				}
@@ -2067,21 +2060,19 @@ void sgi_gr2_device::hq_run_tokens()
 				}
 				else if (dst >= HQS_SLOTFLAG && dst < HQS_SLOTFLAG + 0x80)
 				{
-					// a condition flag goes to the GE the rotator points at
-					// (on several GEs the sync loops write 0x88 to each GE in
-					// turn: the next run of each takes it), except flag 0x8f:
-					// one bit shared by every GE (set and cleared only by the
-					// HQ; the IRIS GL getgpos copy and OpenGL's texture spans
-					// test it on every GE of a batch)
-					hq_flag_write(dst == HQS_CFLAG + 7 ? u8((1U << ges()) - 1) : tg, dst, v);
+					// a condition flag goes to the GE the rotator points at,
+					// except flag 0x8f: one bit shared by every GE (set and
+					// cleared only by the HQ; the IRIS GL getgpos copy and
+					// OpenGL's texture spans test it on every GE of a batch),
+					// and 0x88, the HQ's own mark of a GE left empty (the
+					// sync loops write it to each GE in turn)
+					if (dst != HQS_CFLAG)
+						hq_flag_write(dst == HQS_CFLAG + 7 ? u8((1U << ges()) - 1) : tg, dst, v);
 					if (dst >= HQS_CFLAG && dst < HQS_CFLAG + 8)
 					{
 						m_hq_moved = true;
-						// the repeat flag 0x88 written after a control
-						// 0x1000/0x800: a repeated dispatch with no new data
-						// takes it (hq_dispatch)
-						if (m_hq_bcast && dst == HQS_CFLAG)
-							m_hq_bcastagain = true;
+						if (dst == HQS_CFLAG)
+							hq_padded(tg, v != 0);
 					}
 				}
 				else
@@ -2099,9 +2090,6 @@ void sgi_gr2_device::hq_run_tokens()
 					// from the word the control bits selected
 					if (dst >= HQS_RAM0 && dst < HQS_ATTR)
 						hq_ram0_write(tg, (m_hq_rel + dst - HQS_RAM0) & 0x7f, v);
-					// a full chunk (OpenGL pixel rows, below)
-					if (dst == HQS_RAM0 + 15)
-						m_hq_chunk = true;
 				}
 				m_hq_pc++;
 			}
@@ -2121,27 +2109,20 @@ void sgi_gr2_device::hq_run_tokens()
 				}
 			if (!(w & (HQCTL_ATTRSEQ | HQCTL_ATTREND)))
 			{
-				// the command field (bits 12-11): codes 2 (0x1000) and 3
-				// (0x1800) set the every-GE mark E for a start with no GE
-				// written; bit 0 without a go clears it
-				unsigned const code = BIT(w, 11, 2);
-				if (code == 2 || code == 3)
-					m_hq_every = true;
-				if ((w & HQCTL_SETFIN2) && !(w & HQCTL_GO))
-					m_hq_every = false;
-				// bit 0x400, go: the latched work starts (hq_start), then
-				// bit 0 clears E
+				// bit 0x400, go: the dispatched work starts, before the word
+				// moves the pointer
 				if (w & HQCTL_GO)
 				{
-					if (m_latch_valid)
-					{
-						hq_start();
-						if (m_ge_susp)
-							return; // this word again once the pass is done
-					}
+					hq_go();
+					if (m_ge_susp)
+						return; // this word again once the pass is done
 					if (w & HQCTL_SETFIN2)
-						m_hq_every = false;
+						m_disp_every = false;
+					m_hq_wrapped = false;
 				}
+				// command code 3 (0x1800) starts the closed work
+				if (BIT(w, 11, 2) == 3 && hq_start_armed())
+					return;
 			}
 			// control bits: bit 0 sets finish flag 2 (the routines the host
 			// waits for end with it: 0x401, 0x41f, 0x601, or 0x600 then
@@ -2156,7 +2137,7 @@ void sgi_gr2_device::hq_run_tokens()
 				// words a vertex slot past this word, and this word's
 				// vertex-buffer control applies after the attributes went
 				// into the current slot
-				m_hq_attr_run = true;
+				m_hq_attr_run = m_hq_attr_ran = true;
 				m_hq_attr_left = 0;
 				for (unsigned k = 0; k < 16; k++)
 					if (m_hq_ram[HQS_ACT_ATTR + k])
@@ -2179,6 +2160,8 @@ void sgi_gr2_device::hq_run_tokens()
 				}
 				else
 				{
+					if (BIT(m_hq_attr_ctl, 11, 2) == 3 && hq_start_armed())
+						return; // this word again once the pass is done
 					m_hq_attr_run = false;
 					hq_slot(m_hq_attr_ctl);
 					// its GE bits apply then too (the polygon end 0x0eee,
@@ -2192,14 +2175,6 @@ void sgi_gr2_device::hq_run_tokens()
 			hq_slot(w);
 			hq_rotator(w);
 			m_hq_pc++;
-			// command code 3 (0x1800) also starts the latched work: the
-			// sync's pad loop closes a padded partial batch
-			if (BIT(w, 11, 2) == 3 && m_latch_valid && m_latch_n)
-			{
-				hq_start();
-				if (m_ge_susp)
-					return;
-			}
 			break;
 
 		case 6:
@@ -2239,8 +2214,8 @@ void sgi_gr2_device::hq_run_tokens()
  * step to the next slot (after each vertex), bit 2 empties the buffer
  * (begin polygon 0x1c, X lines 0x74, the end of a polygon or of a v3f
  * batch 0x64d/0x4c), bit 4 alone (0x611 after a dispatch) selects slot 0,
- * bit 7 alone slot 1 (after a full 16-word load: the next slot); 0x100100
- * loads at the next free slot.
+ * bit 7 alone slot 1 (or the next slot, if the current one has new data);
+ * 0x100100 loads at the next free slot.
  */
 // the RAM0 slot of the vertex counter: a full buffer (four vertices)
 // stays on slot 3, so the attributes a quad's end copies into the current
@@ -2264,13 +2239,13 @@ void sgi_gr2_device::hq_slot(u32 w)
 		m_hq_rel = 0; // (not with the GE step bits: the strip vertices' 0x70 keeps slot 1)
 	else if (w & HQCTL_SLOT1)
 	{
-		// bit 7 alone: slot 1, or the next slot right after a full
-		// 16-word load with no dispatch since (OpenGL's pixel rows: token
+		// bit 7 alone: slot 1, or the next slot if the current one was
+		// written since the last dispatch (OpenGL's pixel rows: token
 		// 0x071 loads each 16-pixel chunk with CTL 0x80 and 16 MOVEs to
 		// 0x120, the chunks of a row at 0x20, 0x40, 0x60, which GE 0x682b
-		// copies to the RE3; a mesh's repeated CTL 0x80 means slot 1)
-		m_hq_rel = (m_hq_chunk && m_hq_rel >= 0x20) ? std::min<unsigned>(m_hq_rel + 0x20, 0x60) : 0x20;
-		m_hq_chunk = false;
+		// copies to the RE3)
+		m_hq_rel = m_hq_slot_written ? std::min<unsigned>(m_hq_rel + 0x20, 0x60) : 0x20;
+		m_hq_slot_written = false;
 	}
 	else if (w & HQCTL_EMPTY)
 		m_hq_rel = 0;
@@ -2867,10 +2842,6 @@ void sgi_gr2_device::ge_pass_end()
 	ge_re3_drain();
 	for (unsigned k = 0; k < m_pass_n; k++)
 		m_ge[m_pass_order[k]].cflags &= 0x80; // (flag 0x8f: only the HQ clears it)
-	// and the repeat flag 0x88 is taken from every GE: the glyph wrap and
-	// cmov2 write it to the GE at the pointer, which the start need not run
-	for (unsigned i = 0; i < ges(); i++)
-		m_ge[i].cflags &= ~1U;
 }
 
 // a GE outside the mask: it executes nothing but still drives the GE bus as
@@ -2889,7 +2860,10 @@ inline u32 sgi_gr2_device::ge_drive(unsigned ge, ge7_word const &w) const
 }
 
 // an idle GE's receives in a word that has them: its ring input (see
-// ge_rx), held to the routine's end with D92
+// ge_rx), held to the routine's end with D92 - except on a GE of a per-GE
+// section waiting for its turn, which takes part in the routine: its live
+// bit applies (relative lines, section 0x3c4e: the next GE's body reads what
+// this GE's body sent it)
 void sgi_gr2_device::ge_idle_rx(unsigned ge, ge7_word const &w)
 {
 	if (m_ring_none)
@@ -2897,6 +2871,7 @@ void sgi_gr2_device::ge_idle_rx(unsigned ge, ge7_word const &w)
 	ge7_state &g = m_ge[ge];
 	unsigned const up = m_ring_up[ge];
 	u32 const rx = m_pass_snap[up];
+	bool const direct = m_pass_sec && BIT(m_ring_live, ge) && std::find(m_pass_sec_order.begin(), m_pass_sec_order.end(), u8(ge)) != m_pass_sec_order.end();
 	for (unsigned r = 0; r < 2; r++)
 	{
 		bool const ram1 = r == 1;
@@ -2904,7 +2879,7 @@ void sgi_gr2_device::ge_idle_rx(unsigned ge, ge7_word const &w)
 			continue;
 		unsigned const adr = (ram1 ? w.ram1a : w.ram2a) & 0x1f;
 		u32 const v = (ram1 && BIT(m_ge[up].cflags, 1)) ? m_ge[up].ram1[adr] : rx;
-		if (BIT(w.sort, 2))
+		if (BIT(w.sort, 2) && !direct)
 			g.deferred.emplace_back(ram1 ? 1 : 2, adr, v);
 		else if (ram1)
 			g.ram1[adr] = v;
@@ -2943,10 +2918,7 @@ void sgi_gr2_device::ge_re3(unsigned ge, u16 reg, u32 data)
 		re3_write(reg, data);
 }
 
-// the buffered RE3 writes, in the pass's load order; in a broadcast (no GE
-// loaded) where only some GEs carry flag 0x88, those GEs' writes don't land:
-// OpenGL's line-loop close runs on every GE, and only the GE that holds the
-// previous point is not one of the fill loop's relays or the rotator's GE
+// the buffered RE3 writes, in the pass's load order
 void sgi_gr2_device::ge_re3_drain()
 {
 	for (unsigned k = 0; k < m_pass_n; k++)
@@ -2976,77 +2948,128 @@ void sgi_gr2_device::ge_resume()
 	hq_run();
 }
 
-// which GEs a start runs (the working dispatch model, several GEs):
-//   - an HQ RAM0 data write adds its GEs to the write mask W, in write order
-//     (not flag writes, not the attribute sequence's copies);
-//   - GEDISPATCH puts W into the dispatch latch with its address and valid
-//     bit V, and clears W; the same address merges W into the latch, another
-//     address first starts the latched work (an empty latch is replaced);
-//   - a go (0x400) with V, a dispatch of another address and command code 3
-//     start the latched work on the latch's GEs, else every GE when the
-//     every-GE mark E is set, else the GE last written
-void sgi_gr2_device::hq_written(u8 mask)
+/*
+ * Which GEs a start runs. The HQ keeps, per GE, whether its RAM0 holds data
+ * not yet run (valid) and whether the pointer has stepped past it (closed),
+ * and one dispatch register (an address, pending until a go takes it):
+ *  - an HQ RAM0 write makes its GEs valid; a broadcast also closes them;
+ *  - control 0x20 closes the valid GE it leaves, unless flag 0x88 marked it
+ *    empty;
+ *  - a dispatch arms the closed GEs, and tags the open one under the
+ *    pointer: its close arms it;
+ *  - the armed GEs start when a dispatch names another routine, when one
+ *    of them is given new data, and at command code 3 (0x1800);
+ *  - a go (0x400) starts the armed and closed GEs and the open one under
+ *    the pointer (not while the vertex counter runs: its batch is still
+ *    being loaded). With none of these it runs the GE just marked with 0x88
+ *    if the pointer is still on it, else every GE after command code 2 or 3
+ *    (0x1000, 0x1800), else the GE last written.
+ * A start can suspend on a wait for the host's words, and the HQ word is then
+ * executed again: the state changes before the GEs run.
+ */
+void sgi_gr2_device::hq_written(u8 mask, bool all)
 {
-	for (unsigned i = 0; i < ges(); i++)
-		if (BIT(mask, i) && std::find(m_wr_order, m_wr_order + m_wr_n, u8(i)) == m_wr_order + m_wr_n)
-			m_wr_order[m_wr_n++] = i;
+	m_disp_last = (!all && !(mask & (mask - 1))) ? s8(m_hq_rot) : -1;
+	// the attribute sequence's copies into the current slot are no new data:
+	// the polygon end's sequence runs after its step to the next GE, which
+	// must not run the end routine too
+	if (m_hq_attr_run)
+		return;
+	m_disp_valid |= mask;
+	m_disp_pad &= ~mask;
+	if (all)
+		for (unsigned i = 0; i < ges(); i++)
+			if (!hq_listed(m_disp_closed, m_disp_nclosed, i) && !hq_listed(m_disp_armed, m_disp_narmed, i))
+				m_disp_closed[m_disp_nclosed++] = i;
+}
+
+// a write to flag 0x88, which marks GEs empty; it does not reach the GEs
+void sgi_gr2_device::hq_padded(u8 mask, bool on)
+{
+	m_disp_pad = on ? (m_disp_pad | mask) : (m_disp_pad & ~mask);
+	m_disp_fresh = (on && !(mask & (mask - 1))) ? s8(m_hq_rot) : -1;
+}
+
+void sgi_gr2_device::hq_launch(u8 const *order, unsigned n, bool go, bool consume)
+{
+	if (consume)
+		for (unsigned k = 0; k < n; k++)
+		{
+			m_disp_valid &= ~(1U << order[k]);
+			m_disp_tagged &= ~(1U << order[k]);
+		}
+	if (go)
+		m_disp_pad = 0;
+	ge_pass(order, n, u16(m_disp_addr));
+}
+
+// start the armed GEs, if any; true when their pass waits for the host
+bool sgi_gr2_device::hq_start_armed()
+{
+	if (m_disp_pending && m_disp_narmed)
+	{
+		u8 order[8];
+		unsigned const n = std::exchange(m_disp_narmed, 0);
+		std::copy_n(m_disp_armed, n, order);
+		hq_launch(order, n, false, true);
+	}
+	return m_ge_susp;
 }
 
 void sgi_gr2_device::hq_dispatch(u16 pc)
 {
-	if (m_latch_valid && m_latch_pc != pc)
-		m_latch_valid = false; // (an empty latch: hq_run_tokens started a full one)
-	// a repeat of the latched routine with no new data, after the repeat flag
-	// 0x88 was written behind a control 0x1000/0x800 (the IRIX glyph
-	// routine's repeat after the rotator wraps, 0x03e1 / 0x03e8): no new work,
-	// and its 0x88 is taken - the next glyph would end after its first row
-	if (m_latch_valid && !m_wr_n && m_hq_bcastagain)
-		m_hq_reptake = true;
-	if (!m_latch_valid)
-		m_latch_n = 0;
-	for (unsigned k = 0; k < m_wr_n; k++)
-		if (std::find(m_latch_order, m_latch_order + m_latch_n, m_wr_order[k]) == m_latch_order + m_latch_n)
-			m_latch_order[m_latch_n++] = m_wr_order[k];
-	m_wr_n = 0;
-	m_latch_pc = pc;
-	m_latch_valid = true;
+	m_disp_addr = pc;
+	m_disp_pending = true;
+	for (unsigned k = 0; k < m_disp_nclosed; k++)
+		if (!hq_listed(m_disp_armed, m_disp_narmed, m_disp_closed[k]))
+			m_disp_armed[m_disp_narmed++] = m_disp_closed[k];
+	m_disp_nclosed = 0;
+	m_disp_tagged = hq_listed(m_disp_armed, m_disp_narmed, m_hq_rot) ? 0 : (m_disp_valid & (1U << m_hq_rot));
 	// MOVE source 4 counts the GEs from the rotator at the last dispatch
 	// after a control 0x1000/0x800
 	if (m_hq_bcast)
 		m_hq_rotbase = m_hq_rot;
 	m_hq_bcast = false;
-	m_hq_bcastagain = false;
-	m_hq_chunk = false;
+	m_hq_slot_written = false;
 	m_hq_disp = pc;
 	m_hq_moved = false;
 }
 
-void sgi_gr2_device::hq_start()
+void sgi_gr2_device::hq_go()
 {
+	if (!m_disp_pending)
+		return;
 	u8 order[8];
-	unsigned n = 0;
-	if (m_latch_n)
+	unsigned n = m_disp_narmed;
+	std::copy_n(m_disp_armed, n, order);
+	for (unsigned k = 0; k < m_disp_nclosed; k++)
+		if (!hq_listed(order, n, m_disp_closed[k]))
+			order[n++] = m_disp_closed[k];
+	if (BIT(m_disp_valid, m_hq_rot) && !hq_listed(order, n, m_hq_rot) && !m_hq_vc)
+		order[n++] = m_hq_rot;
+	bool consume = true;
+	if (!n)
 	{
-		n = m_latch_n;
-		std::copy_n(m_latch_order, n, order);
+		if (m_disp_fresh == s8(m_hq_rot))
+			order[n++] = m_hq_rot;
+		else
+		{
+			consume = !m_hq_vc;
+			if (m_disp_every)
+				for (unsigned i = 0; i < ges(); i++)
+					order[n++] = i;
+			else
+				order[n++] = (m_disp_last < 0) ? m_hq_rot : u8(m_disp_last);
+		}
 	}
-	else if (m_hq_every)
-	{
-		for (unsigned i = 0; i < ges(); i++)
-			order[n++] = (m_hq_rot + i) % ges();
-	}
-	else
-		order[n++] = m_hq_lastwr;
-	if (m_hq_reptake)
-	{
+	m_disp_narmed = m_disp_nclosed = 0;
+	m_disp_pending = false;
+	m_disp_fresh = -1;
+	if (consume)
 		for (unsigned k = 0; k < n; k++)
-			m_ge[order[k]].cflags &= ~1U;
-		m_hq_reptake = false;
-		m_hq_bcastagain = false;
-	}
-	m_latch_n = 0;
-	m_latch_valid = false;
-	ge_pass(order, n, m_latch_pc);
+			m_disp_valid &= ~(1U << order[k]);
+	m_disp_tagged = 0;
+	hq_launch(order, n, true, consume);
 }
 
 // the RAM0 write still in the pipeline and the held GE-bus receives, at
@@ -3085,13 +3108,13 @@ void sgi_gr2_device::hq_flag_write(u8 mask, unsigned dst, u32 v)
 void sgi_gr2_device::hq_slot_status(u32 w)
 {
 	unsigned const dst = BIT(w, 5, 9);
-	// the active attributes into vertex slot dst & 0x60, as
-	// their attribute routines would write the current slot
-	// (IRIX, after each vertex's attributes, to 0x80/0xa0/
-	// 0xc0/0xe0 by slot): every MOVE of an attribute
-	// register to 0x120-0x13f in the routine of each active
-	// attribute, up to its ending control bit 16
-	unsigned const slot = dst & 0x60;
+	// the active attributes into the current vertex slot, as their
+	// attribute routines would write it: every MOVE of an attribute
+	// register to 0x120-0x13f in the routine of each active attribute, up to
+	// its ending control bit 16. (A curve point, token 0x09b, names slot 1
+	// with slot 0 current, and GE 0x3802 reads slot 0.) After an attribute
+	// sequence in the same token, the slot dst names
+	unsigned const slot = m_hq_attr_ran ? (dst & 0x60) : m_hq_rel;
 	// the slot's status word: bit k = attribute k active (the
 	// GE's conditions 0x40 + 8s + b; attributes 3 and 4, set
 	// by the v3f vertices, have empty routines)
@@ -3099,11 +3122,10 @@ void sgi_gr2_device::hq_slot_status(u32 w)
 	for (unsigned k = 0; k < 16; k++)
 		if (m_hq_ram[HQS_ACT_ATTR + k])
 			status |= 1U << k;
-	u8 const tg = hq_targets(w);
+	u8 const tg = 1U << m_hq_rot;
 	hq_flag_write(tg, dst, status);
 	// it writes the GE's RAM0, as any data write
-	hq_written(tg);
-	m_hq_lastwr = m_hq_rot;
+	hq_written(tg, false);
 	for (unsigned k = 0; k < 16; k++)
 	{
 		if (!m_hq_ram[HQS_ACT_ATTR + k])
@@ -3157,6 +3179,37 @@ void sgi_gr2_device::hq_ram0_write(u8 mask, unsigned a, u32 v)
 // jump while not wrapped)
 void sgi_gr2_device::hq_rotator(u32 w)
 {
+	// the dispatch state (see hq_written)
+	unsigned const code = BIT(w, 11, 2);
+	if (code == 3)
+	{
+		// (its closed work has been started)
+		m_disp_pending = false;
+		m_disp_tagged = 0;
+	}
+	if (w & HQCTL_GERESET)
+	{
+		m_disp_valid = m_disp_tagged = m_disp_pad = 0;
+		m_disp_nclosed = m_disp_narmed = 0;
+		m_disp_every = false;
+		m_disp_last = -1;
+	}
+	if ((w & HQCTL_SETFIN2) && !(w & HQCTL_GO))
+		m_disp_every = false;
+	if (w & HQCTL_CTRSTEP)
+		m_disp_fresh = -1;
+	if ((w & HQCTL_GESTEP) && BIT(m_disp_valid & ~m_disp_pad, m_hq_rot)
+			&& !hq_listed(m_disp_armed, m_disp_narmed, m_hq_rot) && !hq_listed(m_disp_closed, m_disp_nclosed, m_hq_rot))
+	{
+		if (BIT(m_disp_tagged, m_hq_rot) && m_disp_pending)
+			m_disp_armed[m_disp_narmed++] = m_hq_rot;
+		else
+			m_disp_closed[m_disp_nclosed++] = m_hq_rot;
+		m_disp_tagged &= ~(1U << m_hq_rot);
+	}
+	if (code >= 2)
+		m_disp_every = true;
+
 	if (w & (HQCTL_B11 | HQCTL_ALL))
 		m_hq_bcast = true;
 	if (w & HQCTL_GERESET)
