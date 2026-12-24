@@ -3695,8 +3695,8 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 			// dashed line (count -1); the IDE condition tests pass either way
 			take = !(ft & (F_Z | F_N));
 			break;
-		case 0x65: take = !(ft & (F_N | F_Z)); break;
-		case 0x66: take = ft & F_MN; break;
+		case 0x65: take = ft & F_MN; break; // the wide-line loops: the width left, doubled, negative for an odd width
+		case 0x66: take = ft & (F_MN | F_MZ); break;
 		case 0x67: take = ft & F_MZ; break;
 		case GE7_COND_NMN: take = !(ft & F_MN); break;
 		case GE7_COND_NMZ: take = !(ft & F_MZ); break;
@@ -3793,8 +3793,9 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 			case 0x61: g.cancel_latch = ft & (F_N | F_Z); break;
 			case GE7_COND_Z: g.cancel_latch = ft & F_Z; break;
 			case GE7_COND_NN: g.cancel_latch = !(ft & F_N); break;
-			case GE7_COND_NZ: case 0x65: g.cancel_latch = !(ft & (F_N | F_Z)); break;
-			case 0x66: g.cancel_latch = ft & F_MN; break;
+			case GE7_COND_NZ: g.cancel_latch = !(ft & (F_N | F_Z)); break;
+			case 0x65: g.cancel_latch = ft & F_MN; break;
+			case 0x66: g.cancel_latch = ft & (F_MN | F_MZ); break;
 			case 0x67: g.cancel_latch = ft & F_MZ; break;
 			case GE7_COND_NMN: g.cancel_latch = !(ft & F_MN); break;
 			case GE7_COND_NMZ: g.cancel_latch = !(ft & F_MZ); break;
@@ -4799,11 +4800,12 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 		}
 }
 
-// a GL line's pixel: the nearest, the lower one half way between two.
-// OpenGL's pixel p comes at p; IRIS GL's at p + 1/2 (without subpixel it
-// arrives rounded to whole pixels, half a pixel added and the fraction
-// masked), which gives p
-static inline int re3_line_px(double c) { return int(std::ceil(c - 0.5)); }
+// a GL point's row: the nearest, the lower one half way between two
+static inline int re3_point_px(double c) { return int(std::ceil(c - 0.5)); }
+
+// a GL line's pixel: the nearest, the upper one half way between two (so the
+// passes of a three-pixel line never overlap)
+static inline int re3_line_px(double c) { return int(std::floor(c + 0.5)); }
 
 // an IRIX line span: from x 1.00, row 1.01, stepping by 0.00 in x and 0.08
 // in rows (0x8000 = one pixel), to 1.02 on the major axis (x when it steps)
@@ -4876,6 +4878,15 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 			if (std::isnan(x0) || std::isnan(y0) || std::isnan(x1) || std::isnan(y1) || std::isnan(c) ||
 					std::fabs(x1 - x0) > FB_WIDTH || std::fabs(y1 - y0) > FB_WIDTH)
 				return;
+			// 3.04 bit 8, an integer line (IRIS GL without subpixel; with
+			// it, and in OpenGL, bit 13 is set instead): the ends are taken
+			// as whole pixels (the line routine has added half a pixel; a
+			// polygon's outline comes as it is). Newport has the same two
+			// kinds of line, and SGI's libraries for the other boards drop
+			// the fraction in software
+			if (BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_INTEGER))
+				for (double *const v : { &x0, &y0, &x1, &y1 })
+					*v = std::floor(*v);
 			m_gl_saved = true;
 			m_gl_svxmajor = xmajor;
 			m_gl_sv[0] = x0; m_gl_sv[1] = y0; m_gl_sv[2] = x1; m_gl_sv[3] = y1; m_gl_sv[4] = c;
@@ -4897,16 +4908,19 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 			else
 				x0 += d, x1 += d;
 		}
-		// steps along the major axis, rounded (a 7-pixel segment can
-		// arrive as 6.9999)
-		int const n = int(std::lround(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0))));
+		// one step per pixel along the major axis, from the start's pixel to
+		// the end's; the minor coordinate is taken at each pixel
+		double const major0 = xmajor ? x0 : y0, minor0 = xmajor ? y0 : x0;
+		double const dmajor = xmajor ? x1 - x0 : y1 - y0, dminor = xmajor ? y1 - y0 : x1 - x0;
+		int const p0 = re3_line_px(major0), p1 = re3_line_px(major0 + dmajor);
+		int const n = std::abs(p1 - p0), dir = (p1 < p0) ? -1 : 1;
+		double const slope = dmajor ? dminor / dmajor : 0.0;
 		// the line stipple (3.0d bits 23-8 the pattern, its bit 0 first;
 		// the repeat factor in 3.04 bits 7-0) applies to every GL line:
-		// OpenGL turns it off with an all-ones pattern and never sets 3.04
-		// bit 8, which IRIS GL keeps set all the time with a solid pattern
-		// when unstippled. The position carries on from line to line and
-		// does not advance after a line's last pixel, the first of the next
-		// segment of a polyline. 3.0d bits 7-0 are not the repeat: the
+		// both libraries turn it off with a solid pattern. The position
+		// carries on from line to line and does not advance after a line's
+		// last pixel, the first of the next segment of a polyline. 3.0d
+		// bits 7-0 are not the repeat: the
 		// libraries write the factor there too, but the GE's wide-line
 		// passes write the count left for the pattern's first bit (factor -
 		// 1 at its start)
@@ -4928,17 +4942,17 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		// (8.11), taken away along a line that goes the other way (as for
 		// polygon spans); a flat line comes with zero steps
 		bool const gouraud = !BIT(m_re3[RE3_MODE], RE3_MODE_FLAT);
-		double const cdir = ((xmajor ? x1 - x0 : y1 - y0) < 0) ? -1.0 : 1.0;
+		double const cdir = (dmajor < 0) ? -1.0 : 1.0;
 		bool const rgb = !BIT(m_re3[RE3_MODE], RE3_MODE_CI);
 		double const cmax = rgb ? double(0xff << 11 | 0x7ff) : double(0xfff << 11 | 0x7ff);
-		// 3.04 bit 13 (OpenGL sets it, IRIS GL never): the line's last
+		// 3.04 bit 13 (OpenGL, and IRIS GL with subpixel): the line's last
 		// pixel is left for the next segment, as OpenGL's lines cover their
 		// first pixel up to but not including their last
 		int const last = n - (BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_SKIPLAST) ? 1 : 0);
 		for (int i = 0; i <= last; i++)
 		{
-			double const t = n ? double(i) / n : 0.0;
-			double const x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
+			int const p = p0 + dir * i;
+			double const m = minor0 + slope * i * dir;
 			if (!stipple || BIT(m_re3[RE3_LINESTYLE], 8 + (m_ls_pos / repeat) % 16))
 			{
 				u32 v[4];
@@ -4947,16 +4961,14 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 						v[c] = u32(std::clamp(double(m_re3[RE3_RED + c] & 0x7fffff) + cdir * double(s32(m_re3[RE3_DX_R + c])) * i, 0.0, cmax));
 				if (!wide && gouraud)
 				{
-					int const px = re3_line_px(x), py = re3_line_px(y);
+					int const px = xmajor ? p : re3_line_px(m), py = xmajor ? re3_line_px(m) : p;
 					if (px >= 0 && px < int(FB_WIDTH) && py >= 0 && py < int(FB_HEIGHT))
 						re3_shaded_put(m_fb[py * FB_WIDTH + px], v, px, py);
 				}
 				else if (!wide)
-					re3_gl_plot(re3_line_px(x), re3_line_px(y));
-				else if (xmajor)
-					re3_aa_pair(re3_line_px(x), y, true, gouraud ? v : nullptr);
+					re3_gl_plot(xmajor ? p : re3_line_px(m), xmajor ? re3_line_px(m) : p);
 				else
-					re3_aa_pair(re3_line_px(y), x, false, gouraud ? v : nullptr);
+					re3_aa_pair(p, m, xmajor, gouraud ? v : nullptr);
 			}
 			if (stipple && i < n)
 				m_ls_pos++;
@@ -4967,7 +4979,7 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		double const x0 = re3_coord(m_re3[RE3_XA]), x1 = re3_coord(m_re3[RE3_XC]), y = re3_coord(m_re3[RE3_XB]);
 		if (std::isnan(x0) || std::isnan(x1) || std::isnan(y) || std::fabs(x1 - x0) > FB_WIDTH)
 			return;
-		int const row = re3_line_px(y);
+		int const row = re3_point_px(y);
 		for (int x = int(std::ceil(std::min(x0, x1))); x < int(std::ceil(std::max(x0, x1))); x++)
 			re3_gl_plot(x, row);
 	}

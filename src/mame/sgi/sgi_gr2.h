@@ -610,7 +610,7 @@ private:
 		RE3_ZMODE_CLEAR        =  3,
 		RE3_ZMODE_ENABLE       = 10,
 		RE3_LINEMODE_REPEAT    =  0, // 8 bits: the line-stipple repeat factor
-		RE3_LINEMODE_STYLE     =  8,
+		RE3_LINEMODE_INTEGER   =  8, // the ends are taken as whole pixels (IRIS GL without subpixel)
 		RE3_LINEMODE_WIDE      =  9,
 		RE3_LINEMODE_AA        = 10, // 3 bits
 		RE3_LINEMODE_SKIPLAST  = 13, // the last pixel is not drawn
