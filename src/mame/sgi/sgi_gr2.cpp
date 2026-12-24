@@ -4797,8 +4797,13 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 	auto const coord = [this, point] (unsigned reg) { double const c = re3_coord(m_re3[reg]); return point ? std::floor(c + 0.5) : c; };
 	int const x0 = std::max(0, int(std::ceil(coord(RE3_XA))));
 	int const x1 = std::min(int(FB_WIDTH), int(std::ceil(coord(RE3_XB)))) - 1;
-	int const y0 = std::max(0, int(std::floor(coord(RE3_YMID))) + 1);
+	int const ymid = std::max(0, int(std::floor(coord(RE3_YMID))) + 1);
 	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(coord(RE3_YTOP))));
+	// the rows below the middle end at 1.02, as a polygon's: only the GL's
+	// screen boxes have any (1.04 = 1.05), every other rectangle has
+	// 1.03 = 1.04
+	int const x2 = std::min(int(FB_WIDTH), int(std::ceil(coord(RE3_XC)))) - 1;
+	int const y0 = std::min(ymid, std::max(0, int(std::floor(coord(RE3_YBOT))) + 1));
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
 
 	// one depth for the whole rectangle (the host's pixels, one by one);
@@ -4810,7 +4815,7 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 		m_re3_zpix = true;
 	}
 	for (int y = y0; y <= y1; y++)
-		for (int x = x0; x <= x1; x++)
+		for (int x = x0; x <= ((y < ymid) ? x2 : x1); x++)
 		{
 			u32 &px = m_fb[y * FB_WIDTH + x];
 			re3_put(px, color);
