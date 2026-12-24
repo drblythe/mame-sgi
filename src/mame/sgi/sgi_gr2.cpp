@@ -302,15 +302,10 @@ inline bool f_isfloat_op(unsigned op)
  *              points)
  *   tile       a DMA span (2.1f = 0x200000) fed by the GE's tile funnel
  */
-// a GE value: a float (exponent bits set), or zero, the same in every
-// format (the GE's 0.0; the microcode's unbiased fixed point; the biased
-// fixed point of the PROM and X puts x 0 at 0x400000, never at 0)
-inline bool re3_from_ge(u32 v) { return (v & 0x7f800000) || !(v & 0x7fffffff); }
-
 inline bool re3_is_fixed(u32 v)
 {
 	if (!(v & 0x7f800000))
-		return (v & 0x7fffffff) != 0;
+		return true;
 	// a positive float NaN or infinity (the GE's 0x7fc00000 'no position',
 	// e.g. the line command a move2i sends from the previous point) is a
 	// float, never fixed point (those leave bits 30-23 clear)
@@ -324,18 +319,20 @@ inline bool re3_is_fixed(u32 v)
 	if ((v & 0x7f800000) == 0x45800000)
 		return true;
 	// fixed point from the microcode's (v ^ 0x800) * 0x800 keeps the
-	// coordinate's upper bits above bit 22: a far off-screen coordinate
-	// gives a small exponent field; a GE float near 0 (a vertex clipped to
-	// the screen's left edge, x = 0.0019) has an exponent of 0x60 or more
-	float const f = std::fabs(u2f(v));
-	return !(f < 8192.0f && BIT(v, 23, 8) >= 0x40);
+	// coordinate's upper bits above bit 22: small exponent fields, or
+	// nearly all ones for negative coordinates. A float is never near
+	// either: its smallest is one clipped to the screen's left edge
+	return BIT(v, 23, 8) < 0x40 || BIT(v, 23, 8) >= 0xc0;
 }
 
+// a coordinate: fixed point (exponent 0) counts from -2048, a float from 2:
+// the GE adds its constant 2.0 to every float coordinate, which keeps their
+// exponents off the fixed-point one. Pixel p is at p in both
 inline double re3_coord(u32 v)
 {
 	if (re3_is_fixed(v))
 		return double(v & 0x7fffff) / 2048.0 - 2048.0;
-	return double(u2f(v));
+	return double(u2f(v)) - 2.0;
 }
 
 } // anonymous namespace
@@ -1965,11 +1962,12 @@ void sgi_gr2_device::hq_run_tokens()
 				if ((src == 0 || BIT(w, 21)) && hq_swap_stop())
 					break;
 				// data for the RAM0 of a GE whose work is bound to the
-				// dispatch register but not started: that work runs first
-				// (the attribute sequence's copies are no new data)
+				// dispatch register but not started: that work runs first,
+				// for the attribute sequence's copies too (at a polygon's end
+				// they go to the next GE, which can hold its first vertices)
 				bool const slotdata = (dst >= HQS_RAM0 && dst < HQS_ATTR) || (dst >= HQS_ATTR_RAM0 && dst < HQS_ACT_ATTR);
 				bool const snapshot = src == 3 && !BIT(w, 21);
-				if (snapshot || (!m_hq_attr_run && (dst < 128 || slotdata)))
+				if (snapshot || dst < 128 || slotdata)
 				{
 					u8 const tg = snapshot ? u8(1U << m_hq_rot) : hq_targets(w);
 					bool hit = false;
@@ -2096,17 +2094,6 @@ void sgi_gr2_device::hq_run_tokens()
 			break;
 
 		case 4:
-			// bit 0x200 clears every GE's clip outcodes, before the word
-			// starts a pass: the routines that latch and test them with no
-			// clear of their own (the cmov routine 0x5f04, the lines 0x3802
-			// and 0x3c02) are started with it, and the cmov routine leaves
-			// them set when it skips a point outside the viewport
-			if (w & HQCTL_CLIPCLR)
-				for (unsigned i = 0; i < ges(); i++)
-				{
-					m_ge[i].cor = m_ge[i].ccv = m_ge[i].ccn = 0;
-					m_ge[i].cand = 0x3f;
-				}
 			if (!(w & (HQCTL_ATTRSEQ | HQCTL_ATTREND)))
 			{
 				// bit 0x400, go: the dispatched work starts, before the word
@@ -2322,10 +2309,11 @@ void sgi_gr2_device::ge_decode(unsigned pc)
 		plan |= P_PASS;
 	if (w.alua == 0 || w.alub == 0)
 		plan |= P_RA0OP;
-	// see ge_exec for the constant 2.0 operands
-	if (w.alua == 4 && (aop == 9 || (aop >= 60 && aop <= 62)))
+	// source 4 is the constant 2.0 on both ALU inputs (on the multiplier's
+	// it is the bus)
+	if (w.alua == 4)
 		plan |= P_A2;
-	if (w.alub == 4 && (aop == 9 || aop == 15 || aop == 6))
+	if (w.alub == 4)
 		plan |= P_B2;
 	unsigned const ms = mem & 7;
 	if (mem == GE7_MEM_PTR_BUS || mem == GE7_MEM_BASE_ST || mem == GE7_MEM_FADDR || mem == GE7_MEM_FCOUNT ||
@@ -2334,7 +2322,7 @@ void sgi_gr2_device::ge_decode(unsigned pc)
 	// the operand sources (see ge_exec's src for the general path)
 	ge7_state const &s0 = m_ge[0];
 	auto at = [&s0](u32 const *p) { return u16(reinterpret_cast<u8 const *>(p) - reinterpret_cast<u8 const *>(&s0)); };
-	auto opnd = [&](unsigned k, unsigned code, unsigned regi, bool alu_b)
+	auto opnd = [&](unsigned k, unsigned code, unsigned regi)
 	{
 		u8 d = OP_SLOW | OP_ALLSORT;
 		u16 off = 0;
@@ -2351,25 +2339,16 @@ void sgi_gr2_device::ge_decode(unsigned pc)
 		case 1: d = OP_STATE | OP_SORT2; off = at(&s0.ram2[0]) + 4 * w.ram2a; break;
 		case 2: d = OP_STATE | OP_SORT2; off = at(&s0.ram1[0]) + 4 * w.ram1a; break;
 		case 3: d = OP_STATE; off = at(&s0.reg[0]) + 4 * regi; break;
-		case 4:
-			if (alu_b && mem == GE7_MEM_NONE)
-				d = OP_ZERO;
-			else
-			{
-				d = OP_STATE;
-				off = at(&s0.bus);
-			}
-			break;
-		case 5: d = OP_STATE; off = at(&s0.bus); break;
+		case 4: case 5: d = OP_STATE; off = at(&s0.bus); break;
 		case 6: d = OP_STATE; off = at(&s0.out); break;
 		default: d = OP_STATE; off = at(&s0.mout); break;
 		}
 		w.opdesc[k] = d;
 		w.opoff[k] = off;
 	};
-	opnd(0, w.alua, w.alua_reg, false);
-	opnd(1, w.alub, w.alub_reg, true);
-	opnd(2, w.mpya, w.mpya_reg, false);
+	opnd(0, w.alua, w.alua_reg);
+	opnd(1, w.alub, w.alub_reg);
+	opnd(2, w.mpya, w.mpya_reg);
 	if (w.mpyb == 4 || w.mpyb == 5)
 	{
 		// the seed ROMs
@@ -2377,7 +2356,7 @@ void sgi_gr2_device::ge_decode(unsigned pc)
 		w.opoff[3] = 0;
 	}
 	else
-		opnd(3, w.mpyb, w.mpyb_reg, false);
+		opnd(3, w.mpyb, w.mpyb_reg);
 
 	// a plain word: sequencer control 0, no condition or sort function, no
 	// sort control, receive or RE3 strobe, and a memory code that at most
@@ -2474,6 +2453,12 @@ void sgi_gr2_device::ge_pass(u8 const *order, unsigned n, u16 pc)
 		g.ptr_stack.clear();
 		g.tsort_restore = -1;
 		g.annul_ret = g.annul = false;
+		g.cancel_latch = g.cancel = false;
+		// a start clears the clip outcodes: the cmov routine 0x5f04 and the
+		// lines 0x3802 and 0x3c02 latch and test them with no clear of their
+		// own, and the cmov routine leaves them set when it skips a point
+		g.cor = g.ccv = g.ccn = 0;
+		g.cand = 0x3f;
 		g.entry = true;
 		g.secoff = 0;
 		g.insec = false;
@@ -2912,8 +2897,16 @@ void sgi_gr2_device::ge_re3(unsigned ge, u16 reg, u32 data)
 {
 	if (m_pass_on && m_pass_n > 1)
 		m_ge[ge].re3buf.emplace_back(reg, data);
-	else if (reg == RE3_DMA_WORD)
+	else
+		ge_re3_out(reg, data);
+}
+
+void sgi_gr2_device::ge_re3_out(u16 reg, u32 data)
+{
+	if (reg == RE3_DMA_WORD)
 		re3_dma_word(data);
+	else if (reg == RE3_CANCELLED)
+		re3_cancelled();
 	else
 		re3_write(reg, data);
 }
@@ -2925,12 +2918,7 @@ void sgi_gr2_device::ge_re3_drain()
 	{
 		ge7_state &g = m_ge[m_pass_order[k]];
 		for (auto const &[reg, data] : g.re3buf)
-		{
-			if (reg == RE3_DMA_WORD)
-				re3_dma_word(data);
-			else
-				re3_write(reg, data);
-		}
+			ge_re3_out(reg, data);
 		g.re3buf.clear();
 	}
 }
@@ -3306,10 +3294,11 @@ std::string sgi_gr2_device::ge_unhandled(ge7_word const &w) const
 		bool const known = sel == GE7_SPF_QLATCH || sel == GE7_SPF_TLATCH || sel == GE7_SPF_MFSET ||
 			sel == GE7_SPF_MFCLR || sel == GE7_SPF_OUTMERGE || sel == GE7_SPF_FLAGREG ||
 			(w.d58 && ((sel >= GE7_SPF_OUTCODE && sel <= GE7_SPF_OUTCODE + 5) || sel == GE7_SPF_OUTCLR || sel == GE7_SPF_PAIRTGL)) ||
-			// control/sync with no data effect seen (the PROM's and the
-			// diagnostics' routines that use them draw right without them;
-			// likely RE3 FIFO flow control)
-			(w.d58 && sel == 0x6c) || (!w.d58 && (sel == 0x62 || sel == 0x63 || sel == 0x70 || sel == 0x7d || sel == 0x7e));
+			sel == GE7_SPF_CANCEL || sel == GE7_SPF_CANCELCLR ||
+			(!w.d58 && sel >= GE7_COND_N && sel <= GE7_COND_NP) ||
+			(w.d58 && (sel == GE7_CLIP_CLIP || sel == GE7_CLIP_REJECT || sel == GE7_CLIP_INSIDE)) ||
+			// control/sync with no data effect seen
+			(w.d58 && sel == 0x6c) || (!w.d58 && sel == 0x70);
 		if (!known)
 			out += util::string_format(" spf%02x", sel);
 	}
@@ -3427,7 +3416,7 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 		return (g.sort_mode == 1) ? (a ^ (g.qsam << 5) ^ g.vswap) : a;
 	};
 
-	auto src = [&](unsigned code, u32 regval, bool alu_a, bool alu_b = false) -> u32
+	auto src = [&](unsigned code, u32 regval, bool alu_a) -> u32
 	{
 		if (code <= 2 && g.sort_mode == 2)
 		{
@@ -3471,14 +3460,7 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 		case 1: return g.ram2[ram2a];
 		case 2: return g.ram1[ram1a];
 		case 3: return regval;
-		case 4:
-			// with no shared-RAM access the bus is undriven and the ALU B
-			// input sees 0 (A sees the latch): FMIN(source 4, source 4)
-			// gives P = 1 (the quad routine's slot 1/3 lighting entries)
-			if (alu_b && mem == GE7_MEM_NONE)
-				return 0;
-			return g.bus;
-		case 5: return g.bus;
+		case 4: case 5: return g.bus;
 		case 6: return g.out;
 		default: return g.mout;
 		}
@@ -3486,7 +3468,7 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 
 	// an operand by its decoded source (k: ALU A, ALU B, multiplier A, B):
 	// a direct load unless this GE's sort mode remaps it
-	auto opnd = [&](unsigned k, unsigned code, unsigned regi, bool alu_a, bool alu_b = false) -> u32
+	auto opnd = [&](unsigned k, unsigned code, unsigned regi, bool alu_a) -> u32
 	{
 		unsigned const d = w.opdesc[k];
 		if (!BIT(d, 4 + g.sort_mode))
@@ -3495,31 +3477,19 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 			{
 			case OP_STATE: return *reinterpret_cast<u32 const *>(reinterpret_cast<u8 const *>(&g) + w.opoff[k]);
 			case OP_RAM0: return ram0[w.opoff[k]];
-			case OP_ZERO: return 0;
 			default: break;
 			}
 		}
-		return src(code, g.reg[regi], alu_a, alu_b);
+		return src(code, g.reg[regi], alu_a);
 	};
 
 	// ALU
 	unsigned const aop = w.aluop;
 	u32 a = (plan & P_A2) ? 0x40000000 : opnd(0, w.alua, w.alua_reg, true);
-	u32 b = (plan & P_B2) ? 0x40000000 : opnd(1, w.alub, w.alub_reg, false, true);
-	// the ops with B as their main operand (FRSUB, FIXB, FPASSB) see source
-	// 4 as the constant 2.0, unless the word stores to shared RAM (memory
-	// codes 0x1x), when the bus carries the store data: the IRIX microcode's
-	// Newton-Raphson reciprocal steps (FRSUB, 2 - x * y), the wide-line
-	// loops' stroke width (FIXB: the countdown and the line command 2.1f =
-	// 2) and step (FPASSB: each pass moves the stroke by it), the IRIS GL
-	// point command (FIXB); FIXB of a store word's data clears the line
-	// command at the start of a line token
-	// the shifts by an immediate count (SLRBR, SARBR, SLLBR) see source 4
-	// as 2.0 too: the GL line routines' wide-line flag and stippled pass
-	// step (OpenGL 0x3b2a, IRIS GL 0x7b5d: 2.0 >> 30 = 1), where the
-	// pointer sits on the context's colour bias (16.0 RGB, 1.0 colour
-	// index), which as the operand stopped colour-index stippled wide lines
-	// stepping
+	u32 b = (plan & P_B2) ? 0x40000000 : opnd(1, w.alub, w.alub_reg, false);
+	// (the constant 2.0, ge_plan's P_A2 and P_B2: the reciprocals' 2 - x * y,
+	// the origin of the RE3's float coordinates, and as an integer source:
+	// FIXB gives 2, the line command, and a shift right by 30 gives 1)
 	unsigned const sel = w.sel;
 	u32 r = a;
 	int nin = -1;
@@ -3569,7 +3539,11 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 					qb = std::fabs(qb);
 				}
 			}
-			p = (aop == 10 || aop == 30) ? (qb < qa) : (qb > qa);
+			// equal floats pass B (the quad lighting picks a vertex slot
+			// with FMIN(2.0, 2.0), 0x4204, against FMIN(0.0, 2.0)), equal
+			// raw values A (the edge pass's loop ends on that)
+			bool const tie = qa == qb && !den_a && !den_b;
+			p = tie || ((aop == 10 || aop == 30) ? (qb < qa) : (qb > qa));
 			r = p ? b : a;
 		}
 		break;
@@ -3698,12 +3672,13 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	else if (cond_ctl && w.d58 && (sel == GE7_CLIP_CLIP || sel == GE7_CLIP_REJECT || sel == GE7_CLIP_INSIDE))
 	{
 		// clip tests on the outcodes since the last clear: 0x69 every
-		// vertex inside (draw), 0x66 some vertex outside but no plane with
-		// all of them outside (clip), 0x67 all outside one plane (reject)
+		// vertex inside (draw), 0x66 some vertex outside (clip), 0x67 all
+		// outside one plane (reject: every clipper 0x66 leads to tests it
+		// first)
 		if (sel == GE7_CLIP_INSIDE)
 			take = g.cor == 0;
 		else if (sel == GE7_CLIP_CLIP)
-			take = g.cor != 0 && g.cand == 0;
+			take = g.cor != 0;
 		else
 			take = g.cand != 0;
 	}
@@ -3785,10 +3760,11 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 			// merge the word this one drives onto the bus into the
 			// outcodes: a stored vertex's outcode word (RAM2 / RAM1 0x18 in
 			// the strip vertex), so the strip's clip test sees the whole
-			// triangle
+			// triangle. A polygon of more than four vertices keeps the word
+			// of its first ones in shared RAM the same way
 			u32 const v = (w.drive == 1) ? g.ram2[w.ram2a] : (w.drive == 2) ? g.ram1[w.ram1a] : g.o;
 			g.cor |= v & 0x3f;
-			g.cand &= v & 0x3f;
+			g.cand &= BIT(v, 6, 6);
 		}
 		else if (sel == GE7_SPF_OUTCLR && w.d58)
 		{
@@ -3798,6 +3774,33 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 		}
 		else if (sel == GE7_SPF_PAIRTGL && w.d58)
 			g.vswap ^= 0x40;
+		// a condition latched (0x60-0x6b as in a branch, or a clip test),
+		// and applied by 0x7d: while it holds, this GE's RE3 commands are
+		// cancelled, to the routine's end or the next 0x7d. So a routine
+		// drops a primitive without a branch: a point outside (0x351d), a
+		// dash that is off (0x7c27), a line rejected by the clipper (0x391d
+		// latches a constant true and returns to it). 0x7e clears the latch
+		else if (sel == GE7_SPF_CANCEL && !w.d58)
+			g.cancel = g.cancel_latch;
+		else if (sel == GE7_SPF_CANCELCLR && !w.d58)
+			g.cancel_latch = false;
+		else if (w.d58 && (sel == GE7_CLIP_CLIP || sel == GE7_CLIP_REJECT || sel == GE7_CLIP_INSIDE))
+			g.cancel_latch = (sel == GE7_CLIP_INSIDE) ? (g.cor == 0) : (sel == GE7_CLIP_CLIP) ? (g.cor != 0) : (g.cand != 0);
+		else if (!w.d58 && sel >= GE7_COND_N && sel <= GE7_COND_NP)
+			switch (sel)
+			{
+			case GE7_COND_N: g.cancel_latch = ft & F_N; break;
+			case 0x61: g.cancel_latch = ft & (F_N | F_Z); break;
+			case GE7_COND_Z: g.cancel_latch = ft & F_Z; break;
+			case GE7_COND_NN: g.cancel_latch = !(ft & F_N); break;
+			case GE7_COND_NZ: case 0x65: g.cancel_latch = !(ft & (F_N | F_Z)); break;
+			case 0x66: g.cancel_latch = ft & F_MN; break;
+			case 0x67: g.cancel_latch = ft & F_MZ; break;
+			case GE7_COND_NMN: g.cancel_latch = !(ft & F_MN); break;
+			case GE7_COND_NMZ: g.cancel_latch = !(ft & F_MZ); break;
+			case 0x6a: g.cancel_latch = ft & F_P; break;
+			default: g.cancel_latch = !(ft & F_P); break;
+			}
 	}
 	// the RAM0 slot register: the slot of the last RAM0 access, an ALU
 	// operand read or a write (not a 0x7b flag-register access), as
@@ -3836,9 +3839,9 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	}
 
 	// writes, at the end of the word
-	// with D83 the word's writes take the outcodes so far (the clipper's
-	// plane mask) instead of O
-	u32 const ov = (w.flags & ge7_word::D83) ? u32(g.cor | g.ccv) : g.o;
+	// with D83 the word's writes take the outcodes so far instead of O: OR
+	// in bits 5-0 (the clipper's plane mask), AND in bits 11-6
+	u32 const ov = (w.flags & ge7_word::D83) ? (u32(g.cor | g.ccv) | (u32(g.ccn ? (g.cand & g.ccv) : g.cand) << 6)) : g.o;
 	// shared-RAM store data: O, or with D88 the register D[19:16]
 	u32 const sv = (w.flags & ge7_word::REGST) ? g.reg[w.store_reg] : ov;
 	u32 dv = 0;
@@ -4156,7 +4159,10 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 	}
 
 	if (!Plain && (w.flags & ge7_word::RE3))
-		ge_re3(ge, w.re3_group << 5 | w.re3_reg, ov);
+	{
+		u16 const reg = w.re3_group << 5 | w.re3_reg;
+		ge_re3(ge, (reg == RE3_CMD && g.cancel) ? RE3_CANCELLED : reg, ov);
+	}
 
 	// O pipeline
 	if (g.o_load)
@@ -4456,6 +4462,15 @@ void sgi_gr2_device::re3_data_word(u32 data)
 		re3_pattern_fixed(data);
 }
 
+// a command the GE cancelled: it draws nothing, and the coordinates sent for
+// it are not the next command's
+void sgi_gr2_device::re3_cancelled()
+{
+	m_re3_coords = 0;
+	m_re3_gln0 = m_re3_gln2 = 0;
+	m_re3_gl1 = m_re3_gl1first = false;
+}
+
 // a command (2.1f): bits 1-0 the shape (0 rectangle, 1 triangle, 2 line,
 // point or span), bit 21 DMA
 void sgi_gr2_device::re3_command(u32 data)
@@ -4474,7 +4489,7 @@ void sgi_gr2_device::re3_command(u32 data)
 	// GL wrote the line's coordinates before the command, as floats (X's
 	// and the textport's are fixed point)
 	m_re3_glline = m_re3_wait && data == 2 && ((m_re3_gln0 && !re3_is_fixed(m_re3_gl0[1])) || (m_re3_gln2 && !re3_is_fixed(m_re3_gl2[1])));
-	// a GL point: command 0 after x - 0.5 (1.00), y (1.01) and x + 0.5
+	// a GL point: command 0 after its left end (1.00), y (1.01) and right end
 	// (1.02) as floats with no y range (1.03-1.05): a one-row span
 	if (m_re3_wait && data == 0 && (m_re3_coords & 0x3f) == RE3_EDGES && m_re3_gl1 && !re3_is_fixed(m_re3_gl1v))
 	{
@@ -4652,8 +4667,8 @@ u32 sgi_gr2_device::re3_rgb_pixel(u32 r8, u32 g8, u32 b8, int x, int y) const
  * 1.0): the long edge 1.00 / 0.00 and the upper short edge 1.01 / 0.08
  * from the top, the lower short edge 1.02 / 0.10 from the middle; each x
  * is the edge on its starting y (1.05 or 1.04) floored to 1/8 row (solved
- * from OpenGL triangles with fractional vertices). Pixel centres (x + 0.5,
- * row + 0.5) inside [left, right) and (bottom, top] are drawn, in the flat colour, or with 3.03 bit 15 clear (GL's shademodel
+ * from OpenGL triangles with fractional vertices). Pixels whose
+ * position is inside [left, right) and (bottom, top] are drawn, in the flat colour, or with 3.03 bit 15 clear (GL's shademodel
  * GOURAUD; X and FLAT set it) with the colour plane the GE
  * sends: per component (red, green, blue, alpha) 2.00 + c the start, 2.12 + c the step per pixel
  * along a span away from the long edge (leftward when 2.1f = 1), 2.06 + c
@@ -4698,6 +4713,8 @@ void sgi_gr2_device::re3_triangle()
 	// the edge x registers hold each edge on its starting y floored to 1/8
 	// row (the GE sends 1.05 and 1.04 0.0005 below the vertices)
 	double const ya = std::floor(ytop * 8.0) / 8.0, ym8 = std::floor(ymid * 8.0) / 8.0;
+	// the start colour is the first pixel's: the leftmost of the span, or
+	// the rightmost when it goes left
 	double const xref = std::ceil(xa) - (dir < 0.0 ? 1.0 : 0.0), yref = ya;
 	// the depth plane starts at the colour's x; its rows are taken from 1/16
 	// row below the top, not from the 1/8 row the start value belongs to
@@ -4712,7 +4729,7 @@ void sgi_gr2_device::re3_triangle()
 		u32 v[4];
 		for (int c = 0; c < 4; c++)
 		{
-			double const f = c0[c] + dcdx[c] * (x + 0.5 - xref) + dcdrow[c] * (yref - (r + 0.5));
+			double const f = c0[c] + dcdx[c] * (x - xref) + dcdrow[c] * (yref - r);
 			v[c] = u32(std::clamp(f, 0.0, cmax));
 		}
 		m_re3_apix = s32(v[3]);
@@ -4721,12 +4738,12 @@ void sgi_gr2_device::re3_triangle()
 	};
 	if (std::isnan(ytop) || std::isnan(ybot) || ytop - ybot > FB_HEIGHT)
 		return;
-	int const rtop = std::min(int(FB_HEIGHT) - 1, int(std::floor(ytop - 0.5)));
-	int const rbot = std::max(0, int(std::floor(ybot - 0.5)) + 1);
+	int const rtop = std::min(int(FB_HEIGHT) - 1, int(std::floor(ytop)));
+	int const rbot = std::max(0, int(std::floor(ybot)) + 1);
 	LOGMASKED(LOG_RE3, "re3 polygon rows %d-%d colour %x\n", rbot, rtop, color);
 	for (int r = rtop; r >= rbot; r--)
 	{
-		double const yc = r + 0.5;
+		double const yc = r;
 		double const x1 = xa + sa * (ya - yc);
 		double const x2 = (yc > ymid) ? xb + sb * (ya - yc) : xc + sc * (ym8 - yc);
 		if (std::isnan(x1) || std::isnan(x2))
@@ -4734,15 +4751,15 @@ void sgi_gr2_device::re3_triangle()
 		// x in the RE3's fixed point (11 fraction bits): an edge through a
 		// pixel centre takes the pixel on the left edge, not on the right
 		auto const fixed = [] (double x) { return std::round(x * 2048.0) / 2048.0; };
-		int const p0 = std::max(0, int(std::ceil(fixed(std::min(x1, x2)) - 0.5)));
-		int const p1 = std::min(int(FB_WIDTH), int(std::ceil(fixed(std::max(x1, x2)) - 0.5)));
+		int const p0 = std::max(0, int(std::ceil(fixed(std::min(x1, x2)))));
+		int const p1 = std::min(int(FB_WIDTH), int(std::ceil(fixed(std::max(x1, x2)))));
 		for (int x = p0; x < p1; x++)
 		{
 			if (stipple && !re3_stipple_bit(x, r))
 				continue;
 			if (depth)
 			{
-				double const z = z0 + dzdx * (x + 0.5 - zxref) + dzdrow * (zyref - yc);
+				double const z = z0 + dzdx * (x - zxref) + dzdrow * (zyref - yc);
 				m_re3_zval = s32(std::clamp(std::floor(z), -8388608.0, 8388607.0));
 				m_re3_zpix = true;
 			}
@@ -4760,19 +4777,18 @@ void sgi_gr2_device::re3_triangle()
  */
 void sgi_gr2_device::re3_fill_fixed(u32 color)
 {
-	// columns [ceil(x0), ceil(x1)): the textport's boxes (x1 + 1/2^23 of
-	// itself, so the last column is drawn), X, the FLAT window clear and the
-	// host's pixels in the float-to-fixed form (x0 = n, x1 = n + 1/2048,
-	// token 0x02b). GL's big points (plain floats, not FLAT, with SKIPLAST
-	// as every OpenGL set-up has it) take [floor(x0), floor(x1)), which puts
-	// every point size on the OpenGL square (centres, corners, +0.25,
-	// +0.75). Fitted: which state selects the second rule is not known
+	// columns [x0, x1) and rows (y0, y1], as a polygon's. OpenGL's big
+	// points (plain floats, not FLAT, with SKIPLAST as every OpenGL set-up)
+	// have their edges rounded to the nearest pixel first, as lines have
+	// their ends: that puts every size on OpenGL's square whatever the
+	// vertex's fraction (even sizes one row high). Fitted: which state
+	// selects this is not known
 	bool const point = !re3_is_fixed(m_re3[RE3_XA]) && !BIT(m_re3[RE3_MODE], RE3_MODE_FLAT) && BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_SKIPLAST);
-	double const xa = re3_coord(m_re3[RE3_XA]), xb = re3_coord(m_re3[RE3_XB]);
-	int const x0 = std::max(0, int(point ? std::floor(xa) : std::ceil(xa)));
-	int const x1 = std::min(int(FB_WIDTH) - 1, int(point ? std::floor(xb) : std::ceil(xb)) - 1);
-	int const y0 = std::max(0, int(std::floor(re3_coord(m_re3[RE3_YMID]))) + 1);
-	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(re3_coord(m_re3[RE3_YTOP]))));
+	auto const coord = [this, point] (unsigned reg) { double const c = re3_coord(m_re3[reg]); return point ? std::floor(c + 0.5) : c; };
+	int const x0 = std::max(0, int(std::ceil(coord(RE3_XA))));
+	int const x1 = std::min(int(FB_WIDTH), int(std::ceil(coord(RE3_XB)))) - 1;
+	int const y0 = std::max(0, int(std::floor(coord(RE3_YMID))) + 1);
+	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(coord(RE3_YTOP))));
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
 
 	for (int y = y0; y <= y1; y++)
@@ -4783,14 +4799,11 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 		}
 }
 
-// a GL line's pixel: the one containing the sample point, pixel n spanning
-// (n, n + 1] on both axes. OpenGL's pixel centres (n + 0.5) give pixel n
-// and round the minor axis to the nearest row or column; IRIS GL without
-// subpixel arrives rounded to integers (the GE adds half a pixel and masks
-// the fraction), which give the pixel below, as the LG1 truncates the
-// unrounded coordinates; the rounding is inexact for some coordinates
-// (61.992 for 62), which still give the same pixel
-static inline int re3_line_px(double c) { return int(std::ceil(c)) - 1; }
+// a GL line's pixel: the nearest, the lower one half way between two.
+// OpenGL's pixel p comes at p; IRIS GL's at p + 1/2 (without subpixel it
+// arrives rounded to whole pixels, half a pixel added and the fraction
+// masked), which gives p
+static inline int re3_line_px(double c) { return int(std::ceil(c - 0.5)); }
 
 // an IRIX line span: from x 1.00, row 1.01, stepping by 0.00 in x and 0.08
 // in rows (0x8000 = one pixel), to 1.02 on the major axis (x when it steps)
@@ -4831,14 +4844,19 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		if (line)
 		{
 			m_gl_saved = false;
+			// a first vertex has no line yet: the GE sends a raw 0 (0x3893;
+			// or an integer 2, 0x3c49) as its start, exponent 0, which no
+			// float coordinate has: x of a 2D line, y of a transformed one
+			auto const nostart = [] (u32 v) { return !(v & 0x7f800000); };
+			if (order2d ? nostart(m_re3_glxa) : (has_y0 && nostart(m_re3_gl1v)))
+				return;
 			if (order2d)
 			{
 				// the untransformed (2D) lines: x0 in 1.00, y0 in 1.01, x1
 				// and y1 in 1.02, every segment; the 1.00 after the command
 				// only nudges the start (by under half a pixel), and its axis
-				// is not the minor step's. A first vertex sends x0 as a raw
-				// 0, fixed point (-2048): the line from there is dropped
-				x0 = m_re3_glxa ? re3_coord(m_re3_glxa) : -2048.0;
+				// is not the minor step's
+				x0 = re3_coord(m_re3_glxa);
 				y0 = re3_coord(m_re3_gl1v);
 				x1 = re3_coord(m_re3_gl2[0]);
 				y1 = re3_coord(m_re3_gl2[1]);
@@ -4870,7 +4888,7 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		// a new minor start moves the line across its minor axis
 		if (trig_minor || n0 >= 3 || restart)
 		{
-			double const m = std::fabs(re3_coord(trig_minor ? trig : m_re3_gl0[1]));
+			double const m = re3_coord((trig_minor ? trig : m_re3_gl0[1]) & 0x7fffffff);
 			if (std::isnan(m))
 				return;
 			double const d = m - c;
@@ -4949,10 +4967,8 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 		double const x0 = re3_coord(m_re3[RE3_XA]), x1 = re3_coord(m_re3[RE3_XC]), y = re3_coord(m_re3[RE3_XB]);
 		if (std::isnan(x0) || std::isnan(x1) || std::isnan(y) || std::fabs(x1 - x0) > FB_WIDTH)
 			return;
-		int const row = int(std::floor(y));
-		// pixel centres in [x0, x1), as for the polygon rows (IRIS GL's
-		// smooth points come at integer centres, a little either side)
-		for (int x = int(std::ceil(std::min(x0, x1) - 0.5)); x < int(std::ceil(std::max(x0, x1) - 0.5)); x++)
+		int const row = re3_line_px(y);
+		for (int x = int(std::ceil(std::min(x0, x1))); x < int(std::ceil(std::max(x0, x1))); x++)
 			re3_gl_plot(x, row);
 	}
 }
@@ -4968,7 +4984,7 @@ void sgi_gr2_device::re3_gl_plot(int x, int y)
  * straddle the minor coordinate m, both in the colour, or for antialiasing
  * (bits 12-10) weighted by its distance from them. The weights
  * are a table of eight 4-bit intensities in 3.1e:3.1d (entry 0 in 3.1e
- * bits 15-12), indexed by the top three bits of the fraction f of m - 0.5:
+ * bits 15-12), indexed by the top three bits of the fraction f of m:
  * entry f for the far pixel, 7 - f for the near one (IRIS GL loads 2, 4,
  * 6, 7, 8, 9, 11, 13, the ramp its LG1 back end loads for the same
  * two-pixel passes). In colour index modes the weight replaces the low four
@@ -4988,9 +5004,8 @@ void sgi_gr2_device::re3_shaded_put(u32 &px, u32 const *v, int x, int y)
 
 void sgi_gr2_device::re3_aa_pair(int major, double m, bool xmajor, u32 const *shade)
 {
-	double const c = m - 0.5;
-	int const lo = int(std::floor(c));
-	unsigned const f = std::min(7U, unsigned((c - lo) * 8.0));
+	int const lo = int(std::floor(m));
+	unsigned const f = std::min(7U, unsigned((m - lo) * 8.0));
 	u32 const table = (m_re3[RE3_AAWEIGHT_HI] & 0xffff) << 16 | (m_re3[RE3_AAWEIGHT_LO] & 0xffff);
 	for (int k = 0; k < 2; k++)
 	{

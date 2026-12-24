@@ -89,6 +89,8 @@ private:
 		u32 sflags = 0;             // slot-status register (conditions 0x40-0x5f)
 		u8 cor = 0, cand = 0x3f;    // clip outcodes since the last clear: OR and AND over the vertices
 		u8 ccv = 0, ccn = 0;        // outcode bits of the current vertex, latches so far
+		bool cancel_latch = false;  // the condition a special function 0x60-0x6b latched
+		bool cancel = false;        // applied by 0x7d: this GE's RE3 commands are cancelled
 		std::vector<std::tuple<u8, u8, u32>> deferred; // GE-bus receives held to the end (RAM 1/2, address, data)
 		int ram0_wa = -1;  // RAM0 write in the pipeline: address, value
 		u32 ram0_wv = 0;
@@ -197,6 +199,7 @@ private:
 	void ge_resume();
 	void ge_tsort_restore(ge7_state &g);
 	static constexpr u16 RE3_DMA_WORD = 0xffff; // a funnel word in a GE's RE3 buffer
+	static constexpr u16 RE3_CANCELLED = 0xfffe; // a cancelled command there
 	void ge_pass(u8 const *order, unsigned n, u16 pc);
 	void ge_pass_loop();
 	void ge_pass_end();
@@ -256,6 +259,8 @@ private:
 	u32 re3_blend(const u32 &px, u32 src) const;
 	void re3_data_word(u32 data);
 	void re3_command(u32 data);
+	void re3_cancelled();
+	void ge_re3_out(u16 reg, u32 data);
 	void re3_put(u32 &px, u32 src);
 	void re3_put_pixel(u32 &px, u32 src);
 	u32 re3_dma_word(u32 data);
@@ -446,7 +451,7 @@ private:
 		HQCTL_CTRSTEP  = 0x000040, // ge_ctr to the next GE
 		HQCTL_SLOT1    = 0x000080, // vertex slot 1; with SLOT0: next slot
 		HQCTL_FREESLOT = 0x000100, // with B20: the next free vertex slot
-		HQCTL_CLIPCLR  = 0x000200, // clear the GEs' clip outcodes
+		HQCTL_B9       = 0x000200, // unknown: set in most start words
 		HQCTL_GO       = 0x000400, // start the pending dispatch
 		HQCTL_B11      = 0x000800, // with ALL (command code 3): start the closed GEs only; alone: unknown
 		HQCTL_ALL      = 0x001000, // a go that finds no GE with data runs every GE
@@ -518,6 +523,8 @@ private:
 		GE7_SPF_MFSET      = 0x79,
 		GE7_SPF_MFCLR      = 0x7a,
 		GE7_SPF_FLAGREG    = 0x7b,
+		GE7_SPF_CANCEL     = 0x7d,
+		GE7_SPF_CANCELCLR  = 0x7e,
 	};
 	// RE3 registers: group << 5 | register (group.register in the comments)
 	enum re3_reg : u8
