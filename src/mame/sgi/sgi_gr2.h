@@ -229,6 +229,8 @@ private:
 	void ge_step_all(ge7_word const &word, u16 pc, int *act, u16 *tgt);
 	void re3_write(unsigned reg, u32 data);
 	void re3_fill_fixed(u32 color);
+	double re3_depth(unsigned hi) const;
+	bool re3_depth_test() const { return has_zbuffer() && BIT(m_re3[RE3_ZMODE], RE3_ZMODE_ENABLE) && BIT(m_re3[RE3_MODE], RE3_MODE_PIXEL); }
 	void re3_triangle();
 	void hq_slot(u32 w);
 	unsigned hq_slot_base() const;
@@ -597,6 +599,7 @@ private:
 		RE3_MODE_STIPPLE       = 17, // polygon stipple from the stipple RAM
 		RE3_MODE_DITHER        = 19,
 		RE3_MODE_BLEND         = 21,
+		RE3_MODE_PIXEL         = 22, // drawn pixel by pixel, depth tested; clear: a block fill
 		RE3_MODE_LOGICEN       =  4,
 		RE3_CMD_DIR            =  0,
 		RE3_READSRC_BACK       =  3,

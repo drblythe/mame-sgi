@@ -4701,15 +4701,12 @@ void sgi_gr2_device::re3_triangle()
 		dcdrow[c] = s32(m_re3[RE3_DROW_R + c]) - std::trunc(sa) * dcdx[c];
 		c0[c] = s32(m_re3[RE3_RED + c]);
 	}
-	// the depth plane, laid out like the colour planes: the low word (odd
-	// register) holds the value with 12 fraction bits, its low 32 bits; the
-	// high word the value / 64, whose bits from 14 up extend the low word
-	// (the GE writes FIX(v * 4096) and FIX(v / 64))
-	auto const zpair = [this] (unsigned hi) { return double((s64(s32(m_re3[hi])) >> 14) * (s64(1) << 32) + m_re3[hi + 1]) / 4096.0; };
+	// the depth plane, laid out like the colour planes
+	auto const zpair = [this] (unsigned hi) { return re3_depth(hi); };
 	double const dzdx = dir * zpair(RE3_DX_ZHI);
 	double const dzdrow = zpair(RE3_DROW_ZHI) - std::trunc(sa) * dzdx;
 	double const z0 = zpair(RE3_ZHI);
-	bool const depth = has_zbuffer() && BIT(m_re3[RE3_ZMODE], RE3_ZMODE_ENABLE);
+	bool const depth = re3_depth_test();
 	bool const stipple = BIT(m_re3[RE3_MODE], RE3_MODE_STIPPLE);
 	// the edge x registers hold each edge on its starting y floored to 1/8
 	// row (the GE sends 1.05 and 1.04 0.0005 below the vertices)
@@ -4772,6 +4769,18 @@ void sgi_gr2_device::re3_triangle()
 }
 
 /*
+ * A depth register pair: 36 bits, 24 and 12 fraction bits, signed. The even
+ * register holds the upper 18 in its bits 17-0, the odd one the lower 18:
+ * the GE writes FIX(v / 64) and FIX(v * 4096) for a triangle, and for a host
+ * pixel v >> 6 (a logical shift) and v itself, whose bits 17-12 then stand in
+ * for the lowest six.
+ */
+double sgi_gr2_device::re3_depth(unsigned hi) const
+{
+	return double(util::sext((u64(m_re3[hi] & 0x3ffff) << 18) | (m_re3[hi + 1] & 0x3ffff), 36)) / 4096.0;
+}
+
+/*
  * A rectangle: x start 1.00 and end 1.01, rows in (1.04, 1.05] (X's token
  * 0x130 sends y negated plus the window origin; frame buffer rows count up
  * from the bottom, so row = 1023 + the RE3 y), as fixed point or GE floats.
@@ -4792,12 +4801,21 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 	int const y1 = std::min(int(FB_HEIGHT) - 1, int(std::floor(coord(RE3_YTOP))));
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
 
+	// one depth for the whole rectangle (the host's pixels, one by one);
+	// block fills (X's, the PROM's and the kernel's boxes, which leave the
+	// depth test on with the function never) are not tested
+	if (re3_depth_test())
+	{
+		m_re3_zval = s32(std::floor(re3_depth(RE3_ZHI)));
+		m_re3_zpix = true;
+	}
 	for (int y = y0; y <= y1; y++)
 		for (int x = x0; x <= x1; x++)
 		{
 			u32 &px = m_fb[y * FB_WIDTH + x];
 			re3_put(px, color);
 		}
+	m_re3_zpix = false;
 }
 
 // a GL point's row: the nearest, the lower one half way between two
