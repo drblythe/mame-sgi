@@ -1975,7 +1975,11 @@ void sgi_gr2_device::hq_run_tokens()
 				// they go to the next GE, which can hold its first vertices)
 				bool const slotdata = (dst >= HQS_RAM0 && dst < HQS_ATTR) || (dst >= HQS_ATTR_RAM0 && dst < HQS_ACT_ATTR);
 				bool const snapshot = src == 3 && !BIT(w, 21);
-				if (snapshot || dst < 128 || slotdata)
+				// so do a GE's own condition flags once the dispatch has been
+				// dropped (control 0x1800): they are for the next one (the
+				// lit mesh's end); before that they go with the pending one
+				bool const flag = !m_disp_pending && dst > HQS_CFLAG && dst != HQS_CFLAG + 7 && dst < HQS_SLOTFLAG + 0x80 && (dst & 0x18) == 8;
+				if (snapshot || dst < 128 || slotdata || flag)
 				{
 					u8 const tg = snapshot ? u8(1U << m_hq_rot) : hq_targets(w);
 					bool hit = false;
@@ -2115,9 +2119,6 @@ void sgi_gr2_device::hq_run_tokens()
 						m_disp_every = false;
 					m_hq_wrapped = false;
 				}
-				// command code 3 (0x1800) starts the closed work
-				if (BIT(w, 11, 2) == 3 && hq_start_armed())
-					return;
 			}
 			// control bits: bit 0 sets finish flag 2 (the routines the host
 			// waits for end with it: 0x401, 0x41f, 0x601, or 0x600 then
@@ -2155,8 +2156,6 @@ void sgi_gr2_device::hq_run_tokens()
 				}
 				else
 				{
-					if (BIT(m_hq_attr_ctl, 11, 2) == 3 && hq_start_armed())
-						return; // this word again once the pass is done
 					m_hq_attr_run = false;
 					hq_slot(m_hq_attr_ctl);
 					// its GE bits apply then too (the polygon end 0x0eee,
@@ -2963,8 +2962,10 @@ void sgi_gr2_device::ge_resume()
  *    empty;
  *  - a dispatch arms the closed GEs, and tags the open one under the
  *    pointer: its close arms it;
- *  - the armed GEs start when a dispatch names another routine, when one
- *    of them is given new data, and at command code 3 (0x1800);
+ *  - the armed GEs start when a dispatch names another routine and when one
+ *    of them is given new data;
+ *  - command code 3 (0x1800) drops the dispatch: the armed GEs wait for the
+ *    next one, and a condition flag written to one of them starts them too;
  *  - a go (0x400) starts the armed and closed GEs and the open one under
  *    the pointer (not while the vertex counter runs: its batch is still
  *    being loaded). With none of these it runs the GE just marked with 0x88
@@ -3012,7 +3013,7 @@ void sgi_gr2_device::hq_launch(u8 const *order, unsigned n, bool go, bool consum
 // start the armed GEs, if any; true when their pass waits for the host
 bool sgi_gr2_device::hq_start_armed()
 {
-	if (m_disp_pending && m_disp_narmed)
+	if (m_disp_narmed)
 	{
 		u8 order[8];
 		unsigned const n = std::exchange(m_disp_narmed, 0);
@@ -3189,7 +3190,8 @@ void sgi_gr2_device::hq_rotator(u32 w)
 	unsigned const code = BIT(w, 11, 2);
 	if (code == 3)
 	{
-		// (its closed work has been started)
+		// drops the dispatch; GEs already bound to it wait for the next one,
+		// or for a write to one of them
 		m_disp_pending = false;
 		m_disp_tagged = 0;
 	}
