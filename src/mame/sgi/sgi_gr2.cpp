@@ -491,6 +491,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_dma_active));
 	save_item(NAME(m_dma_write));
 	save_item(NAME(m_dma_span));
+	save_item(NAME(m_dma_left));
 	save_item(NAME(m_dma_fresh));
 	save_item(NAME(m_ls_pos));
 	save_item(NAME(m_dma_ppw));
@@ -613,6 +614,7 @@ void sgi_gr2_device::device_reset()
 	m_dma_active = false;
 	m_dma_write = false;
 	m_dma_span = false;
+	m_dma_left = false;
 	m_dma_ppw = 1;
 	m_dma_phase = 0;
 	m_dma_mono = false;
@@ -4342,7 +4344,7 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 	// pixel: OpenGL's pixel writes (0x0b5) send the command before 1.05
 	if ((reg == RE3_XA || reg == RE3_YTOP) && m_dma_active && m_dma_fresh && !m_dma_span)
 	{
-		m_dma_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+		m_dma_x = re3_dma_x0();
 		m_dma_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
 	}
 
@@ -4533,7 +4535,10 @@ void sgi_gr2_device::re3_command(u32 data)
 		// the first pixel's byte in the word (bits 11-10), or bit (bits
 		// 14-10) for patterns
 		m_dma_phase = m_dma_mono ? BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 5) : BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 2) * m_dma_ppw / 4;
-		m_dma_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+		// bit 0 as for a triangle: rows run leftwards, from 1.00 down to
+		// 1.01 (IRIS GL's pixmode(PM_RTOL))
+		m_dma_left = (data & 3) == 1;
+		m_dma_x = re3_dma_x0();
 		// shape 2 is one row: x from 1.00 to 1.02 on the row in 1.01
 		m_dma_span = (data & 3) == 2;
 		m_dma_y = int(std::floor(re3_coord(m_re3[m_dma_span ? RE3_XB : RE3_YTOP])));
@@ -5573,7 +5578,7 @@ u32 sgi_gr2_device::re3_dma_word(u32 data)
 	if (m_dma_ppw == 1)
 		return re3_dma(data);
 
-	int const x0 = int(std::ceil(re3_coord(m_re3[RE3_XA])));
+	int const x0 = re3_dma_x0();
 	unsigned const bits = 32 / m_dma_ppw;
 	u32 word = 0;
 	for (unsigned b = (m_dma_x == x0) ? m_dma_phase : 0; b < m_dma_ppw && m_dma_active; b++)
@@ -5586,8 +5591,15 @@ u32 sgi_gr2_device::re3_dma_word(u32 data)
 	return word;
 }
 
+// the column a DMA row starts in
+int sgi_gr2_device::re3_dma_x0() const
+{
+	double const x = re3_coord(m_re3[RE3_XA]);
+	return int(m_dma_left ? std::floor(x) : std::ceil(x));
+}
+
 /*
- * One DMA pixel, left to right and from the top row down; the span ends
+ * One DMA pixel, along the row and from the top row down; the span ends
  * below y start, and finish flag 1 tells the host. Without write a write
  * span skips the pixel (a clear stipple bit).
  */
@@ -5655,8 +5667,9 @@ u32 sgi_gr2_device::re3_state_word(int x) const
 u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 {
 	m_dma_fresh = false;
-	int const x0 = int(std::ceil(re3_coord(m_re3[RE3_XA])));
-	int const x1 = int(std::floor(re3_coord(m_re3[m_dma_span ? RE3_XC : RE3_XB])));
+	int const x0 = re3_dma_x0();
+	double const xend = re3_coord(m_re3[m_dma_span ? RE3_XC : RE3_XB]);
+	int const x1 = int(m_dma_left ? std::ceil(xend) : std::floor(xend));
 	int const ylim = m_dma_span ? m_dma_y - 1 : int(std::floor(re3_coord(m_re3[RE3_YMID])));
 
 	u32 result = 0;
@@ -5720,7 +5733,8 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 			result = px;
 	}
 
-	if (++m_dma_x > x1)
+	m_dma_x += m_dma_left ? -1 : 1;
+	if (m_dma_left ? (m_dma_x < x1) : (m_dma_x > x1))
 	{
 		m_dma_x = x0;
 		if (--m_dma_y <= ylim)

@@ -268,6 +268,7 @@ private:
 	void re3_put_pixel(u32 &px, u32 src);
 	u32 re3_dma_word(u32 data);
 	u32 re3_dma(u32 data, bool write = true);
+	int re3_dma_x0() const;
 	u32 re3_dma_pixel(u32 data, bool write);
 	u32 re3_pack_abgr(u32 p) const;
 
@@ -680,6 +681,7 @@ private:
 	u32 m_ls_pos = 0;                 // GL line stipple: pixels into the pattern
 	bool m_dma_write;                 // host to frame buffer
 	bool m_dma_span;                  // shaped like a span (one row), else a rectangle
+	bool m_dma_left;                  // rows run leftwards
 	unsigned m_dma_ppw;               // pixels a word: 1, 2 (16-bit) or 4 (8-bit)
 	unsigned m_dma_phase;             // a packed row's first pixel in its word
 	bool m_dma_mono;                  // one bit a pixel (stipple tiles)
