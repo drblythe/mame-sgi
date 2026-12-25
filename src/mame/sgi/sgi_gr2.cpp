@@ -658,7 +658,9 @@ void sgi_gr2_device::map(address_map &map)
 		NAME([this](offs_t offset) { if (!machine().side_effects_disabled()) LOGMASKED(LOG_UNKNOWN, "read 0x%05x (%s)\n", 0x6a120 + offset * 4, log_context()); return u32(0); }),
 		NAME([this](offs_t offset, u32 data) { LOGMASKED(LOG_UNKNOWN, "write 0x%05x 0x%08x (%s)\n", 0x6a120 + offset * 4, data, log_context()); }));
 	// (later entries take precedence over the logged stubs)
-	map(0x6b000, 0x6b003).lw32(NAME([this](u32 data) { m_hq[HQ_VERSION] &= ~STATUS_FIN3; }));
+	// finish flag 3 takes bit 0 of the word: programs clear it with 0, and a
+	// context switch puts back the flag the incoming context had
+	map(0x6b000, 0x6b003).lw32(NAME([this](u32 data) { m_hq[HQ_VERSION] = (m_hq[HQ_VERSION] & ~STATUS_FIN3) | (data & STATUS_FIN3); }));
 	map(0x6c000, 0x6c7ff).rw(FUNC(sgi_gr2_device::misc_r), FUNC(sgi_gr2_device::misc_w));
 	map(0x6c000, 0x6c00f).rw(FUNC(sgi_gr2_device::bdvers_r), FUNC(sgi_gr2_device::bdvers_w));
 	// byte registers, one per word, in the word's first byte (bits 31-24
