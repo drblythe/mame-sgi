@@ -2747,7 +2747,7 @@ void sgi_gr2_device::ge_pass_loop()
 			else
 			{
 				int const a = act[taken[0]];
-				u16 const t = tgt[taken[0]];
+				u16 t = tgt[taken[0]];
 				bool setmask = false;
 				ge_set after;
 				if (ctl == GE7_CTL_CALLD || ctl == GE7_CTL_CALL || ccall)
@@ -2758,6 +2758,16 @@ void sgi_gr2_device::ge_pass_loop()
 						setmask = true;
 						after = taken;
 					}
+				}
+				else if ((ctl == GE7_CTL_RET || ctl == GE7_CTL_RETB) && a != 3 && !m_pass_frames.empty() &&
+						!m_pass_joins.empty() && m_pass_joins.back().depth == m_pass_frames.size())
+				{
+					// GEs are still suspended inside the subroutine: their
+					// path comes first, and all of them return at its end
+					setmask = true;
+					t = m_pass_joins.back().pc;
+					after = std::move(m_pass_joins.back().wait);
+					m_pass_joins.pop_back();
 				}
 				else if ((ctl == GE7_CTL_RET || ctl == GE7_CTL_RETB) && a != 3 && !m_pass_frames.empty())
 				{
