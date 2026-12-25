@@ -4424,6 +4424,10 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 		{
 			m_re3_wait = false;
 			m_re3_coords = 0;
+			// a screen box's lower right edge, sent after the command: not
+			// the end of a line to come
+			if (reg == RE3_XC)
+				m_re3_gln2 = 0;
 			re3_fill_fixed(re3_colour());
 		}
 	}
@@ -4853,8 +4857,9 @@ static inline int re3_line_px(double c) { return int(std::floor(c + 0.5)); }
  * command, is a new minor start: the line is drawn moved across the minor
  * axis to it. A command after nothing but new minor starts restarts the
  * last line there (the wide-line passes); the magnitude is taken (the
- * passes' last start comes negated). Otherwise a span on row 1.01 from
- * 1.00 to 1.02 (exclusive), as GL points come. The register roles are read
+ * passes' last start comes negated). Otherwise a span from 1.00, row 1.01,
+ * to 1.02 (exclusive) on the axis it steps along, as GL points and screen
+ * box outlines come. The register roles are read
  * from the microcode's writes, and the pixels are a plain DDA, neither
  * checked against the hardware.
  */
@@ -5011,11 +5016,22 @@ void sgi_gr2_device::re3_gl_line(bool trig_minor, u32 trig)
 	else if (span)
 	{
 		double const x0 = re3_coord(m_re3[RE3_XA]), x1 = re3_coord(m_re3[RE3_XC]), y = re3_coord(m_re3[RE3_XB]);
-		if (std::isnan(x0) || std::isnan(x1) || std::isnan(y) || std::fabs(x1 - x0) > FB_WIDTH)
+		if (std::isnan(x0) || std::isnan(x1) || std::isnan(y))
 			return;
-		int const row = re3_point_px(y);
-		for (int x = int(std::ceil(std::min(x0, x1))); x < int(std::ceil(std::max(x0, x1))); x++)
-			re3_gl_plot(x, row);
+		// steps of whole pixels, 0.00 in x and 0.08 in rows (0x8000 is one):
+		// a point one pixel to the right, a screen box's outline (IRIS GL's
+		// sboxi) four spans, one along each side. At least one pixel is
+		// drawn, and the end is left out: the next side starts there
+		int const dx = s32(m_re3[RE3_DXA]) / 0x8000, dy = s32(m_re3[RE3_DXB]) / 0x8000;
+		if (!dx && !dy)
+			return;
+		double const from = dx ? x0 : y, to = x1;
+		bool const back = (dx ? dx : dy) < 0;
+		int const first = back ? int(std::floor(from)) : int(std::ceil(from));
+		int const count = std::max(1, back ? first - int(std::floor(to)) : int(std::ceil(to)) - first);
+		int px = dx ? first : int(std::ceil(x0)), py = dx ? re3_point_px(y) : first;
+		for (int i = 0; i < std::min(count, int(FB_WIDTH)); i++, px += dx, py += dy)
+			re3_gl_plot(px, py);
 	}
 }
 
