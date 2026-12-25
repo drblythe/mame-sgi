@@ -490,6 +490,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_re3_y));
 	save_item(NAME(m_dma_active));
 	save_item(NAME(m_dma_write));
+	save_item(NAME(m_dma_span));
 	save_item(NAME(m_dma_fresh));
 	save_item(NAME(m_ls_pos));
 	save_item(NAME(m_dma_ppw));
@@ -611,6 +612,7 @@ void sgi_gr2_device::device_reset()
 	m_re3_y = 0;
 	m_dma_active = false;
 	m_dma_write = false;
+	m_dma_span = false;
 	m_dma_ppw = 1;
 	m_dma_phase = 0;
 	m_dma_mono = false;
@@ -1111,8 +1113,12 @@ u32 sgi_gr2_device::hq_r(offs_t offset)
 		// DMA from the frame buffer
 		if (!machine().side_effects_disabled() && m_shdma_left && !m_shdma_in)
 		{
-			m_shdma_left--;
-			return ge_mem(m_shdma_addr++ & 0xffff);
+			// a shared-RAM transfer to the host: a GE waiting on it goes on
+			// with the last word, as for one from the host
+			data = ge_mem(m_shdma_addr++ & 0xffff);
+			if (!--m_shdma_left && m_ge_susp)
+				ge_resume();
+			return data;
 		}
 		if (!machine().side_effects_disabled() && m_dma_active && !m_dma_write)
 			return re3_dma_word(0);
@@ -3977,8 +3983,11 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 		}
 		else if (mem == 0x03 || mem == GE7_MEM_FADDR)
 		{
+			// 0x03 is relative to the base (the current context's slot), as the
+			// read codes 0x01/0x31 are: the context save and restore copy words
+			// 1 up of the slot; 0x04 is an address by itself
 			if (ge_drives(ge))
-				m_funnel_addr = sv;
+				m_funnel_addr = (mem == 0x03) ? (g.base + sv) & 0xffff : sv;
 			// 0x04 also steps the pointer (GL's large read, token 0x0ac,
 			// reaches the context's 3.07 word past the one it addressed)
 			if (mem == GE7_MEM_FADDR)
@@ -4014,19 +4023,19 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 			// becomes the context base the context window maps to
 			if (BIT(addr, 3))
 				m_ctx_base = g.base & 0xffff;
-			// a host transfer: count + 1 words at the funnel address; one GE
-			// waits here for the host's words to come in
+			// a host transfer: count + 1 words at the funnel address; the GE
+			// waits here until the host has moved the last one, either way
+			// (after a context save the routine clears the slot it saved)
 			if (m_shdma_armed)
 			{
 				m_shdma_armed = false;
 				m_shdma_addr = m_funnel_addr;
 				m_shdma_left = m_funnel_count + 1;
-				if (m_shdma_in)
-					m_ge_stall = true;
+				m_ge_stall = true;
 			}
-			// the HQ context funnel: count + 1 words at the address, relative to
-			// the context base (IRIX: words 0x163-0x17f of the outgoing slot in
-			// the swap, of the incoming one in token 0x1e6)
+			// the HQ context funnel: count + 1 words at the address (IRIX: words
+			// 0x163-0x17f of the outgoing slot in the swap, of the incoming one
+			// in token 0x1e6)
 			if (m_funnel_hq >= 0)
 			{
 				u32 img[HQ_CTX_WORDS];
@@ -4035,7 +4044,7 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 				{
 					hq_ctx_dump(img);
 					for (unsigned i = 0; i < n; i++)
-						ge_mem((g.base + m_funnel_addr + i) & 0xffff) = img[i];
+						ge_mem((m_funnel_addr + i) & 0xffff) = img[i];
 					// an interrupted routine leaves with its context
 					m_hq_susp = false;
 				}
@@ -4043,7 +4052,7 @@ ATTR_FORCE_INLINE inline int sgi_gr2_device::ge_exec(ge7_word const &w, unsigned
 				{
 					hq_ctx_dump(img);
 					for (unsigned i = 0; i < n; i++)
-						img[i] = ge_mem((g.base + m_funnel_addr + i) & 0xffff);
+						img[i] = ge_mem((m_funnel_addr + i) & 0xffff);
 					hq_ctx_load(img);
 				}
 				m_funnel_hq = -1;
@@ -4331,7 +4340,7 @@ void sgi_gr2_device::re3_write(unsigned reg, u32 data)
 
 	// a DMA span is placed by x start and y top as they are at its first
 	// pixel: OpenGL's pixel writes (0x0b5) send the command before 1.05
-	if ((reg == RE3_XA || reg == RE3_YTOP) && m_dma_active && m_dma_fresh)
+	if ((reg == RE3_XA || reg == RE3_YTOP) && m_dma_active && m_dma_fresh && !m_dma_span)
 	{
 		m_dma_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
 		m_dma_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
@@ -4521,7 +4530,9 @@ void sgi_gr2_device::re3_command(u32 data)
 		// 14-10) for patterns
 		m_dma_phase = m_dma_mono ? BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 5) : BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_PHASE, 2) * m_dma_ppw / 4;
 		m_dma_x = int(std::ceil(re3_coord(m_re3[RE3_XA])));
-		m_dma_y = int(std::floor(re3_coord(m_re3[RE3_YTOP])));
+		// shape 2 is one row: x from 1.00 to 1.02 on the row in 1.01
+		m_dma_span = (data & 3) == 2;
+		m_dma_y = int(std::floor(re3_coord(m_re3[m_dma_span ? RE3_XB : RE3_YTOP])));
 		m_dma_fresh = true;
 		LOGMASKED(LOG_RE3, "re3 dma %s from %d,%d\n", m_dma_write ? "write" : "read", m_dma_x, m_dma_y);
 	}
@@ -5600,15 +5611,44 @@ u32 sgi_gr2_device::re3_pack_abgr(u32 p) const
 	return (r & 0xe0) | ((b >> 3) & 0x18) | (g >> 5);
 }
 
+/*
+ * Read source 4: the chip's own state, one word a column. Column 0 is a
+ * status or version word (its value is not known: 0), 1 to 3 the line
+ * stipple as it stands: the pattern from the bit the next pixel takes, 3.1b
+ * and 3.1c. A context switch away from a stippled line style saves the four
+ * words in the slot, and the switch back writes 1 to 3 to their registers.
+ * (A repeated bit starts over: its count is not kept.)
+ */
+u32 sgi_gr2_device::re3_state_word(int x) const
+{
+	switch (x)
+	{
+	case 1:
+		{
+			unsigned const repeat = std::max(1U, unsigned(BIT(m_re3[RE3_LINEMODE], RE3_LINEMODE_REPEAT, 8)));
+			unsigned const bit = (m_ls_pos / repeat) % 16;
+			u32 const pattern = BIT(m_re3[RE3_LINESTYLE], 8, 16);
+			return (m_re3[RE3_LINESTYLE] & 0xff0000ff) | ((pattern >> bit | pattern << (16 - bit)) & 0xffff) << 8;
+		}
+	case 2: return m_re3[RE3_LSSTATE1];
+	case 3: return m_re3[RE3_LSSTATE2];
+	default: return 0;
+	}
+}
+
 u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 {
 	m_dma_fresh = false;
 	int const x0 = int(std::ceil(re3_coord(m_re3[RE3_XA])));
-	int const x1 = int(std::floor(re3_coord(m_re3[RE3_XB])));
-	int const ylim = int(std::floor(re3_coord(m_re3[RE3_YMID])));
+	int const x1 = int(std::floor(re3_coord(m_re3[m_dma_span ? RE3_XC : RE3_XB])));
+	int const ylim = m_dma_span ? m_dma_y - 1 : int(std::floor(re3_coord(m_re3[RE3_YMID])));
 
 	u32 result = 0;
-	if (m_dma_x >= 0 && m_dma_x < int(FB_WIDTH) && m_dma_y >= 0 && m_dma_y < int(FB_HEIGHT))
+	if (m_dma_write && re3_stipple_load())
+		m_re3_stipple[m_dma_x & 31] = data; // to the stipple RAM (the GL's finish and the context switch load its first word), not to the frame buffer
+	else if (!m_dma_write && BIT(m_re3[RE3_READSRC], 0, 3) == 4)
+		result = re3_state_word(m_dma_x - x0);
+	else if (m_dma_x >= 0 && m_dma_x < int(FB_WIDTH) && m_dma_y >= 0 && m_dma_y < int(FB_HEIGHT))
 	{
 		u32 &px = m_fb[m_dma_y * FB_WIDTH + m_dma_x];
 		if (m_dma_write && write)

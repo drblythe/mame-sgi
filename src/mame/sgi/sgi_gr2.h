@@ -230,6 +230,7 @@ private:
 	void re3_write(unsigned reg, u32 data);
 	void re3_fill_fixed(u32 color);
 	double re3_depth(unsigned hi) const;
+	u32 re3_state_word(int x) const;
 	bool re3_depth_test() const { return has_zbuffer() && BIT(m_re3[RE3_ZMODE], RE3_ZMODE_ENABLE) && BIT(m_re3[RE3_MODE], RE3_MODE_PIXEL); }
 	void re3_triangle();
 	void hq_slot(u32 w);
@@ -582,6 +583,8 @@ private:
 		RE3_SCRMASK_Y    = 0x74, // 3.14
 		RE3_SCRMASK2_X   = 0x75, // 3.15
 		RE3_SCRMASK2_Y   = 0x76, // 3.16
+		RE3_LSSTATE1     = 0x7b, // 3.1b (line-stipple state; meaning not known)
+		RE3_LSSTATE2     = 0x7c, // 3.1c (as 3.1b)
 		RE3_AAWEIGHT_LO  = 0x7d, // 3.1d
 		RE3_AAWEIGHT_HI  = 0x7e, // 3.1e
 	};
@@ -676,6 +679,7 @@ private:
 	bool m_dma_fresh = false;         // no pixel through it yet: coordinate writes still place it
 	u32 m_ls_pos = 0;                 // GL line stipple: pixels into the pattern
 	bool m_dma_write;                 // host to frame buffer
+	bool m_dma_span;                  // shaped like a span (one row), else a rectangle
 	unsigned m_dma_ppw;               // pixels a word: 1, 2 (16-bit) or 4 (8-bit)
 	unsigned m_dma_phase;             // a packed row's first pixel in its word
 	bool m_dma_mono;                  // one bit a pixel (stipple tiles)
