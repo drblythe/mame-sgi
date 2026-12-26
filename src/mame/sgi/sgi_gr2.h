@@ -208,12 +208,12 @@ private:
 	bool ge_drives(unsigned ge) const { return m_pass_drv < 0 || m_pass_drv == int(ge); }
 	void ge_re3(unsigned ge, u16 reg, u32 data);
 	void ge_re3_drain();
-	u32 ge_rx(unsigned ge, bool ram1, unsigned adr, u32 rx);
+	u32 ge_rx(unsigned ge, bool ram1, unsigned adr, u32 rx, unsigned up);
 	void hq_written(u8 mask, bool all);
 	void hq_padded(u8 mask, bool on);
 	bool hq_start_armed();
 	void hq_dispatch(u16 pc);
-	void hq_go();
+	void hq_go(u32 w);
 	void hq_launch(u8 const *order, unsigned n, bool go, bool consume);
 	static bool hq_listed(u8 const *list, unsigned n, u8 ge) { return std::find(list, list + n, ge) != list + n; }
 	void hq_run_tokens();
@@ -363,6 +363,8 @@ private:
 	u8 m_hq_rel;                      // GE RAM0 word of MOVE destination 0x120
 	bool m_hq_slot_written;           // the current vertex slot was written since the last dispatch
 	unsigned m_hq_vc = 0;              // vertices in the vertex buffer (0-4)
+	bool m_hq_ctx_loaded = false;      // the token has loaded a context's HQ image
+	u8 m_ge_mute = 0;                  // running GEs whose RE3 output is dropped
 	bool m_hq_attr_run = false;        // in the attribute sequence
 	u32 m_hq_attr_left = 0;            // active attributes still to run
 	bool m_hq_attr_ran = false;        // the token has run an attribute sequence
@@ -432,13 +434,15 @@ private:
 	// HQ2 state (MOVE destinations, m_hq_ram): the first address of each region
 	enum : u16
 	{
+		HQ_VTX_DIRECT = 0x010, // a vertex's words, to the GE's RAM0 itself
+		HQ_VTX_SLOT   = 0x130, // and through the vertex slot
 		HQS_SLOTFLAG   = 0x080, // to 0x0ff
 		HQS_CFLAG      = 0x088, // to 0x0ff
 		HQS_RAM0       = 0x120, // to 0x13f
 		HQS_ATTR       = 0x140, // to 0x14f
 		HQS_ATTR_RAM0  = 0x160, // to 0x17f
 		HQS_ACT_ATTR   = 0x180, // to 0x18f
-		HQS_CUR_ATTR   = 0x190, // to 0x19f
+		HQS_CUR_ATTR   = 0x190, // to 0x19f: the marks, 0x190 vertex data not handed over
 		HQS_FLAG_REG   = 0x1a0, // to 0x1af
 		HQS_CMD_STORE  = 0x1b3,
 	};
@@ -741,11 +745,14 @@ private:
 	ge_set m_pass_sec_outer; // the mask around it
 	unsigned m_pass_steps = 0;
 	int m_pass_drv = -1;              // the GE driving the shared data bus this word, or -1 outside a pass
+	static constexpr int PASS_NO_DRIVER = 8; // no GE drives it
 	int m_pass_head = -1;             // the pass's first GE
+	u8 m_pass_done = 0;               // GEs that have come to the routine's end while others were suspended
 	u8 m_pass_run = 0;                // the GEs executing this word
 	u32 m_pass_snap[8] = {};          // each GE's GE bus two words earlier, at the start of the word
 	u8 m_ring_up[8] = {};             // each GE's ring input this word: the nearest driving GE upstream
 	bool m_ring_none = false;         // no GE drives the ring this word
+	bool m_ring_idle = false;         // ... but an idle GE's slots are on it
 	u8 m_ring_drives = 0;             // the driving set m_ring_up was made for (0: none yet)
 	u8 m_pass_in = 0;                 // the GEs the pass started
 	u16 m_pass_wpc[2] = {};           // its last two words (the drive of the GEs outside it)
