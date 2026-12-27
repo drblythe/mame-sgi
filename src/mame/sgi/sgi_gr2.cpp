@@ -449,6 +449,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_hq_wrapped));
 	save_item(NAME(m_hq_bcast));
 	save_item(NAME(m_hq_lastload));
+	save_item(NAME(m_hq_bcast_open));
 	save_item(NAME(m_disp_valid));
 	save_item(NAME(m_disp_tagged));
 	save_item(NAME(m_disp_closed));
@@ -576,6 +577,7 @@ void sgi_gr2_device::device_reset()
 	m_hq_wrapped = true;
 	m_hq_bcast = false;
 	m_hq_lastload = 0;
+	m_hq_bcast_open = false;
 	m_ge_mute = 0;
 	m_hq_ctx_loaded = false;
 	m_disp_valid = m_disp_tagged = m_disp_pad = 0;
@@ -2070,6 +2072,7 @@ void sgi_gr2_device::hq_run_tokens()
 				{
 					m_hq_moved = m_hq_movedrun = true;
 					hq_written(tg, BIT(w, 14));
+					m_hq_bcast_open = BIT(w, 14);
 					if (slotdata)
 						m_hq_slot_written = true;
 					if (!BIT(w, 14))
@@ -2092,9 +2095,13 @@ void sgi_gr2_device::hq_run_tokens()
 					// cleared only by the HQ; the IRIS GL getgpos copy and
 					// OpenGL's texture spans test it on every GE of a batch),
 					// and 0x88, the HQ's own mark of a GE left empty (the
-					// sync loops write it to each GE in turn)
+					// sync loops write it to each GE in turn). Flags right
+					// after a broadcast load, before a step or a start, go
+					// to every GE as the data did: the context switch marks
+					// an open primitive (0xe9) this way, and whichever GE
+					// writes the saved state has the flag
 					if (dst != HQS_CFLAG)
-						hq_flag_write(dst == HQS_CFLAG + 7 ? u8((1U << ges()) - 1) : tg, dst, v);
+						hq_flag_write((dst == HQS_CFLAG + 7 || (m_hq_bcast_open && BIT(dst, 3, 2) == 1)) ? u8((1U << ges()) - 1) : tg, dst, v);
 					if (dst >= HQS_CFLAG && dst < HQS_CFLAG + 8)
 					{
 						m_hq_moved = true;
@@ -2115,6 +2122,8 @@ void sgi_gr2_device::hq_run_tokens()
 			break;
 
 		case 4:
+			if (w & (HQCTL_GESTEP | HQCTL_GO))
+				m_hq_bcast_open = false;
 			// The marks 0x190-0x19f are independent bits (IDE gr2_ctxsw).
 			// The first means 'the GE under the pointer holds vertex data
 			// that has not been handed over': the microcode tests it before
@@ -2125,9 +2134,11 @@ void sgi_gr2_device::hq_run_tokens()
 			// them (the begin of a move or a strip)
 			if ((w & (HQCTL_B20 | HQCTL_EMPTY)) == (HQCTL_B20 | HQCTL_EMPTY))
 				std::fill_n(&m_hq_ram[HQS_CUR_ATTR], 16, 0);
-			// the step that ends a vertex hands the GE's data over (the bare
-			// steps of the sync loops and of the context switch do not)
-			if ((w & (HQCTL_GESTEP | HQCTL_SLOT0)) == (HQCTL_GESTEP | HQCTL_SLOT0))
+			// the step that ends a vertex hands the GE's data over. The bare
+			// steps of the sync loops and of the context switch do not, nor
+			// does a polygon's end (with bits 15 and 16): the polygon waits
+			// for others, for the other GEs, until something starts them
+			if ((w & (HQCTL_GESTEP | HQCTL_SLOT0 | HQCTL_ATTRSEQ)) == (HQCTL_GESTEP | HQCTL_SLOT0))
 				m_hq_ram[HQS_CUR_ATTR] = 0;
 			if (!(w & (HQCTL_ATTRSEQ | HQCTL_ATTREND)))
 			{
@@ -2148,6 +2159,19 @@ void sgi_gr2_device::hq_run_tokens()
 			// 0x001)
 			if (w & HQCTL_SETFIN2)
 				m_fin2_req = true;
+			if ((w & HQCTL_ATTRSEQ) && (w & HQCTL_ATTREND) && !m_hq_attr_run)
+			{
+				// bits 15 and 16 together: only the jump by the number of
+				// vertices in the buffer, 8 words each, with no attribute
+				// copied (the vertex routines copy them after it, MOVE source
+				// 3; the context switch comes here with a command's operands
+				// in the GE's RAM0)
+				m_hq_attr_ran = true;
+				m_hq_pc += 1 + 8 * m_hq_vc;
+				hq_slot(w);
+				hq_rotator(w);
+				break;
+			}
 			if ((w & HQCTL_ATTRSEQ) && !m_hq_attr_run)
 			{
 				// the attribute sequence: the routine of every active
@@ -3155,8 +3179,6 @@ void sgi_gr2_device::hq_go(u32 w)
 	hq_launch(order, n, true, consume);
 }
 
-// the RAM0 write still in the pipeline and the held GE-bus receives, at
-// the end of a routine
 // HQ registers 0x80-0xff are write-only ports into the GE's flag registers,
 // a 0x20-word block per vertex slot s laid out like the GE's 0x7b
 // addresses: 0x80 + 0x20s is byte s of the slot status (the slot's active

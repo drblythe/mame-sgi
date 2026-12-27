@@ -397,6 +397,7 @@ private:
 	bool m_hq_wrapped;                // its wrap status (flow kinds 6/7)
 	bool m_hq_bcast;                  // a control 0x1000/0x800 since the last dispatch
 	u8 m_hq_lastload;                 // the GE last loaded alone
+	bool m_hq_bcast_open;             // the last load went to every GE; flags follow it
 	// which GEs a start runs (see hq_written): masks by GE, lists in the
 	// order the GEs were closed
 	u8 m_disp_valid = 0;              // RAM0 written by the HQ, not yet run
