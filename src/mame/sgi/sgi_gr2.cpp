@@ -1724,8 +1724,11 @@ void sgi_gr2_device::hq_run_tokens()
 		if (!m_hq_active)
 		{
 			// LOADV markers set the vertex latch; a USEV vertex (token bit
-			// 9, with a vertex conversion) runs the latched routine
-			while (!m_fifo.empty() && (m_fifo.front().first & FIFO_LATCH))
+			// 9, with a vertex conversion) runs the latched routine. A
+			// routine a context swap interrupted takes its words first, a
+			// marker too: the end of a line strip (0x057) steps past the
+			// one that follows it
+			while (!m_hq_susp && !m_fifo.empty() && (m_fifo.front().first & FIFO_LATCH))
 			{
 				m_hq_vlatch = m_fifo.front().first & 0x1ff;
 				m_fifo.pop_front();
