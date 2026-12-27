@@ -3234,8 +3234,11 @@ void sgi_gr2_device::hq_slot_status(u32 w)
 		}
 	u8 const tg = 1U << m_hq_rot;
 	hq_flag_write(tg, dst, status);
-	// it writes the GE's RAM0, as any data write
+	// it writes the GE's RAM0, as any data write: the GE is the one loaded
+	// last
 	hq_written(tg, false);
+	m_hq_lastload = m_hq_rot;
+	m_hq_bcast_open = false;
 	for (unsigned k = 0; k < 16; k++)
 	{
 		if (!m_hq_ram[HQS_ACT_ATTR + k])
