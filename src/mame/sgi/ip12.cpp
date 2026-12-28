@@ -59,12 +59,10 @@
 #include "hpc1.h"
 #include "int2.h"
 #include "kbd.h"
-#include "light.h"
-#include "sgi_gr2.h"
+#include "gio_gfx.h"
 #include "sgi_gr1.h"
 #include "pic1.h"
 
-#include "sgi_status4x3.lh"
 #include "sgi_status5x4.lh"
 
 //#define VERBOSE (LOG_GENERAL)
@@ -94,15 +92,13 @@ public:
 		, m_dsp_bank_y(*this, "dsp_y")
 		, m_dac(*this, "dac%u", 0U)
 		, m_adc(*this, "adc")
-		, m_gfx(*this, "gfx")
+		, m_gio64(*this, "gio64")
 		, m_gr1(*this, "gr1")
-		, m_gr2(*this, "gr2")
 		, m_status_led(*this, "status_led")
 	{
 	}
 
 	void indigo(machine_config &config);
-	void indigoe(machine_config &config);
 	void pi4d30(machine_config &config);
 	void pi4d35(machine_config &config);
 
@@ -115,7 +111,6 @@ protected:
 
 	void ip12_map(address_map &map) ATTR_COLD;
 	void indigo_map(address_map &map) ATTR_COLD;
-	void indigoe_map(address_map &map) ATTR_COLD;
 	void pi4d3x_map(address_map &map) ATTR_COLD;
 	void pbus_map(address_map &map) ATTR_COLD;
 	void dsp_miscsr_w(u8 data);
@@ -152,9 +147,8 @@ protected:
 	memory_bank_creator m_dsp_bank_y;  // all of the SRAM
 	required_device_array<dac_16bit_r2r_twos_complement_device, 2> m_dac;
 	required_device<sgi_audio_input_device> m_adc;
-	optional_device<sgi_lg1_device> m_gfx; // the Indigo's LG1
+	optional_device<gio64_device> m_gio64; // the Indigo's graphics slot
 	optional_device<sgi_gr1_device> m_gr1; // the 4D/30 and 4D/35's GR1
-	optional_device<sgi_gr2_device> m_gr2; // an Indigo's Express (XS, XS24, Elan)
 
 	// front panel LED: 1 green, 2 amber (IRIX's console LED bit)
 	output_finder<> m_status_led;
@@ -192,6 +186,9 @@ protected:
 void ip12_state::machine_start()
 {
 	m_status_led = 1;
+
+	if (m_gio64)
+		m_gio64->install_gfx_card(m_cpu->space(AS_PROGRAM), 0x1f00'0000);
 
 	// An uncached read of a PIC1 register stalls the R3000 while it goes
 	// out over the memory controller (about 1us here, an estimate). The
@@ -505,7 +502,7 @@ void ip12_state::ip12_map(address_map &map)
 
 	map(0x1000'0000, 0x1eff'ffff).lr32([this]() { m_cpu->berr_w(1); return 0; }, "buserror"); // vme
 
-	// 1f3f'0000-1f3f'7fff // lg1 (indigo_map)
+	// 1f00'0000-1f3f'ffff // graphics (indigo_map); lg1 is at 1f3f'0000-1f3f'7fff
 	// 1f3f'8000-1f3f'ffff // lg2x2 second head
 
 	// 0x1f40'0000-0x1f5'ffff gio slot 0
@@ -545,14 +542,7 @@ void ip12_state::indigo_map(address_map &map)
 {
 	ip12_map(map);
 
-	map(0x1f3f'0000, 0x1f3f'7fff).m(m_gfx, FUNC(sgi_lg1_device::map));
-}
-
-void ip12_state::indigoe_map(address_map &map)
-{
-	ip12_map(map);
-
-	map(0x1f00'0000, 0x1f07'ffff).m(m_gr2, FUNC(sgi_gr2_device::map));
+	map(0x1f00'0000, 0x1f3f'ffff).rw(m_gio64, FUNC(gio64_device::read32), FUNC(gio64_device::write32));
 }
 
 void ip12_state::pi4d3x_map(address_map &map)
@@ -878,35 +868,14 @@ void ip12_state::indigo(machine_config &config)
 	m_cpu->set_idle_branch(0x80015ac8, 0x1560fff2);
 
 	ip12(config);
-	config.set_default_layout(layout_sgi_status4x3);
 
-	SGI_LG1(config, m_gfx);
-	m_gfx->write_vblank().set(FUNC(ip12_state::vblank_w));
-
-	m_pic->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(indigo_pic1));
-	m_nvram->default_data(indigo_nvram, sizeof(indigo_nvram));
-
-	m_brdrev = 0x8000;
-}
-
-// an Indigo with Express graphics (GR2) in place of LG1
-void ip12_state::indigoe(machine_config &config)
-{
-	R3000A(config, m_cpu, 66.0_MHz_XTAL / 2, 32768, 32768);
-	m_cpu->set_addrmap(AS_PROGRAM, &ip12_state::indigoe_map);
-	// FIXME: route fpu interrupt via int2
-	m_cpu->set_fpu(r3000a_device::MIPS_R3010A, INPUT_LINE_IRQ0);
-	m_cpu->set_idle_branch(0x80015ac8, 0x1560fff2);
-
-	ip12(config);
-	config.set_default_layout(layout_sgi_status5x4); // 1280x1024
-
-	SGI_GR2(config, m_gr2);
-	m_gr2->write_vblank().set(FUNC(ip12_state::vblank_w));
-	// the GR2 PROM code waits for retrace edges in VRSTAT
-	m_gr2->write_vblank().append(m_int, FUNC(sgi_int2_device::vrstat_w));
-	// FIFO full, as GR1's
-	m_gr2->write_fifo().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO0>));
+	// the graphics board; only the slot's own window is decoded
+	GIO64(config, m_gio64, m_cpu);
+	m_gio64->interrupt_cb<0>().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO0>));
+	m_gio64->interrupt_cb<2>().set(FUNC(ip12_state::vblank_w));
+	// the PROM's Express code waits for retrace edges in VRSTAT
+	m_gio64->interrupt_cb<2>().append(m_int, FUNC(sgi_int2_device::vrstat_w));
+	GIO64_SLOT(config, "gio64_gfx", m_gio64, gio64_slot_device::GIO64_SLOT_GFX, indigo_gfx_cards, "lg1");
 
 	m_pic->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(indigo_pic1));
 	m_nvram->default_data(indigo_nvram, sizeof(indigo_nvram));
@@ -955,9 +924,6 @@ ROM_START(indigo)
 	ROMX_LOAD("070-8088-001__a.u56", 0x000000, 0x040000, CRC(40eae7a0) SHA1(d60ef74cf04a16d9dad6b9594a66724d944b1208), ROM_GROUPWORD | ROM_REVERSE | ROM_BIOS(2))
 ROM_END
 
-// the Express Indigo has the Indigo's PROM
-#define rom_indigoe rom_indigo
-
 ROM_START(pi4d30)
 	ROM_REGION32_BE(0x80000, "prom", 0)
 	ROM_SYSTEM_BIOS(0, "4.0.1c", "SGI Version 4.0.1 Rev C GR1/GR2/LG1,  Feb 14, 1992")
@@ -988,4 +954,3 @@ ROM_END
 COMP(1991, pi4d30,  0,      0,      pi4d30,  0,     ip12_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/30", MACHINE_NO_SOUND | MACHINE_IMPERFECT_GRAPHICS)
 COMP(1991, pi4d35,  0,      0,      pi4d35,  0,     ip12_state, empty_init, "Silicon Graphics", "Personal IRIS 4D/35", MACHINE_SUPPORTS_SAVE)
 COMP(1991, indigo,  0,      0,      indigo,  0,     ip12_state, empty_init, "Silicon Graphics", "IRIS Indigo",         MACHINE_SUPPORTS_SAVE)
-COMP(1991, indigoe, indigo, 0,      indigoe, 0,     ip12_state, empty_init, "Silicon Graphics", "IRIS Indigo (Express graphics)", 0)

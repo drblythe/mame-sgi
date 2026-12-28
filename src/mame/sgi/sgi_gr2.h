@@ -23,7 +23,21 @@ class sgi_gr2_device
 	: public device_t
 {
 public:
+	// the board options, one of which set_board() chooses
+	enum board : u8
+	{
+		BOARD_XS = 0,    // one GE7, 8 bitplanes
+		BOARD_XS24 = 1,  // one GE7, 24 bitplanes
+		BOARD_XS24Z = 2, // one GE7, 24 bitplanes, Z buffer
+		BOARD_ELAN = 3,  // four GE7s, 24 bitplanes, Z buffer
+		BOARD_XZ = 4,    // two GE7s, 24 bitplanes, Z buffer
+		BOARD_XSZ = 5,   // one GE7, 8 bitplanes, Z buffer
+		BOARD_EXTREME = 6, // eight GE7s, two RE3s (even and odd lines), 24 bitplanes, Z buffer
+	};
+
 	sgi_gr2_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock = 0);
+
+	void set_board(unsigned board) { m_board = board; }
 
 	auto write_vblank() { return m_vblank_cb.bind(); }
 	auto write_fifo() { return m_fifo_cb.bind(); } // FIFO at its high-water mark
@@ -39,18 +53,6 @@ protected:
 	virtual void device_post_load() override ATTR_COLD;
 
 private:
-	// the board options, as Machine Configuration offers them
-	enum board : u8
-	{
-		BOARD_XS = 0,    // one GE7, 8 bitplanes
-		BOARD_XS24 = 1,  // one GE7, 24 bitplanes
-		BOARD_XS24Z = 2, // one GE7, 24 bitplanes, Z buffer
-		BOARD_ELAN = 3,  // four GE7s, 24 bitplanes, Z buffer
-		BOARD_XZ = 4,    // two GE7s, 24 bitplanes, Z buffer
-		BOARD_XSZ = 5,   // one GE7, 8 bitplanes, Z buffer
-		BOARD_EXTREME = 6, // eight GE7s, two RE3s (even and odd lines), 24 bitplanes, Z buffer
-	};
-
 	// one GE7's internal state (RAM0 is in m_ram0, visible to the host)
 	struct ge7_state
 	{

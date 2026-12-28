@@ -14,6 +14,11 @@ save state fixes for all of them.
 
 ### Added
 
+- **Express graphics (GR2) on the R3000 Indigo**: the XS, XS24, XZ, Elan and
+  Extreme boards, running SGI's own microcode on the emulated command
+  processor and geometry engines. The Indigo's graphics board is now a slot
+  (`-gio64_gfx lg1`, `xs`, `xsz`, `xs24`, `xs24z`, `xz`, `elan` or
+  `extreme`); LG1 stays the default.
 - **Personal IRIS 4D/35** (`pi4d35`, IP12 board, R3000A 36 MHz) with GR1
   graphics, which replaces the Indigo LG1 that MAME's driver had in its
   place. All of SGI's options work and can be chosen in Machine

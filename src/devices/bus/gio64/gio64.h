@@ -118,6 +118,14 @@ public:
 	u64 read(offs_t offset, u64 mem_mask);
 	void write(offs_t offset, u64 data, u64 mem_mask);
 
+	// the same for a machine with a 32-bit bus
+	u32 read32(offs_t offset, u32 mem_mask);
+	void write32(offs_t offset, u32 data, u32 mem_mask);
+
+	// put the graphics slot's card straight into the host's address space,
+	// so that its registers are not looked up a second time in the bus's
+	void install_gfx_card(address_space &host, offs_t base);
+
 protected:
 	gio64_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock);
 

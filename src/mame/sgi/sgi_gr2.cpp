@@ -350,14 +350,6 @@ sgi_gr2_device::sgi_gr2_device(machine_config const &mconfig, char const *tag, d
 
 static INPUT_PORTS_START(sgi_gr2)
 	PORT_START("CONFIG")
-	PORT_CONFNAME(0x07, 0x00, "Express board")
-	PORT_CONFSETTING(0x00, "XS (1 GE7, 8 bitplanes)")
-	PORT_CONFSETTING(0x05, "XSZ (1 GE7, 8 bitplanes, Z buffer)")
-	PORT_CONFSETTING(0x01, "XS24 (1 GE7, 24 bitplanes)")
-	PORT_CONFSETTING(0x02, "XS24Z (1 GE7, 24 bitplanes, Z buffer)")
-	PORT_CONFSETTING(0x04, "XZ (2 GE7s, 24 bitplanes, Z buffer)")
-	PORT_CONFSETTING(0x03, "Elan (4 GE7s, 24 bitplanes, Z buffer)")
-	PORT_CONFSETTING(0x06, "Extreme (8 GE7s, 2 RE3s, 24 bitplanes, Z buffer)")
 	PORT_CONFNAME(0x08, 0x00, "Monitor")
 	PORT_CONFSETTING(0x00, "1280x1024 60 Hz")
 	PORT_CONFSETTING(0x08, "1280x1024 72 Hz")
@@ -724,7 +716,6 @@ void sgi_gr2_device::device_post_load()
 
 void sgi_gr2_device::device_reset()
 {
-	m_board = m_config->read() & 7;
 	m_monitor = BIT(m_config->read(), 3);
 	m_cursor_y_offset = 35;
 	m_clock_src = 1;

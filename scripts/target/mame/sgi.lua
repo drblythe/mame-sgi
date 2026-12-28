@@ -310,6 +310,8 @@ files{
 	MAME_DIR .. "src/mame/sgi/light.h",
 	MAME_DIR .. "src/mame/sgi/sgi_gr1.cpp",
 	MAME_DIR .. "src/mame/sgi/sgi_gr1.h",
+	MAME_DIR .. "src/mame/sgi/gio_gfx.cpp",
+	MAME_DIR .. "src/mame/sgi/gio_gfx.h",
 	MAME_DIR .. "src/mame/sgi/sgi_gr2.cpp",
 	MAME_DIR .. "src/mame/sgi/sgi_gr2.h",
 	MAME_DIR .. "src/mame/sgi/sgi_gt1.cpp",
