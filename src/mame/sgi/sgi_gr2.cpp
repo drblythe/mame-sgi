@@ -2136,7 +2136,13 @@ void sgi_gr2_device::hq_run_tokens()
 			// Bit 20 with bit 2, which empties the vertex buffer, clears
 			// them (the begin of a move or a strip)
 			if ((w & (HQCTL_B20 | HQCTL_EMPTY)) == (HQCTL_B20 | HQCTL_EMPTY))
+			{
 				std::fill_n(&m_hq_ram[HQS_CUR_ATTR], 16, 0);
+				// the GE under the pointer has no input left either that would
+				// start it (work it already waits with stays)
+				if (!hq_listed(m_disp_armed, m_disp_narmed, m_hq_rot) && !hq_listed(m_disp_closed, m_disp_nclosed, m_hq_rot))
+					m_disp_valid &= ~(1U << m_hq_rot);
+			}
 			// the step that ends a vertex hands the GE's data over. The bare
 			// steps of the sync loops and of the context switch do not, nor
 			// does a polygon's end (with bits 15 and 16): the polygon waits
