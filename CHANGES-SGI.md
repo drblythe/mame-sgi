@@ -14,9 +14,10 @@ save state fixes for all of them.
 
 ### Added
 
-- **Express graphics (GR2) on the Indigos** (R3000, R4000, R4400): the XS, XS24, XZ, Elan and
-  Extreme boards, running SGI's own microcode on the emulated command
-  processor and geometry engines. The Indigo's graphics board is now a slot
+- **Express graphics (GR2) on the Indigos** (R3000, R4000, R4400) **and the
+  Indigo2** (XZ, Elan and Extreme), running SGI's own microcode on the
+  emulated command processor and geometry engines. The Indigo's graphics
+  board is now a slot
   (`-gio64_gfx lg1`, `xs`, `xsz`, `xs24`, `xs24z`, `xz`, `elan` or
   `extreme`); LG1 stays the default.
 - **Personal IRIS 4D/35** (`pi4d35`, IP12 board, R3000A 36 MHz) with GR1

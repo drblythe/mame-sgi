@@ -21,7 +21,12 @@ DECLARE_DEVICE_TYPE(GIO_XZ,      device_gio64_card_interface)
 DECLARE_DEVICE_TYPE(GIO_ELAN,    device_gio64_card_interface)
 DECLARE_DEVICE_TYPE(GIO_EXTREME, device_gio64_card_interface)
 
-// the boards an IRIS Indigo takes
+DECLARE_DEVICE_TYPE(GIO_GR3_ELAN,    device_gio64_card_interface)
+DECLARE_DEVICE_TYPE(GIO_GU1_EXTREME, device_gio64_card_interface)
+DECLARE_DEVICE_TYPE(GIO_GR5_XZ,      device_gio64_card_interface)
+
+// the boards an IRIS Indigo takes, and an Indigo2
 void indigo_gfx_cards(device_slot_interface &device);
+void indigo2_gfx_cards(device_slot_interface &device);
 
 #endif // MAME_SGI_GIO_GFX_H

@@ -38,7 +38,7 @@ The tree builds two ways:
 | `indy_4613` | Indy, R4600 133 MHz |
 | `indy_5015` | Indy, R5000 150 MHz |
 | `challenge_s` | Challenge S, R5000SC 180 MHz (new; no graphics, serial console) |
-| `indigo2_4415` | Indigo2, R4400 150 MHz, XL graphics (see [Indigo2](#indigo2)) |
+| `indigo2_4415` | Indigo2, R4400 150 MHz, XL or Express (GR2) graphics (see [Indigo2](#indigo2)) |
 | `indigo_r4000` | IRIS Indigo, R4000 100 MHz, LG1 or Express (GR2) graphics (see [Indigo](#indigo)) |
 | `indigo_r4400` | IRIS Indigo, R4400 150 MHz, LG1 or Express (GR2) graphics |
 | `indigo` | IRIS Indigo, R3000A 33 MHz, LG1 or Express (GR2) graphics, IRIX 5.3 (see [Indigo R3000](#indigo-r3000)) |
@@ -116,6 +116,7 @@ LLVM 23 fails on a few upstream 0.289 files. MSVC builds are untested.
 - The Indy's and Indigo2's graphics board is MAME's `-gio64_gfx` slot:
   `xl24` (the 24-bit XL, the default) or `xl8` (the 8-bit XL8: 8 bit
   planes, dithered RGB). Both run the desktop, IRIS GL and OpenGL. The
+  Indigo2 also takes `xz`, `elan` and `extreme` (see [Indigo2](#indigo2)). The
   Indigos have the same slot with their own boards (see
   [Indigo R3000](#indigo-r3000)). The Challenge S has no graphics board.
 - On a monitor the same size as the emulated screen, `-nowindow` (full
@@ -220,6 +221,20 @@ the PROM's Command Monitor (`setenv -f eaddr 08:00:69:xx:yy:zz`, exactly in
 that form; `setenv console d1`), then leave MAME normally so the EEPROM is
 saved. The machine has three RAM banks (Machine Configuration), 128 MB by
 default and up to 384 MB, and a second SCSI bus.
+
+Next to the XL boards, `-gio64_gfx` takes three Express (GR2) boards, all
+with 24 bitplanes and a Z buffer:
+
+| Option | Board |
+|---|---|
+| `xz` | XZ (GR5): 4 geometry engines |
+| `elan` | Elan (GR3): 4 geometry engines |
+| `extreme` | Extreme (GU1): 8 geometry engines, 2 raster engines |
+
+They need IRIX's Express software, which IRIX installs only when such a
+board is in the machine: a disk made on the Indy or with XL graphics has
+none. The screen is 1280x1024 at 60 or 72 Hz (Machine Configuration); other
+video formats run at the wrong rate.
 
 ### Indigo
 

@@ -1434,6 +1434,19 @@ u32 sgi_gr2_device::bdvers_r(offs_t offset)
 	bool const planes24 = !planes8();
 	bool const zbuffer = has_zbuffer();
 
+	// the Indigo2's boards have it all in two registers: the monitor type
+	// above the revision, then Z buffer, 24 bitplanes and the backend's
+	// revision
+	if (m_revision >= 4)
+	{
+		switch (offset)
+		{
+		case 0: return u32(m_monitor << 4 | (~m_revision & 0x0fU)) << 24;
+		case 1: return u32(0xc0 | (zbuffer ? 0x20 : 0) | (planes24 ? 0x10 : 0) | (~1U & 0x3U)) << 24;
+		default: return 0xff00'0000U;
+		}
+	}
+
 	u8 data = 0xff;
 	switch (offset)
 	{
@@ -1451,7 +1464,7 @@ void sgi_gr2_device::bdvers_w(offs_t offset, u32 data)
 	// RD0: the pixel clock source (1 the 107.352 MHz crystal, 2 the 132 MHz
 	// one, 4 the clock synthesizer; the PROM selects 4 for a while at power
 	// on, the kernel a crystal for the monitor, setmon the synthesizer)
-	if (offset == 0 && BIT(data, 24, 3))
+	if (m_revision < 4 && offset == 0 && BIT(data, 24, 3))
 		m_clock_src = BIT(data, 24, 3);
 }
 
@@ -1474,6 +1487,12 @@ u32 sgi_gr2_device::synth_clock() const
 
 u32 sgi_gr2_device::pixel_clock() const
 {
+	// the Indigo2's boards have one synthesizer, loaded bit by bit; its
+	// code isn't known, so the rate is taken from the monitor type, by which
+	// the PROM and IRIX choose it
+	if (m_revision >= 4)
+		return m_monitor ? 132'000'000 : 107'352'000;
+
 	switch (m_clock_src)
 	{
 	case 2: return 132'000'000;

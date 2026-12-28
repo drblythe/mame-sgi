@@ -38,6 +38,7 @@ public:
 	sgi_gr2_device(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock = 0);
 
 	void set_board(unsigned board) { m_board = board; }
+	void set_revision(unsigned revision) { m_revision = revision; } // 3 the Indigo's boards, from 4 the Indigo2's
 
 	auto write_vblank() { return m_vblank_cb.bind(); }
 	auto write_fifo() { return m_fifo_cb.bind(); } // FIFO at its high-water mark
@@ -326,6 +327,7 @@ private:
 	std::deque<attotime> m_seq_leave; // when the FIFO words taken leave the FIFO
 
 	u8 m_board;
+	u8 m_revision = 3;
 
 	std::unique_ptr<u32[]> m_shram;   // shared data RAM, 32K words
 	std::unique_ptr<u32[]> m_tmem;    // GE addresses 0x8000-0xffff: tile memory

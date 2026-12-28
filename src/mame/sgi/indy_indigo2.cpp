@@ -58,6 +58,7 @@
 #include "hpc3.h"
 #include "irix_idle.h"
 #include "ioc2.h"
+#include "gio_gfx.h"
 #include "mc.h"
 #include "vino.h"
 
@@ -980,6 +981,8 @@ void ip22_state::indigo2_4415(machine_config &config)
 	m_mem_ctrl->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(ip22_mc));
 	m_gio64->interrupt_cb<1>().set(FUNC(ip22_state::gio_int1_w));
 	m_gio64->interrupt_cb<2>().set(FUNC(ip22_state::gio_vv_int_w));
+	m_gio64_gfx->option_reset();
+	indigo2_gfx_cards(*m_gio64_gfx);
 
 	auto &scsibus2(NSCSI_BUS(config, "scsibus2"));
 

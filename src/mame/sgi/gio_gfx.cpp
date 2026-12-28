@@ -65,11 +65,12 @@ public:
 	virtual bool drives_retrace() const override { return true; }
 
 protected:
-	gio_express_device(machine_config const &mconfig, device_type type, char const *tag, device_t *owner, u32 clock, unsigned board)
+	gio_express_device(machine_config const &mconfig, device_type type, char const *tag, device_t *owner, u32 clock, unsigned board, unsigned revision = 3)
 		: device_t(mconfig, type, tag, owner, clock)
 		, device_gio64_card_interface(mconfig, *this)
 		, m_gr2(*this, "gr2")
 		, m_board(board)
+		, m_revision(revision)
 	{
 	}
 
@@ -79,6 +80,7 @@ protected:
 	{
 		SGI_GR2(config, m_gr2);
 		m_gr2->set_board(m_board);
+		m_gr2->set_revision(m_revision);
 		m_gr2->write_vblank().set([this](int state) { gio_interrupt<2>(state); });
 		m_gr2->write_fifo().set([this](int state) { gio_interrupt<0>(state); });
 
@@ -88,6 +90,7 @@ protected:
 private:
 	required_device<sgi_gr2_device> m_gr2;
 	unsigned const m_board;
+	unsigned const m_revision;
 };
 
 #define GIO_EXPRESS_CARD(Class, Type, Board) \
@@ -110,6 +113,24 @@ GIO_EXPRESS_CARD(gio_extreme_device, GIO_EXTREME, BOARD_EXTREME)
 
 #undef GIO_EXPRESS_CARD
 
+// the Indigo2's boards, by their revision: 4 the GR3, 5 to 8 the GU1, 9 to
+// 11 the GR5, an XZ with four GE7s
+#define GIO_EXPRESS_CARD(Class, Type, Board, Revision) \
+class Class : public gio_express_device \
+{ \
+public: \
+	Class(machine_config const &mconfig, char const *tag, device_t *owner, u32 clock) \
+		: gio_express_device(mconfig, Type, tag, owner, clock, sgi_gr2_device::Board, Revision) \
+	{ \
+	} \
+};
+
+GIO_EXPRESS_CARD(gio_gr3_elan_device,    GIO_GR3_ELAN,    BOARD_ELAN,    4)
+GIO_EXPRESS_CARD(gio_gu1_extreme_device, GIO_GU1_EXTREME, BOARD_EXTREME, 6)
+GIO_EXPRESS_CARD(gio_gr5_xz_device,      GIO_GR5_XZ,      BOARD_ELAN,    10)
+
+#undef GIO_EXPRESS_CARD
+
 } // anonymous namespace
 
 DEFINE_DEVICE_TYPE_PRIVATE(GIO_LG1,     device_gio64_card_interface, gio_lg1_device,     "gio_lg1",     "SGI Indigo entry graphics (LG1)")
@@ -120,6 +141,9 @@ DEFINE_DEVICE_TYPE_PRIVATE(GIO_XS24Z,   device_gio64_card_interface, gio_xs24z_d
 DEFINE_DEVICE_TYPE_PRIVATE(GIO_XZ,      device_gio64_card_interface, gio_xz_device,      "gio_xz",      "SGI XZ graphics (2 GE7s, 24 bitplanes, Z buffer)")
 DEFINE_DEVICE_TYPE_PRIVATE(GIO_ELAN,    device_gio64_card_interface, gio_elan_device,    "gio_elan",    "SGI Elan graphics (4 GE7s, 24 bitplanes, Z buffer)")
 DEFINE_DEVICE_TYPE_PRIVATE(GIO_EXTREME, device_gio64_card_interface, gio_extreme_device, "gio_extreme", "SGI Extreme graphics (8 GE7s, 24 bitplanes, Z buffer)")
+DEFINE_DEVICE_TYPE_PRIVATE(GIO_GR3_ELAN,    device_gio64_card_interface, gio_gr3_elan_device,    "gio_gr3_elan",    "SGI Indigo2 Elan graphics (4 GE7s, 24 bitplanes, Z buffer)")
+DEFINE_DEVICE_TYPE_PRIVATE(GIO_GU1_EXTREME, device_gio64_card_interface, gio_gu1_extreme_device, "gio_gu1_extreme", "SGI Indigo2 Extreme graphics (8 GE7s, 24 bitplanes, Z buffer)")
+DEFINE_DEVICE_TYPE_PRIVATE(GIO_GR5_XZ,      device_gio64_card_interface, gio_gr5_xz_device,      "gio_gr5_xz",      "SGI Indigo2 XZ graphics (4 GE7s, 24 bitplanes, Z buffer)")
 
 void indigo_gfx_cards(device_slot_interface &device)
 {
@@ -131,4 +155,12 @@ void indigo_gfx_cards(device_slot_interface &device)
 	device.option_add("xz",      GIO_XZ);
 	device.option_add("elan",    GIO_ELAN);
 	device.option_add("extreme", GIO_EXTREME);
+}
+
+void indigo2_gfx_cards(device_slot_interface &device)
+{
+	gio64_cards(device);
+	device.option_add("xz",      GIO_GR5_XZ);
+	device.option_add("elan",    GIO_GR3_ELAN);
+	device.option_add("extreme", GIO_GU1_EXTREME);
 }
