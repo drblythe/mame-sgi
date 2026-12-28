@@ -5287,7 +5287,7 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 			v = pixels & 0xffffff;
 		else if (size == 0 && rgb12())
 			v = re3_pack_abgr(pixels); // with or without 3.07 bit 16 (the X server's 12-bit images)
-		else if (size == 0 && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR))
+		else if (size == 0 && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_ABGR))
 		{
 			// a 32-bit RGB pixel (GL's lrectwrite: ABGR) packed into the
 			// 8-bit RGB pixel, red 7-5, blue 4-3, green 2-0
