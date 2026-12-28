@@ -272,6 +272,7 @@ private:
 	unsigned re3_zoom() const;
 	u32 re3_dma_pixel(u32 data, bool write);
 	u32 re3_pack_abgr(u32 p) const;
+	u32 re3_abgr_pixel(u32 p) const;
 
 	// a pixel in the 8-bitplane board's formats (8-bit RGB or colour index,
 	// or 4 bits a buffer): any pixel there, and on a 24-bitplane board a

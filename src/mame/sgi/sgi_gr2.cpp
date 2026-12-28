@@ -4963,6 +4963,10 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 	int const y0 = std::min(ymid, std::max(0, int(std::floor(coord(RE3_YBOT))) + 1));
 	LOGMASKED(LOG_RE3, "re3 fill %d-%d,%d-%d colour %u\n", x0, x1, y0, y1, color);
 
+	// with the Z planes as the read source (IRIS GL's rectcopy of the depth
+	// buffer in place) the pixels are the depths there, as colours
+	bool const depth_copy = has_zbuffer() && BIT(m_re3[RE3_READSRC], 0, 3) == 2;
+
 	// one depth for the whole rectangle (the host's pixels, one by one);
 	// block fills (X's, the PROM's and the kernel's boxes, which leave the
 	// depth test on with the function never) are not tested
@@ -4975,7 +4979,7 @@ void sgi_gr2_device::re3_fill_fixed(u32 color)
 		for (int x = x0; x <= ((y < ymid) ? x2 : x1); x++)
 		{
 			u32 &px = m_fb[y * FB_WIDTH + x];
-			re3_put(px, color);
+			re3_put(px, depth_copy ? re3_abgr_pixel(m_zb[y * FB_WIDTH + x]) : color);
 		}
 	m_re3_zpix = false;
 }
@@ -5764,6 +5768,12 @@ u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 		return result;
 	}
 	return re3_dma_pixel(data, write);
+}
+
+// a 32-bit ABGR host pixel as the frame buffer holds it
+u32 sgi_gr2_device::re3_abgr_pixel(u32 p) const
+{
+	return rgb24() ? (p & 0xffffff) : re3_pack_abgr(p);
 }
 
 // a 32-bit ABGR pixel as the 8-bit board's RGB pixel (red 7-5, blue 4-3,
