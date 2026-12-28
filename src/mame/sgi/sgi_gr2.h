@@ -35,6 +35,7 @@ protected:
 	virtual ioport_constructor device_input_ports() const override ATTR_COLD;
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
+	virtual void device_pre_save() override ATTR_COLD;
 	virtual void device_post_load() override ATTR_COLD;
 
 private:
@@ -356,6 +357,12 @@ private:
 
 	u32 m_hq[0x48];                   // HQ2 registers 0x6a000-0x6a11f
 	std::deque<std::pair<u16, u32>> m_fifo; // token, data
+
+	// the state of variable length (the FIFO, a suspended pass's stacks and
+	// held writes), in words for the save state
+	static constexpr u32 SAVE_WORDS = 0x10000;
+	std::unique_ptr<u32[]> m_save_words;
+	template <typename T> void sync_lists(T &&word);
 
 	// command engine
 	bool m_hq_running;                // unstalled

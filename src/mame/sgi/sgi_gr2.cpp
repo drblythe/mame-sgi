@@ -520,12 +520,204 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_seq_tok));
 	save_item(NAME(m_seq_words));
 	save_item(NAME(m_fifo_irq));
-	// (a pass suspended for the host's words is not saved: its masks and
-	// return stacks are vectors; nor are the FIFO words' leave times)
+	save_item(NAME(m_fin2_req));
+	save_item(NAME(m_fin2_pass));
+	save_item(NAME(m_re3_zpix));
+	save_item(NAME(m_re3_apix));
+	save_item(NAME(m_re3_zval));
+	save_item(NAME(m_re3_gl0));
+	save_item(NAME(m_re3_gl2));
+	save_item(NAME(m_re3_glc));
+	save_item(NAME(m_re3_glxa));
+	save_item(NAME(m_re3_gl1first));
+	save_item(NAME(m_re3_gln0));
+	save_item(NAME(m_re3_gln2));
+	save_item(NAME(m_gl_saved));
+	save_item(NAME(m_gl_svxmajor));
+	save_item(NAME(m_gl_sv));
+	save_item(NAME(m_re3_gl1));
+	save_item(NAME(m_re3_gl1v));
+	save_item(NAME(m_re3_glline));
+	save_item(NAME(m_re3_host));
+	save_item(NAME(m_re3_noblend));
+	save_item(NAME(m_re3_src));
+	save_item(NAME(m_re3_src_px));
+	save_item(NAME(m_re3_src_valid));
+	save_item(NAME(m_re3_count_next));
+	save_item(NAME(m_funnel_tile));
+	save_item(NAME(m_funnel_param));
+	save_item(NAME(m_pass_on));
+	save_item(NAME(m_pass_pc));
+	save_item(NAME(m_pass_order));
+	save_item(NAME(m_pass_n));
+	save_item(NAME(m_pass_mask.n));
+	save_item(NAME(m_pass_mask.v));
+	save_item(NAME(m_pass_pend));
+	save_item(NAME(m_pass_pend_mask));
+	save_item(NAME(m_pass_pend_to.n));
+	save_item(NAME(m_pass_pend_to.v));
+	save_item(NAME(m_pass_pend_movers.n));
+	save_item(NAME(m_pass_pend_movers.v));
+	save_item(NAME(m_pass_sec));
+	save_item(NAME(m_pass_sec_order.n));
+	save_item(NAME(m_pass_sec_order.v));
+	save_item(NAME(m_pass_sec_i));
+	save_item(NAME(m_pass_sec_body));
+	save_item(NAME(m_pass_sec_outer.n));
+	save_item(NAME(m_pass_sec_outer.v));
+	save_item(NAME(m_pass_steps));
+	save_item(NAME(m_pass_drv));
+	save_item(NAME(m_pass_head));
+	save_item(NAME(m_pass_run));
+	save_item(NAME(m_pass_snap));
+	save_item(NAME(m_ring_up));
+	save_item(NAME(m_ring_none));
+	save_item(NAME(m_ring_idle));
+	save_item(NAME(m_ring_drives));
+	save_item(STRUCT_MEMBER(m_ge, reg));
+	save_item(STRUCT_MEMBER(m_ge, ram1));
+	save_item(STRUCT_MEMBER(m_ge, ram2));
+	save_item(STRUCT_MEMBER(m_ge, base));
+	save_item(STRUCT_MEMBER(m_ge, ptr));
+	save_item(STRUCT_MEMBER(m_ge, bus));
+	save_item(STRUCT_MEMBER(m_ge, prev_bus));
+	save_item(STRUCT_MEMBER(m_ge, out));
+	save_item(STRUCT_MEMBER(m_ge, mout));
+	save_item(STRUCT_MEMBER(m_ge, o));
+	save_item(STRUCT_MEMBER(m_ge, o_next));
+	save_item(STRUCT_MEMBER(m_ge, o_load));
+	save_item(STRUCT_MEMBER(m_ge, gbus));
+	save_item(STRUCT_MEMBER(m_ge, sort_mode));
+	save_item(STRUCT_MEMBER(m_ge, qsam));
+	save_item(STRUCT_MEMBER(m_ge, tsam));
+	save_item(STRUCT_MEMBER(m_ge, qsort));
+	save_item(STRUCT_MEMBER(m_ge, tsort));
+	save_item(STRUCT_MEMBER(m_ge, tsort_restore));
+	save_item(STRUCT_MEMBER(m_ge, annul_ret));
+	save_item(STRUCT_MEMBER(m_ge, annul));
+	save_item(STRUCT_MEMBER(m_ge, entry));
+	save_item(STRUCT_MEMBER(m_ge, vswap));
+	save_item(STRUCT_MEMBER(m_ge, vbase));
+	save_item(STRUCT_MEMBER(m_ge, vbase_op));
+	save_item(STRUCT_MEMBER(m_ge, ra0slot));
+	save_item(STRUCT_MEMBER(m_ge, mflags));
+	save_item(STRUCT_MEMBER(m_ge, cflags));
+	save_item(STRUCT_MEMBER(m_ge, sflags));
+	save_item(STRUCT_MEMBER(m_ge, cor));
+	save_item(STRUCT_MEMBER(m_ge, cand));
+	save_item(STRUCT_MEMBER(m_ge, ccv));
+	save_item(STRUCT_MEMBER(m_ge, ccn));
+	save_item(STRUCT_MEMBER(m_ge, cancel_latch));
+	save_item(STRUCT_MEMBER(m_ge, cancel));
+	save_item(STRUCT_MEMBER(m_ge, ram0_wa));
+	save_item(STRUCT_MEMBER(m_ge, ram0_wv));
+	save_item(STRUCT_MEMBER(m_ge, ram0_wreg));
+	save_item(STRUCT_MEMBER(m_ge, secoff));
+	save_item(STRUCT_MEMBER(m_ge, insec));
+	save_item(STRUCT_MEMBER(m_xmap, addr));
+	save_item(STRUCT_MEMBER(m_xmap, count));
+	save_item(STRUCT_MEMBER(m_xmap, misc));
+	save_item(STRUCT_MEMBER(m_xmap, mode));
+	save_item(STRUCT_MEMBER(m_xmap, clut));
+	save_item(STRUCT_MEMBER(m_dac, addr));
+	save_item(STRUCT_MEMBER(m_dac, ctrl));
+	save_item(STRUCT_MEMBER(m_dac, ram));
+	save_item(STRUCT_MEMBER(m_dac, ovl));
+	m_save_words = make_unique_clear<u32[]>(SAVE_WORDS);
+	save_pointer(NAME(m_save_words), SAVE_WORDS);
+}
+
+/*
+ * Pass each word of the state of variable length to a function, which takes
+ * it for a save state or sets it from one: every list's length, then its
+ * entries.
+ */
+template <typename T> void sgi_gr2_device::sync_lists(T &&word)
+{
+	auto const value = [&word](auto &v)
+	{
+		u32 w = u32(v);
+		word(w);
+		v = std::remove_reference_t<decltype(v)>(w);
+	};
+	auto const list = [&word](auto &l, auto &&entry)
+	{
+		u32 n = l.size();
+		word(n);
+		l.resize(n);
+		for (u32 i = 0; i < n; i++)
+			entry(i);
+	};
+	auto const flags = [&word, &list](std::vector<bool> &l)
+	{
+		list(l, [&word, &l](u32 i) { u32 w = l[i]; word(w); l[i] = w != 0; });
+	};
+	auto const set = [&value](ge_set &s)
+	{
+		value(s.n);
+		for (u8 &v : s.v)
+			value(v);
+	};
+
+	list(m_fifo, [&](u32 i) { value(m_fifo[i].first); value(m_fifo[i].second); });
+	list(m_seq_leave, [&](u32 i)
+	{
+		attotime &t = m_seq_leave[i];
+		u32 sec = u32(t.seconds()), high = u32(t.attoseconds() >> 32), low = u32(t.attoseconds());
+		word(sec);
+		word(high);
+		word(low);
+		t = attotime(s32(sec), attoseconds_t(u64(high) << 32 | low));
+	});
+	list(m_pass_frames, [&](u32 i) { set(m_pass_frames[i]); });
+	list(m_pass_joins, [&](u32 i)
+	{
+		value(m_pass_joins[i].pc);
+		set(m_pass_joins[i].wait);
+		value(m_pass_joins[i].depth);
+	});
+	for (ge7_state &g : m_ge)
+	{
+		for (ge7_state::stage &s : g.pipe)
+		{
+			value(s.flags);
+			value(s.slot);
+			value(s.pass);
+			value(s.ra0op);
+		}
+		flags(g.tsort_stack);
+		list(g.ptr_stack, [&](u32 i) { value(g.ptr_stack[i]); });
+		list(g.stack, [&](u32 i) { value(g.stack[i]); });
+		list(g.deferred, [&](u32 i)
+		{
+			value(std::get<0>(g.deferred[i]));
+			value(std::get<1>(g.deferred[i]));
+			value(std::get<2>(g.deferred[i]));
+		});
+		list(g.re3buf, [&](u32 i) { value(g.re3buf[i].first); value(g.re3buf[i].second); });
+	}
+}
+
+void sgi_gr2_device::device_pre_save()
+{
+	u32 n = 0;
+	sync_lists([this, &n](u32 &w)
+	{
+		if (n < SAVE_WORDS)
+			m_save_words[n] = w;
+		n++;
+	});
+	if (n > SAVE_WORDS)
+	{
+		logerror("save state: %u words of FIFO and pass state don't fit, left out\n", n);
+		std::fill_n(m_save_words.get(), SAVE_WORDS, 0);
+	}
 }
 
 void sgi_gr2_device::device_post_load()
 {
+	u32 n = 0;
+	sync_lists([this, &n](u32 &w) { w = (n < SAVE_WORDS) ? m_save_words[n] : 0; n++; });
 	for (unsigned pc = 0; pc < GE_UCODE_WORDS; pc++)
 		ge_decode(pc);
 }
