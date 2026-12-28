@@ -75,7 +75,6 @@ gio64_device::gio64_device(const machine_config &mconfig, device_type type, cons
 
 void gio64_device::device_start()
 {
-	std::fill(std::begin(m_device_list), std::end(m_device_list), nullptr);
 	std::fill(std::begin(m_slot_irq), std::end(m_slot_irq), 0);
 
 	save_item(NAME(m_slot_irq));
