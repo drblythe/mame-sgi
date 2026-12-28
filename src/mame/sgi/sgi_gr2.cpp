@@ -5275,8 +5275,11 @@ void sgi_gr2_device::re3_image_fixed(u32 pixels)
 	unsigned const size = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2);
 	unsigned const ppw = (size == 2) ? 4 : (size == 1) ? 2 : 1;
 	unsigned const bits = 32 / ppw;
-	for (unsigned i = m_re3_byte * ppw / 4; i < ppw && m_re3_x <= x1; i++, m_re3_x++)
+	// each pixel 3.10 times along x (IRIS GL's rectzoom), as in a DMA span
+	unsigned const zoom = re3_zoom();
+	for (unsigned n = m_re3_byte * ppw / 4 * zoom; n < ppw * zoom && m_re3_x <= x1; n++, m_re3_x++)
 	{
+		unsigned const i = n / zoom;
 		int const x = m_re3_x;
 		int const y = m_re3_y;
 		if (x < 0 || x >= int(FB_WIDTH) || y < 0 || y >= int(FB_HEIGHT))
@@ -5384,7 +5387,7 @@ void sgi_gr2_device::funnel_tile()
 	// background colour 3.0e
 	u32 const color = re3_colour();
 	bool const opaque = BIT(m_re3[RE3_MODE], RE3_MODE_OPAQUE);
-	int const zoom = (m_dma_write && m_re3[RE3_CIDREF] >= 1 && m_re3[RE3_CIDREF] <= 255) ? int(m_re3[RE3_CIDREF]) : 1;
+	int const zoom = m_dma_write ? int(re3_zoom()) : 1;
 	for (unsigned rows = 0; m_dma_active && width > 0 && rows < 4096; rows++)
 	{
 		u32 w = rowstart + xoff;
@@ -5723,6 +5726,15 @@ u32 sgi_gr2_device::re3_dma_word(u32 data)
 	return word;
 }
 
+// how often a host pixel is written along x: IRIS GL's rectzoom sends its x
+// factor to the clip-ID reference register for the pixels that follow (the GE
+// repeats the rows itself for y); values outside 1-255 (X's init leaves
+// 0x3ff) write it once
+unsigned sgi_gr2_device::re3_zoom() const
+{
+	return (m_re3[RE3_CIDREF] >= 1 && m_re3[RE3_CIDREF] <= 255) ? m_re3[RE3_CIDREF] : 1;
+}
+
 // the column a DMA row starts in
 int sgi_gr2_device::re3_dma_x0() const
 {
@@ -5737,13 +5749,10 @@ int sgi_gr2_device::re3_dma_x0() const
  */
 u32 sgi_gr2_device::re3_dma(u32 data, bool write)
 {
-	// a write puts each pixel 3.10 times along x: IRIS GL's rectzoom
-	// sends its x factor to the clip-ID reference register for the pixel
-	// copies that follow (the GE repeats the rows itself for y); values
-	// outside 1-255 (X's init leaves 0x3ff) write it once
+	// a write puts each pixel 3.10 times along x
 	if (m_dma_write)
 	{
-		unsigned const zoom = (m_re3[RE3_CIDREF] >= 1 && m_re3[RE3_CIDREF] <= 255) ? m_re3[RE3_CIDREF] : 1;
+		unsigned const zoom = re3_zoom();
 		u32 result = 0;
 		for (unsigned i = 0; i < zoom && m_dma_active; i++)
 			result = re3_dma_pixel(data, write);

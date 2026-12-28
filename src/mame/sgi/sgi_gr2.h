@@ -269,6 +269,7 @@ private:
 	u32 re3_dma_word(u32 data);
 	u32 re3_dma(u32 data, bool write = true);
 	int re3_dma_x0() const;
+	unsigned re3_zoom() const;
 	u32 re3_dma_pixel(u32 data, bool write);
 	u32 re3_pack_abgr(u32 p) const;
 
