@@ -60,6 +60,10 @@ public:
 
 	virtual void mem_map(address_map &map) = 0;
 
+	// whether interrupt line 2 is the vertical retrace itself, which the
+	// Indigo2 latches, and not an interrupt the board holds until cleared
+	virtual bool drives_retrace() const { return false; }
+
 protected:
 	device_gio64_card_interface(const machine_config &mconfig, device_t &device);
 

@@ -242,6 +242,8 @@ private:
 
 	void gio_int1_w(int state);
 	void gio_vv_int_w(int state);
+	uint16_t port_config_r();
+	void port_config_w(uint16_t data);
 
 	void ip22_map(address_map &map) ATTR_COLD;
 	void pio4_map(address_map &map) ATTR_COLD;
@@ -252,6 +254,11 @@ private:
 	// GIO interrupt 1 and the graphics board's VV_INT, which share it
 	int m_gio_int1 = 0;
 	int m_vv_int = 0;
+
+	// the interrupt controller's port register, and the retrace it latches
+	enum : u8 { PCON_CLR_SG_RETRACE_N = 0x08 };
+	u8 m_port_config = 0;
+	bool m_retrace = false;
 
 	emu_timer *m_idle_scan = nullptr;
 };
@@ -283,12 +290,16 @@ void ip22_state::machine_start()
 	ip24_state::machine_start();
 	save_item(NAME(m_gio_int1));
 	save_item(NAME(m_vv_int));
+	save_item(NAME(m_port_config));
+	save_item(NAME(m_retrace));
 	m_idle_scan = timer_alloc(FUNC(ip22_state::idle_scan), this);
 }
 
 void ip22_state::machine_reset()
 {
 	ip24_state::machine_reset();
+	m_port_config = 0;
+	m_retrace = false;
 	// the R4400 has no WAIT: look for IRIX's idle loop once a second until
 	// the kernel is loaded
 	m_maincpu->set_idle_pc(0, 0);
@@ -319,8 +330,21 @@ void ip22_state::gio_int1_w(int state)
 	m_ioc2->gio_int1_w((m_gio_int1 || m_vv_int) ? ASSERT_LINE : CLEAR_LINE);
 }
 
+// A board that drives the slot's vertical retrace line: its start is latched
+// and reaches the CPU as local 1 "retrace" until PORT_CONFIG clears it.
 void ip22_state::gio_vv_int_w(int state)
 {
+	auto const *const card = dynamic_cast<device_gio64_card_interface const *>(m_gio64_gfx->get_card_device());
+	if (card && card->drives_retrace())
+	{
+		if (state && !m_retrace && (m_port_config & PCON_CLR_SG_RETRACE_N))
+		{
+			m_retrace = true;
+			m_ioc2->gio_int2_w(ASSERT_LINE);
+		}
+		return;
+	}
+
 	m_vv_int = state;
 	m_ioc2->gio_int1_w((m_gio_int1 || m_vv_int) ? ASSERT_LINE : CLEAR_LINE);
 }
@@ -415,6 +439,7 @@ void ip22_state::ip22_map(address_map &map)
 void ip22_state::pio4_map(address_map &map)
 {
 	map(0x00, 0x0f).m("ioc2", FUNC(ioc2_full_house_device::int2_map)).umask16(0x00ff);
+	map(0x07, 0x07).rw(FUNC(ip22_state::port_config_r), FUNC(ip22_state::port_config_w));
 }
 
 void ip22_state::pio6_map(address_map &map)
@@ -423,14 +448,34 @@ void ip22_state::pio6_map(address_map &map)
 	map(0x40, 0x40).r(FUNC(ip22_state::extio_r));
 }
 
+uint16_t ip22_state::port_config_r()
+{
+	return m_port_config;
+}
+
+// Bit 3 low clears the graphics slot's latched retrace and holds it clear
+// (bits 1 and 2 reset the slots' boards, bit 4 clears slot 0's retrace)
+void ip22_state::port_config_w(uint16_t data)
+{
+	m_port_config = data;
+	if (!(data & PCON_CLR_SG_RETRACE_N) && m_retrace)
+	{
+		m_retrace = false;
+		m_ioc2->gio_int2_w(CLEAR_LINE);
+	}
+}
+
 // Full House's EXTIO register (PIO6 0x40, 0x1fbd9900). GIO interrupts from
 // all slots share the CPU's GIO lines; on an interrupt IRIX reads this
 // register and calls a slot's handler only if that slot's bit for the
 // line is low. Line 0 is reported in the IRQ_2 bits and line 1 in the IRQ_1
 // bits; the boards' VV_INT shares line 1 here (see gio_vv_int_w), so it
-// shows in IRQ_1 too. Nothing drives line 2 or the vsync bits. The low byte
+// shows in IRQ_1 too. RETRACE is the latched retrace of a board that drives
+// that line; nothing drives the vsync bits. The low byte
 // reads 0: GIO at 25MHz, no HPC3, MC or EISA bus error, and the slot status
-// bits clear, which a third-slot board's handler also reads as pending.
+// bits clear, which a third-slot board's handler also reads as pending;
+// only a board that drives the retrace line shows it as it is in the
+// graphics slot's first status bit, where the PROM waits for it.
 uint16_t ip22_state::extio_r()
 {
 	enum : uint16_t
@@ -438,7 +483,9 @@ uint16_t ip22_state::extio_r()
 		EXTIO_S0_IRQ_1 = 0x2000,
 		EXTIO_S0_IRQ_2 = 0x4000,
 		EXTIO_SG_IRQ_1 = 0x0200,
-		EXTIO_SG_IRQ_2 = 0x0400
+		EXTIO_SG_IRQ_2 = 0x0400,
+		EXTIO_SG_RETRACE = 0x0100,
+		EXTIO_SG_STAT_0 = 0x0001
 	};
 
 	uint16_t data = 0xff00;
@@ -447,8 +494,14 @@ uint16_t ip22_state::extio_r()
 
 	if (BIT(gfx, 0))
 		data &= ~EXTIO_SG_IRQ_2;
-	if (gfx & 6)
+	auto const *const card = dynamic_cast<device_gio64_card_interface const *>(m_gio64_gfx->get_card_device());
+	bool const retrace = card && card->drives_retrace();
+	if (gfx & (retrace ? 2 : 6))
 		data &= ~EXTIO_SG_IRQ_1;
+	if (retrace && BIT(gfx, 2))
+		data |= EXTIO_SG_STAT_0;
+	if (m_retrace)
+		data &= ~EXTIO_SG_RETRACE;
 	if (BIT(exp0, 0))
 		data &= ~EXTIO_S0_IRQ_2;
 	if (exp0 & 6)

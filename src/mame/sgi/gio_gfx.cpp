@@ -62,6 +62,8 @@ public:
 		map(0x00'0000, 0x07'ffff).m("gr2", FUNC(sgi_gr2_device::map));
 	}
 
+	virtual bool drives_retrace() const override { return true; }
+
 protected:
 	gio_express_device(machine_config const &mconfig, device_type type, char const *tag, device_t *owner, u32 clock, unsigned board)
 		: device_t(mconfig, type, tag, owner, clock)
