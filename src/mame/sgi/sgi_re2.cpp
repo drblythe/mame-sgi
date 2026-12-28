@@ -895,7 +895,9 @@ u32 sgi_re2_device::pixel() const
  * greater, equal and less pass (7, the default for no z buffering, always
  * passes). The new value is the Z register (24 bit two's complement)
  * compared with the z buffer, or with COLORCMP set (antialiased lines) the
- * new frame buffer pixel compared with the frame buffer. With four window
+ * new frame buffer pixel compared with the frame buffer, in the bitplanes
+ * the pixel mask enables (a color index is formed in both buffers' bits, but
+ * only one buffer is being drawn). With four window
  * id bitplanes DEPTHFN bit 3 makes a pixel whose window id LSB is set pass
  * (fast z clear: the z value there is invalid).
  */
@@ -908,7 +910,7 @@ bool sgi_re2_device::zcheck(offs_t const offset, u32 const color) const
 	s32 a, b;
 	if (m_reg[REG_COLORCMP] & 1)
 	{
-		u32 const fbmask = fb24() ? 0x00ffffffU : 0xffU;
+		u32 const fbmask = m_reg[REG_PIXMASK] & (fb24() ? 0x00ffffffU : 0xffU);
 		a = color & fbmask;
 		b = m_vram[offset] & fbmask;
 	}
