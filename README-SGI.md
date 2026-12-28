@@ -325,6 +325,25 @@ finishes the frame there. The next frame is right. The real machine does
 the same; it shows most with slow scenes such as powerflip's larger
 models.
 
+Some things look like faults but come from the GR1 or its IRIX 5.3
+software, and should be the same on the real machine:
+
+- The GR1 has no alpha blending in IRIS GL. powerflip draws its smooth
+  wireframes only with blending, so buttonfly's "Flip Wireframe" and "F15"
+  show a black window. `powerflip -W` instead of `-w` draws them with
+  plain lines.
+- IRIS GL antialiases lines in color index mode only, and `subpixel()`
+  affects only antialiased lines.
+- IRIS GL's `pixmode()` knows pixel sizes 8, 16 and 32, the offset and the
+  stride; the other modes are ignored.
+- OpenGL's polygon stipple is fixed to the screen instead of the window,
+  with the left and right halves of the pattern exchanged, and the first
+  polygon drawn with a polygon offset can be missing.
+
+With 8 bitplanes, IRIS GL's `rectcopy()` in RGB mode copies in the wrong
+colors (dark red). This follows from the chip's documentation, but has not
+been compared with a real board.
+
 A new NVRAM starts with an Ethernet address, which a real board has from
 the factory (4D/35 08:00:69:12:34:59, 4D/20 and 4D/25 08:00:69:12:34:5a),
 and the console on the screen; `setenv console d` in the Command Monitor

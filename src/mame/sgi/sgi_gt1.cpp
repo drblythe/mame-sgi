@@ -651,7 +651,9 @@ void sgi_gt1_device::reg_w(offs_t offset, u32 data)
  * IEEE single precision to the TMS320C30's short floating point format:
  * an 8 bit two's complement exponent, then a sign and a 23 bit fraction,
  * the value being (-2 * sign + 1.fraction) * 2^exponent; zero has exponent
- * -128.
+ * -128. The fraction is kept when the exponent is zero: the microcode sends
+ * the fill pattern's 16 bit words through the converter as they are, and the
+ * DSPs store them to the RE2's 16 bit pattern registers.
  */
 u32 sgi_gt1_device::ieee_to_tms(u32 data)
 {
@@ -660,7 +662,7 @@ u32 sgi_gt1_device::ieee_to_tms(u32 data)
 	u32 frac = data & 0x7fffffU;
 
 	if (exp == 0)
-		return 0x8000'0000U;
+		return 0x8000'0000U | frac;
 
 	exp -= 127;
 	if (sign)

@@ -605,37 +605,46 @@ void sgi_re2_device::read_buffer()
 	set_drq(m_state == DMA_R);
 }
 
+/*
+ * Write buffer: each pixel of a word is written XZOOM times along the scan
+ * line (the count is tested after the write, so 0 writes it once) and NUMPIX
+ * counts the pixels written, not the ones received. Pixels left over in the
+ * last word are ignored.
+ */
 void sgi_re2_device::write_buffer()
 {
 	if (m_state == DMA_W)
 	{
+		unsigned const zoom = std::max<u32>(m_reg[REG_XZOOM], 1);
+
 		// a packed word may hold more pixels than remain, and the first
 		// word's pixels start at HADDR
 		unsigned const first = m_haddr;
 		m_haddr = 0;
 		for (unsigned i = first; i <= m_reg[REG_UPACMODE] && m_numpix > 0; i++)
 		{
-			if (m_clip.contains(m_x >> 14, m_y >> 14))
+			u32 const data = unpack(m_reg[REG_RWDATA], i, m_reg[REG_UPACMODE]);
+
+			for (unsigned n = 0; n < zoom && m_numpix > 0; n++)
 			{
-				offs_t const offset = (m_y >> 14) * 0x500 + (m_x >> 14);
-
-				// the window id check applies to the frame buffer, pup and
-				// uaux planes only (frame buffer only on the base adapter)
-				unsigned const rwmode = m_reg[REG_RWMODE];
-				bool const checked = (rwmode == RWMODE_FB) || (rwmode == RWMODE_FB_P)
-					|| (wid4() && (rwmode == RWMODE_PUP || rwmode == RWMODE_UAUX));
-
-				if (!checked || wid(IR_WRITEBUF, offset))
+				if (m_clip.contains(m_x >> 14, m_y >> 14))
 				{
-					u32 const data = unpack(m_reg[REG_RWDATA], i, m_reg[REG_UPACMODE]);
+					offs_t const offset = (m_y >> 14) * 0x500 + (m_x >> 14);
 
-					// TODO: xzoom, pattern
-					write_pixel(offset, data);
+					// the window id check applies to the frame buffer, pup and
+					// uaux planes only (frame buffer only on the base adapter)
+					unsigned const rwmode = m_reg[REG_RWMODE];
+					bool const checked = (rwmode == RWMODE_FB) || (rwmode == RWMODE_FB_P)
+						|| (wid4() && (rwmode == RWMODE_PUP || rwmode == RWMODE_UAUX));
+
+					// TODO: pattern
+					if (!checked || wid(IR_WRITEBUF, offset))
+						write_pixel(offset, data);
 				}
-			}
 
-			increment_span();
-			m_numpix--;
+				increment_span();
+				m_numpix--;
+			}
 		}
 	}
 
@@ -895,7 +904,9 @@ u32 sgi_re2_device::pixel() const
  * greater, equal and less pass (7, the default for no z buffering, always
  * passes). The new value is the Z register (24 bit two's complement)
  * compared with the z buffer, or with COLORCMP set (antialiased lines) the
- * new frame buffer pixel compared with the frame buffer. With four window
+ * new frame buffer pixel compared with the frame buffer, in the bitplanes
+ * the pixel mask enables (a color index is formed in both buffers' bits, but
+ * only one buffer is being drawn). With four window
  * id bitplanes DEPTHFN bit 3 makes a pixel whose window id LSB is set pass
  * (fast z clear: the z value there is invalid).
  */
@@ -908,7 +919,7 @@ bool sgi_re2_device::zcheck(offs_t const offset, u32 const color) const
 	s32 a, b;
 	if (m_reg[REG_COLORCMP] & 1)
 	{
-		u32 const fbmask = fb24() ? 0x00ffffffU : 0xffU;
+		u32 const fbmask = m_reg[REG_PIXMASK] & (fb24() ? 0x00ffffffU : 0xffU);
 		a = color & fbmask;
 		b = m_vram[offset] & fbmask;
 	}
