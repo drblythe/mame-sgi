@@ -39,8 +39,8 @@ The tree builds two ways:
 | `indy_5015` | Indy, R5000 150 MHz |
 | `challenge_s` | Challenge S, R5000SC 180 MHz (new; no graphics, serial console) |
 | `indigo2_4415` | Indigo2, R4400 150 MHz, XL graphics (see [Indigo2](#indigo2)) |
-| `indigo_r4000` | IRIS Indigo, R4000 100 MHz, LG1 graphics (see [Indigo](#indigo)) |
-| `indigo_r4400` | IRIS Indigo, R4400 150 MHz, LG1 graphics |
+| `indigo_r4000` | IRIS Indigo, R4000 100 MHz, LG1 or Express (GR2) graphics (see [Indigo](#indigo)) |
+| `indigo_r4400` | IRIS Indigo, R4400 150 MHz, LG1 or Express (GR2) graphics |
 | `indigo` | IRIS Indigo, R3000A 33 MHz, LG1 or Express (GR2) graphics, IRIX 5.3 (see [Indigo R3000](#indigo-r3000)) |
 | `pi4d35` | Personal IRIS 4D/35, R3000A 36 MHz, GR1 graphics with all options incl. Turbo, IRIX 5.3 (see [Personal IRIS](#personal-iris)) |
 | `pi4d20` | Personal IRIS 4D/20, R2000A 12.5 MHz, GR1 graphics, IRIX 5.3 |
@@ -116,9 +116,8 @@ LLVM 23 fails on a few upstream 0.289 files. MSVC builds are untested.
 - The Indy's and Indigo2's graphics board is MAME's `-gio64_gfx` slot:
   `xl24` (the 24-bit XL, the default) or `xl8` (the 8-bit XL8: 8 bit
   planes, dithered RGB). Both run the desktop, IRIS GL and OpenGL. The
-  R3000 Indigo has the same slot with its own boards (see
-  [Indigo R3000](#indigo-r3000)). The R4000 and R4400 Indigo's LG1 graphics
-  are built into the machine, and the Challenge S has no graphics board.
+  Indigos have the same slot with their own boards (see
+  [Indigo R3000](#indigo-r3000)). The Challenge S has no graphics board.
 - On a monitor the same size as the emulated screen, `-nowindow` (full
   screen) is more practical than a window. Add `-nounevenstretch` so MAME
   scales only by whole numbers: the screen is then shown 1:1, unblurred,
@@ -286,7 +285,8 @@ no command to set. A new NVRAM starts with 08:00:69:12:34:58 (the PROM's
 other defaults: autoboot, console on the screen). For a serial console,
 `setenv console d` in the Command Monitor.
 
-The graphics board is chosen with `-gio64_gfx`:
+The graphics board is chosen with `-gio64_gfx`, on the R4000 and R4400
+Indigo too:
 
 | Option | Board |
 |---|---|

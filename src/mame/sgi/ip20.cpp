@@ -43,11 +43,9 @@
 #include "irix_idle.h"
 #include "int2.h"
 #include "kbd.h"
-#include "light.h"
+#include "gio_gfx.h"
 #include "mc.h"
 #include "nwd33c9x.h"
-
-#include "sgi_status4x3.lh"
 
 // SCSI: nwd33c9x_device, a single-object WD33C93 with the disk targets
 // built in (several times faster per byte than an initiator and targets
@@ -92,7 +90,7 @@ public:
 		, m_dsp_bank_y(*this, "dsp_y")
 		, m_dac(*this, "dac%u", 0U)
 		, m_adc(*this, "adc")
-		, m_gfx(*this, "gfx")
+		, m_gio64(*this, "gio64")
 		, m_status_led(*this, "status_led")
 	{
 	}
@@ -153,7 +151,7 @@ protected:
 	memory_bank_creator m_dsp_bank_y;  // all of the SRAM
 	required_device_array<dac_16bit_r2r_twos_complement_device, 2> m_dac;
 	required_device<sgi_audio_input_device> m_adc;
-	required_device<sgi_lg1_device> m_gfx;
+	required_device<gio64_device> m_gio64; // the graphics slot
 
 	// front panel LED: 1 green, 2 amber (IRIX's console LED bit)
 	output_finder<> m_status_led;
@@ -181,6 +179,8 @@ protected:
 void ip20_state::machine_start()
 {
 	m_status_led = 1;
+
+	m_gio64->install_gfx_card(m_cpu->space(AS_PROGRAM), 0x1f00'0000);
 
 	save_item(NAME(m_dsp_miscsr));
 	save_item(NAME(m_dsp_hpc_irq));
@@ -530,7 +530,7 @@ void ip20_state::cpu_map(address_map &map)
 	//map(0x000a'0000, 0x07ff'ffff); // EISA memory (128M)
 	//map(0x0800'0000, 0x17ff'ffff); // physical memory segment 0 (256M)
 	//map(0x1800'0000, 0x1eff'ffff); // reserved (future GIO space) (112M)
-	//map(0x1f00'0000, 0x1f3f'ffff); // graphics system (4M)
+	// 0x1f00'0000-0x1f3f'ffff graphics system (4M): the slot's card, installed at the start
 	//map(0x1f40'0000, 0x1f5f'ffff); // gio64 expansion slot 0 (2M)
 	//map(0x1f60'0000, 0x1f9f'ffff); // gio64 expansion slot 1 (4M)
 	//map(0x1fa0'0000, 0x1faf'ffff); // mc registers (1M)
@@ -543,8 +543,6 @@ void ip20_state::cpu_map(address_map &map)
 	map(0x1800'0000, 0x1eff'ffff).rw(FUNC(ip20_state::bus_error_r<0x1800'0000>), FUNC(ip20_state::bus_error_w<0x1800'0000>)); // reserved, vme
 	map(0x1f40'0000, 0x1f9f'ffff).rw(FUNC(ip20_state::bus_error_r<0x1f40'0000>), FUNC(ip20_state::bus_error_w<0x1f40'0000>)); // gio slots 0 and 1
 	map(0x1fb0'0000, 0x1fb7'ffff).rw(FUNC(ip20_state::bus_error_r<0x1fb0'0000>), FUNC(ip20_state::bus_error_w<0x1fb0'0000>)); // second hpc
-
-	map(0x1f3f'0000, 0x1f3f'7fff).m(m_gfx, FUNC(sgi_lg1_device::map));
 
 	map(0x1fa0'0000, 0x1fa1'ffff).rw(m_mc, FUNC(sgi_mc_device::read), FUNC(sgi_mc_device::write));
 
@@ -808,10 +806,13 @@ void ip20_state::ip20(machine_config &config)
 	mic.add_route(0, m_adc, 1.0, 0);
 	mic.add_route(1, m_adc, 1.0, 1);
 
-	SGI_LG1(config, m_gfx);
-	m_gfx->write_vblank().set(FUNC(ip20_state::vblank_w));
-
-	config.set_default_layout(layout_sgi_status4x3);
+	// the graphics board
+	GIO64(config, m_gio64, m_cpu);
+	m_gio64->interrupt_cb<0>().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO0>));
+	m_gio64->interrupt_cb<2>().set(FUNC(ip20_state::vblank_w));
+	// the PROM's Express code waits for retrace edges in VRSTAT
+	m_gio64->interrupt_cb<2>().append(m_int, FUNC(sgi_int2_device::vrstat_w));
+	GIO64_SLOT(config, "gio64_gfx", m_gio64, gio64_slot_device::GIO64_SLOT_GFX, indigo_gfx_cards, "lg1");
 }
 
 ROM_START(indigo_r4000)
