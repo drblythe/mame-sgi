@@ -691,6 +691,7 @@ private:
 	unsigned m_dma_ppw;               // pixels a word: 1, 2 (16-bit) or 4 (8-bit)
 	unsigned m_dma_phase;             // a packed row's first pixel in its word
 	bool m_dma_mono;                  // one bit a pixel (stipple tiles)
+	u32 m_dma_source = 0; // a DMA span's read source (3.0b)
 	int m_dma_x, m_dma_y;             // next DMA pixel
 
 	// shared-RAM <-> RE3 data funnel

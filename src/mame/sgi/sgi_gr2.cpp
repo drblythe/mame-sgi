@@ -501,6 +501,7 @@ void sgi_gr2_device::device_start()
 	save_item(NAME(m_dma_ppw));
 	save_item(NAME(m_dma_phase));
 	save_item(NAME(m_dma_mono));
+	save_item(NAME(m_dma_source));
 	save_item(NAME(m_ctx_base));
 	save_item(NAME(m_fifo_conv));
 	save_item(NAME(m_fifo_conv_kind));
@@ -625,6 +626,7 @@ void sgi_gr2_device::device_reset()
 	m_dma_ppw = 1;
 	m_dma_phase = 0;
 	m_dma_mono = false;
+	m_dma_source = 0;
 	m_ctx_base = CTX_WINDOW;
 	m_fifo_conv = m_fifo_conv_kind = 0;
 	m_dma_x = m_dma_y = 0;
@@ -4662,6 +4664,9 @@ void sgi_gr2_device::re3_command(u32 data)
 		// readback (token 0x152) resets the mode before the host reads
 		m_dma_ppw = 1 << BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2);
 		m_dma_mono = BIT(m_re3[RE3_XFERMODE], RE3_XFERMODE_HOSTSIZE, 2) == 3;
+		// the read source of the whole span: the microcode puts 3.0b back
+		// before the host has taken the pixels
+		m_dma_source = m_re3[RE3_READSRC];
 		if (m_dma_mono)
 			m_dma_ppw = 1;
 		// the first pixel's byte in the word (bits 11-10), or bit (bits
@@ -5816,7 +5821,7 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 	u32 result = 0;
 	if (m_dma_write && re3_stipple_load())
 		m_re3_stipple[m_dma_x & 31] = data; // to the stipple RAM (the GL's finish and the context switch load its first word), not to the frame buffer
-	else if (!m_dma_write && BIT(m_re3[RE3_READSRC], 0, 3) == 4)
+	else if (!m_dma_write && BIT(m_dma_source, 0, 3) == 4)
 		result = re3_state_word(m_dma_x - x0);
 	else if (m_dma_x >= 0 && m_dma_x < int(FB_WIDTH) && m_dma_y >= 0 && m_dma_y < int(FB_HEIGHT))
 	{
@@ -5837,14 +5842,14 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 			re3_put(px, data);
 			m_re3_host = false;
 		}
-		else if (m_re3[RE3_READSRC] == 3)
+		else if (m_dma_source == 3)
 			result = m_cid[m_dma_y * FB_WIDTH + m_dma_x]; // read source: the clip-ID planes
-		else if (BIT(m_re3[RE3_READSRC], 0, 3) == 1)
+		else if (BIT(m_dma_source, 0, 3) == 1)
 			result = m_aux[m_dma_y * FB_WIDTH + m_dma_x] >> 2; // read source 1: the overlay planes
-		else if (BIT(m_re3[RE3_READSRC], 0, 3) == 2 && has_zbuffer())
+		else if (BIT(m_dma_source, 0, 3) == 2 && has_zbuffer())
 			result = u32(m_zb[m_dma_y * FB_WIDTH + m_dma_x]); // read source: the Z planes
 		else if (ci12() && !m_dma_mono)
-			result = BIT(px, BIT(m_re3[RE3_READSRC], RE3_READSRC_BACK) ? 12 : 0, 12); // a 12-bit index, the back buffer's in bits 23-12
+			result = BIT(px, BIT(m_dma_source, RE3_READSRC_BACK) ? 12 : 0, 12); // a 12-bit index, the back buffer's in bits 23-12
 		else if (rgb12() && m_dma_ppw == 1 && !m_dma_mono)
 		{
 			// a 12-bit RGB pixel (green 3-0, red 7-4, blue 11-8; the back
@@ -5852,14 +5857,14 @@ u32 sgi_gr2_device::re3_dma_pixel(u32 data, bool write)
 			// as ABGR, each component's four bits replicated to eight
 			// (OpenGL's glReadPixels, both its RGBA fast path and its
 			// generic path)
-			u32 const p = BIT(px, BIT(m_re3[RE3_READSRC], RE3_READSRC_BACK) ? 12 : 0, 12);
+			u32 const p = BIT(px, BIT(m_dma_source, RE3_READSRC_BACK) ? 12 : 0, 12);
 			result = 0xff000000 | (BIT(p, 8, 4) * 0x11) << 16 | (BIT(p, 0, 4) * 0x11) << 8 | BIT(p, 4, 4) * 0x11;
 		}
 		else if (pixel8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI) && rgb4())
 		{
 			// a double-buffered 4-bit pixel (red, green 2 bits, blue), the
 			// back buffer's in bits 7-4 (read source 3.0b bit 3)
-			u32 const p = BIT(px, BIT(m_re3[RE3_READSRC], RE3_READSRC_BACK) ? 4 : 0, 4);
+			u32 const p = BIT(px, BIT(m_dma_source, RE3_READSRC_BACK) ? 4 : 0, 4);
 			result = 0xff000000 | (BIT(p, 0) * 0xff) << 16 | (BIT(p, 1, 2) * 0x55) << 8 | BIT(p, 3) * 0xff;
 		}
 		else if (pixel8() && m_dma_ppw == 1 && !m_dma_mono && !BIT(m_re3[RE3_MODE], RE3_MODE_CI))
