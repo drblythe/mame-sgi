@@ -15,6 +15,13 @@ built binaries.
   board is now a slot (`-gio64_gfx lg1`, `xs`, `xsz`, `xs24`, `xs24z`,
   `xz`, `elan` or `extreme`); LG1 stays the default.
 
+### Changed
+
+- **Faster drawing on the Indy and Indigo2**: the graphics board's registers
+  are reached in one step instead of two. On the Indy, triangle meshes draw
+  17% faster in host time, polygons 5%, and an animation runs 8% more
+  frames.
+
 ## mame0289-sgi004 (2026-12-28)
 
 The Personal IRIS joins: the 4D/35 with GR1 graphics in every option,
