@@ -5,7 +5,7 @@ on, then a counter. Newest first. Items collect under "Not yet released"
 until the next tag. Each release on GitHub has the same notes and the
 built binaries.
 
-## Not yet released
+## mame0289-sgi004 (2026-12-28)
 
 The Personal IRIS joins: the 4D/35 with GR1 graphics in every option,
 including Turbo, and the 4D/20 and 4D/25, all on IRIX 5.3. Front panel
@@ -33,7 +33,7 @@ save state fixes for all of them.
   R2000A 12.5 / 20 MHz) run IRIX 5.3 with the same GR1 graphics, audio,
   SCSI disk, Ethernet and save states. The keyboard is the high-level one
   by default. No warning screen either.
-- **A new Personal IRIS starts with an Ethernet address** (4D/30 and 4D/35
+- **A new Personal IRIS starts with an Ethernet address** (4D/35
   08:00:69:12:34:59, 4D/20 and 4D/25 08:00:69:12:34:5a). Their PROMs
   leave it blank, and the 4D/20's stops at its menu without one.
 - **Front panel LEDs** on the Indy, Indigo2, IRIS Indigo and Personal IRIS:
@@ -53,13 +53,13 @@ save state fixes for all of them.
   IRIS), and IRIX 6.5 corrects its own clock towards it. IRIX 5.3 reads the
   chip only at boot, so on the R3000 Indigo and the Personal IRIS the clock
   still stays behind after a long slow stretch (README-SGI, Status).
-- **Lost keystrokes on the R3000 Indigo and the Personal IRIS 4D/30 and
-  4D/35** (shared serial code): IRIX toggles a control line on the
+- **Lost keystrokes on the R3000 Indigo and the Personal IRIS 4D/35**
+  (shared serial code): IRIX toggles a control line on the
   keyboard's serial channel about once a second, and each toggle threw
   away a key code arriving at that moment: about one keystroke in ten
   when typing fast, the odd one in normal typing.
 - **Modem control and hardware flow control on the serial ports** of the
-  IRIS Indigos and the Personal IRIS 4D/30 and 4D/35: the boards invert
+  IRIS Indigos and the Personal IRIS 4D/35: the boards invert
   the modem lines, and without that opening a modem or flow-control port
   (`/dev/ttym2`, `/dev/ttyf2`) waited forever for carrier.
 - **Serial console silent after loading a state** (shared serial code, all

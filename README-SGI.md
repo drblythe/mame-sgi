@@ -18,9 +18,9 @@ SDL input). There are also speedups and a few new devices and options. Each
 change is a separate commit on top of the `mame0289` release tag.
 
 The debugging, fixes and performance work were done with heavy assistance
-from Anthropic's Claude (Claude Code, with the Claude Sonnet 5 and Claude
-Opus 5.5 models); commits carry a `Co-Authored-By` line naming the model
-that worked on them.
+from Anthropic's Claude (Claude Code, with the Claude Sonnet 5, Claude
+Opus 5.5 and Claude Opus 5.6 models); commits carry a `Co-Authored-By` line
+naming the model that worked on them.
 
 The tree builds two ways:
 
@@ -43,8 +43,8 @@ The tree builds two ways:
 | `indigo_r4400` | IRIS Indigo, R4400 150 MHz, LG1 graphics |
 | `indigo` | IRIS Indigo, R3000A 33 MHz, LG1 graphics, IRIX 5.3 (see [Indigo R3000](#indigo-r3000)) |
 | `pi4d35` | Personal IRIS 4D/35, R3000A 36 MHz, GR1 graphics with all options incl. Turbo, IRIX 5.3 (see [Personal IRIS](#personal-iris)) |
-| `pi4d20` | Personal IRIS 4D/20, R2000A 12.5 MHz, GR1 graphics, IRIX 5.3 |
 | `pi4d25` | Personal IRIS 4D/25, R2000A 20 MHz, GR1 graphics, IRIX 5.3 |
+| `pi4d20` | Personal IRIS 4D/20, R2000A 12.5 MHz, GR1 graphics, IRIX 5.3 |
 
 The Indy with IRIX 6.5 is what is tested most.
 
@@ -168,12 +168,12 @@ Serial ports (IRIX's `ttyd1` is the serial console; a slot takes e.g.
 |---|---|---|---|---|
 | Indy, Indigo2, Challenge S | `-ioc2:rs232b` | `-ioc2:rs232a` | | |
 | R3000 and R4x00 Indigo | `-rs232b` | `-rs232a` | | |
-| Personal IRIS 4D/30, 4D/35 | `-rs232b` | `-rs232a` | `-rs232d` | `-rs232c` |
+| Personal IRIS 4D/35 | `-rs232b` | `-rs232a` | `-rs232d` | `-rs232c` |
 | Personal IRIS 4D/20, 4D/25 | `-serial0` | `-serial1` | | |
 
 The letters follow the serial chips' channels (channel B is the lower
-numbered port), not the port numbers. On the Indigos and the 4D/30 and
-4D/35, `ttyd2` has the modem control lines (`ttym2` waits for carrier,
+numbered port), not the port numbers. On the Indigos and the 4D/35,
+`ttyd2` has the modem control lines (`ttym2` waits for carrier,
 `ttyf2` adds RTS/CTS flow control); the 4D/35's `ttyd3` and `ttyd4` have
 only data lines.
 
@@ -296,7 +296,10 @@ All three run IRIX 5.3, which needs the GR1 software and, on the 4D/20 and
 `ip12prom.002be.u61`, Rev D, and `ip12prom.070-8045-002.u61`, 4.0 Rev A)
 and `pi4d20.zip` (`070_8000_007_boot_0.h1c5` to `_3.h1e6`, also used by
 the 4D/25). PROM Rev D drives only LG1 and GR2 boards: with GR1 it can't
-open its console. The 4D/30 (`pi4d30`) has no PROM dump.
+open its console.
+
+The 4D/30 (`pi4d30`) is present too, but untested: no dump of its PROM is
+available, so it can't start.
 
 GR1's options are in Machine Configuration, named as SGI sold them; change
 them before a cold boot:
@@ -318,14 +321,7 @@ especially with Turbo, runs below real time on a typical host. The raster
 engine fills pixels in no emulated time, so filled polygons draw faster
 than on the real board.
 
-Moving the window of a Z-buffered GL program while it is drawing a frame
-can leave that one frame with back faces showing through: IRIX copies the
-window's colour to its new place, not its Z values, and the program
-finishes the frame there. The next frame is right. The real machine does
-the same; it shows most with slow scenes such as powerflip's larger
-models.
-
-Some things look like faults but come from the GR1 or its IRIX 5.3
+Some things look like emulation bugs but come from the GR1 or its IRIX 5.3
 software, and should be the same on the real machine:
 
 - The GR1 has no alpha blending in IRIS GL. powerflip draws its smooth
@@ -339,10 +335,11 @@ software, and should be the same on the real machine:
 - OpenGL's polygon stipple is fixed to the screen instead of the window,
   with the left and right halves of the pattern exchanged, and the first
   polygon drawn with a polygon offset can be missing.
-
-With 8 bitplanes, IRIS GL's `rectcopy()` in RGB mode copies in the wrong
-colors (dark red). This follows from the chip's documentation, but has not
-been compared with a real board.
+- When the window of a Z-buffered GL program is moved while the program
+  draws, it can look wrong until the next frame is drawn.
+- With 8 bitplanes, IRIS GL's `rectcopy()` in RGB mode copies in the wrong
+  colors (dark red). This follows from the chip's documentation, but has
+  not been compared with a real board.
 
 A new NVRAM starts with an Ethernet address, which a real board has from
 the factory (4D/35 08:00:69:12:34:59, 4D/20 and 4D/25 08:00:69:12:34:5a),
@@ -437,7 +434,7 @@ over a boot; they don't add up to a single figure.
 Releases are tagged `mame0289-sgiNNN`, with built binaries for Linux
 x86-64, Linux ARM64 and Windows x64 on the repository's Releases page.
 What changed in each is in [CHANGES-SGI.md](CHANGES-SGI.md). Latest:
-`mame0289-sgi001` (2026-10-24).
+`mame0289-sgi004` (2026-12-28).
 
 ## Contact
 
