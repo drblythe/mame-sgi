@@ -188,7 +188,7 @@ void ip12_state::machine_start()
 	m_status_led = 1;
 
 	if (m_gio64)
-		m_gio64->install_gfx_card(m_cpu->space(AS_PROGRAM), 0x1f00'0000);
+		m_gio64->install_cards(m_cpu->space(AS_PROGRAM), 0x1f00'0000);
 
 	// An uncached read of a PIC1 register stalls the R3000 while it goes
 	// out over the memory controller (about 1us here, an estimate). The

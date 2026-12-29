@@ -103,12 +103,16 @@ public:
 	template<typename T> void install_card(gio64_slot_device::slot_type_t slot_type, T &device, void (T::*map)(class address_map &map))
 	{
 		m_device_list[slot_type] = &device;
+		install_card(space(0), 0, slot_type, device, map);
+	}
 
+	template<typename T> static void install_card(address_space &host, offs_t base, gio64_slot_device::slot_type_t slot_type, T &device, void (T::*map)(class address_map &map))
+	{
 		switch (slot_type)
 		{
-		case gio64_slot_device::GIO64_SLOT_GFX:  space(0).install_device(0x000000, 0x3fffff, device, map); break;
-		case gio64_slot_device::GIO64_SLOT_EXP0: space(0).install_device(0x400000, 0x5fffff, device, map); break;
-		case gio64_slot_device::GIO64_SLOT_EXP1: space(0).install_device(0x600000, 0x9fffff, device, map); break;
+		case gio64_slot_device::GIO64_SLOT_GFX:  host.install_device(base | 0x000000, base | 0x3fffff, device, map); break;
+		case gio64_slot_device::GIO64_SLOT_EXP0: host.install_device(base | 0x400000, base | 0x5fffff, device, map); break;
+		case gio64_slot_device::GIO64_SLOT_EXP1: host.install_device(base | 0x600000, base | 0x9fffff, device, map); break;
 		}
 	}
 
@@ -126,9 +130,10 @@ public:
 	u32 read32(offs_t offset, u32 mem_mask);
 	void write32(offs_t offset, u32 data, u32 mem_mask);
 
-	// put the graphics slot's card straight into the host's address space,
-	// so that its registers are not looked up a second time in the bus's
-	void install_gfx_card(address_space &host, offs_t base);
+	// put the cards straight into the host's address space, where the bus is
+	// at BASE, so that their registers are not looked up a second time in
+	// the bus's own
+	void install_cards(address_space &host, offs_t base);
 
 protected:
 	gio64_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock);

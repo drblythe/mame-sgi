@@ -115,10 +115,11 @@ void gio64_device::write32(offs_t offset, u32 data, u32 mem_mask)
 	space(0).write_dword(offset << 2, data, mem_mask);
 }
 
-void gio64_device::install_gfx_card(address_space &host, offs_t base)
+void gio64_device::install_cards(address_space &host, offs_t base)
 {
-	if (device_gio64_card_interface *const card = get_gio64_card(gio64_slot_device::GIO64_SLOT_GFX))
-		host.install_device(base, base + 0x3f'ffff, *card, &device_gio64_card_interface::mem_map);
+	for (auto const slot : { gio64_slot_device::GIO64_SLOT_GFX, gio64_slot_device::GIO64_SLOT_EXP0, gio64_slot_device::GIO64_SLOT_EXP1 })
+		if (device_gio64_card_interface *const card = get_gio64_card(slot))
+			install_card(host, base, slot, *card, &device_gio64_card_interface::mem_map);
 }
 
 device_gio64_card_interface *gio64_device::get_gio64_card(int slot)

@@ -513,6 +513,9 @@ uint16_t ip22_state::extio_r()
 
 void ip24_state::machine_start()
 {
+	if (m_gio64)
+		m_gio64->install_cards(m_maincpu->space(AS_PROGRAM), 0x1f000000);
+
 	save_item(NAME(m_volume_l));
 	save_item(NAME(m_volume_r));
 

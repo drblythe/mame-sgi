@@ -180,7 +180,7 @@ void ip20_state::machine_start()
 {
 	m_status_led = 1;
 
-	m_gio64->install_gfx_card(m_cpu->space(AS_PROGRAM), 0x1f00'0000);
+	m_gio64->install_cards(m_cpu->space(AS_PROGRAM), 0x1f00'0000);
 
 	save_item(NAME(m_dsp_miscsr));
 	save_item(NAME(m_dsp_hpc_irq));
