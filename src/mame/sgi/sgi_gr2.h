@@ -8,6 +8,7 @@
 
 #include "vc1.h"
 
+#include "renderdamage.h"
 #include "screen.h"
 
 #include <deque>
@@ -167,7 +168,11 @@ private:
 		                     // RE3 write, shared-RAM store or pointer move
 	};
 
+#ifdef MAME_SGI_RENDER_DIRTY_RECTS
+	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect, render_dirty_rects &dirty);
+#else
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, rectangle const &cliprect);
+#endif
 	rgb_t xmap_pixel(u32 mode, u32 p, rgb_t const *ci) const;
 	static u32 xmap_value(u32 mode, u32 p);
 
@@ -782,7 +787,23 @@ private:
 		u32 mode[32];
 		u8 clut[0x2000][3];
 	} m_xmap[5];
-	rgb_t m_ci_pens[0x2000];          // the colour map through the DACs, per frame
+	rgb_t m_ci_pens[0x2000];          // the colour map through the DACs
+
+	// display composition: what changed, in frame buffer coordinates (rows
+	// count up from the bottom of the screen)
+	render_damage m_damage;
+	std::vector<rectangle> m_damage_area; // what one screen update composes
+#if MAME_SGI_RENDER_DAMAGE_VERIFY
+	render_damage_verify m_verify;
+#endif
+	bool m_colour_changed = true;     // colour map, DAC or misc register: everything shown
+	rectangle m_compose_cursor;
+	rectangle m_compose_visible;
+	u32 m_vc1_generation = 0;
+	u32 m_cursor_generation = 0;
+	u32 m_did_mode[32] = {};
+	rectangle m_did_area[32];         // the area showing each display ID
+	void mark_pixel(size_t n);
 	static constexpr u16 DATA_TOKEN = 0x1df; // the IRIX microcode's data token
 	static constexpr u16 FIFO_LATCH = 0x8000; // a FIFO entry that sets the vertex latch (LOADV)
 	static constexpr unsigned MAX_RUNS = 64; // display-ID runs a line
