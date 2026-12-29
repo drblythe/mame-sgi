@@ -380,6 +380,44 @@ uint32_t sgi_mc_device::dma_translate(uint32_t address)
 	return 0;
 }
 
+// The arbitration parameters hold the width of the graphics board (bit 1)
+// and of the expansion slots (bits 2 and 3): 1 for 64 bits
+bool sgi_mc_device::dma_gio32(uint32_t gio_addr) const
+{
+	if (gio_addr < 0x1f000000 || gio_addr >= 0x1fa00000)
+		return false;
+	return !BIT(m_gio64_arb_param, (gio_addr < 0x1f400000) ? 1 : (gio_addr < 0x1f600000) ? 2 : 3);
+}
+
+// A transfer sends its address once: a 32-bit board gets the two halves of
+// a doubleword one after the other at the same address
+uint64_t sgi_mc_device::dma_gio_read(uint32_t gio_addr, uint64_t mem_mask)
+{
+	if (!dma_gio32(gio_addr))
+		return m_space->read_qword(gio_addr);
+
+	uint64_t data = 0;
+	if (uint32_t(mem_mask >> 32))
+		data = uint64_t(m_space->read_dword(gio_addr)) << 32;
+	if (uint32_t(mem_mask))
+		data |= m_space->read_dword(gio_addr);
+	return data;
+}
+
+void sgi_mc_device::dma_gio_write(uint32_t gio_addr, uint64_t data, uint64_t mem_mask)
+{
+	if (!dma_gio32(gio_addr))
+	{
+		m_space->write_qword(gio_addr, data, mem_mask);
+		return;
+	}
+
+	if (uint32_t(mem_mask >> 32))
+		m_space->write_dword(gio_addr, uint32_t(data >> 32), uint32_t(mem_mask >> 32));
+	if (uint32_t(mem_mask))
+		m_space->write_dword(gio_addr, uint32_t(data), uint32_t(mem_mask));
+}
+
 TIMER_CALLBACK_MEMBER(sgi_mc_device::perform_dma)
 {
 	uint32_t memory_addr = m_dma_mem_addr;
@@ -441,7 +479,7 @@ TIMER_CALLBACK_MEMBER(sgi_mc_device::perform_dma)
 						if (bytecount < 8)
 							length = bytecount;
 
-						uint64_t data = m_space->read_qword(gio_addr);
+						uint64_t data = dma_gio_read(gio_addr, ~u64(0) << (64 - 8 * length));
 						for (uint32_t i = 0; i < length; i++)
 						{
 							m_space->write_byte(dma_translate(memory_addr), (uint8_t)(data >> shift));
@@ -475,7 +513,7 @@ TIMER_CALLBACK_MEMBER(sgi_mc_device::perform_dma)
 
 					// a partial last word writes only its valid bytes, so a
 					// 32-bit device sees just the half that carries data
-					m_space->write_qword(gio_addr, data, (~u64(0) << (64 - 8 * length)) & (~u64(0) >> (8 * skew)));
+					dma_gio_write(gio_addr, data, (~u64(0) << (64 - 8 * length)) & (~u64(0) >> (8 * skew)));
 					skew = 0;
 					bytecount -= length;
 				}

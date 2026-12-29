@@ -56,6 +56,9 @@ private:
 	};
 
 	uint32_t dma_translate(uint32_t address);
+	bool dma_gio32(uint32_t gio_addr) const;
+	uint64_t dma_gio_read(uint32_t gio_addr, uint64_t mem_mask);
+	void dma_gio_write(uint32_t gio_addr, uint64_t data, uint64_t mem_mask);
 	TIMER_CALLBACK_MEMBER(perform_dma);
 
 	uint32_t get_line_count() { return m_dma_size >> 16; }

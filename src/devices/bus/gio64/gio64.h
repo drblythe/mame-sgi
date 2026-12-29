@@ -60,6 +60,10 @@ public:
 
 	virtual void mem_map(address_map &map) = 0;
 
+	// whether interrupt line 2 is the vertical retrace itself, which the
+	// Indigo2 latches, and not an interrupt the board holds until cleared
+	virtual bool drives_retrace() const { return false; }
+
 protected:
 	device_gio64_card_interface(const machine_config &mconfig, device_t &device);
 
@@ -118,6 +122,14 @@ public:
 	u64 read(offs_t offset, u64 mem_mask);
 	void write(offs_t offset, u64 data, u64 mem_mask);
 
+	// the same for a machine with a 32-bit bus
+	u32 read32(offs_t offset, u32 mem_mask);
+	void write32(offs_t offset, u32 data, u32 mem_mask);
+
+	// put the graphics slot's card straight into the host's address space,
+	// so that its registers are not looked up a second time in the bus's
+	void install_gfx_card(address_space &host, offs_t base);
+
 protected:
 	gio64_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock);
 
@@ -125,7 +137,7 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 
 	// internal state
-	device_gio64_card_interface *m_device_list[3];
+	device_gio64_card_interface *m_device_list[3] = {}; // set as the slots resolve, before this device starts
 
 private:
 	devcb_write_line::array<3> m_interrupt_cb;

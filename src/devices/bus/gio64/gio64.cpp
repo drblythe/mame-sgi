@@ -75,7 +75,6 @@ gio64_device::gio64_device(const machine_config &mconfig, device_type type, cons
 
 void gio64_device::device_start()
 {
-	std::fill(std::begin(m_device_list), std::end(m_device_list), nullptr);
 	std::fill(std::begin(m_slot_irq), std::end(m_slot_irq), 0);
 
 	save_item(NAME(m_slot_irq));
@@ -104,6 +103,22 @@ u64 gio64_device::read(offs_t offset, u64 mem_mask)
 void gio64_device::write(offs_t offset, u64 data, u64 mem_mask)
 {
 	space(0).write_qword(offset << 3, data, mem_mask);
+}
+
+u32 gio64_device::read32(offs_t offset, u32 mem_mask)
+{
+	return space(0).read_dword(offset << 2, mem_mask);
+}
+
+void gio64_device::write32(offs_t offset, u32 data, u32 mem_mask)
+{
+	space(0).write_dword(offset << 2, data, mem_mask);
+}
+
+void gio64_device::install_gfx_card(address_space &host, offs_t base)
+{
+	if (device_gio64_card_interface *const card = get_gio64_card(gio64_slot_device::GIO64_SLOT_GFX))
+		host.install_device(base, base + 0x3f'ffff, *card, &device_gio64_card_interface::mem_map);
 }
 
 device_gio64_card_interface *gio64_device::get_gio64_card(int slot)

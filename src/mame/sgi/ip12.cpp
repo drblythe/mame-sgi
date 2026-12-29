@@ -59,11 +59,10 @@
 #include "hpc1.h"
 #include "int2.h"
 #include "kbd.h"
-#include "light.h"
+#include "gio_gfx.h"
 #include "sgi_gr1.h"
 #include "pic1.h"
 
-#include "sgi_status4x3.lh"
 #include "sgi_status5x4.lh"
 
 //#define VERBOSE (LOG_GENERAL)
@@ -93,7 +92,7 @@ public:
 		, m_dsp_bank_y(*this, "dsp_y")
 		, m_dac(*this, "dac%u", 0U)
 		, m_adc(*this, "adc")
-		, m_gfx(*this, "gfx")
+		, m_gio64(*this, "gio64")
 		, m_gr1(*this, "gr1")
 		, m_status_led(*this, "status_led")
 	{
@@ -148,7 +147,7 @@ protected:
 	memory_bank_creator m_dsp_bank_y;  // all of the SRAM
 	required_device_array<dac_16bit_r2r_twos_complement_device, 2> m_dac;
 	required_device<sgi_audio_input_device> m_adc;
-	optional_device<sgi_lg1_device> m_gfx; // the Indigo's LG1
+	optional_device<gio64_device> m_gio64; // the Indigo's graphics slot
 	optional_device<sgi_gr1_device> m_gr1; // the 4D/30 and 4D/35's GR1
 
 	// front panel LED: 1 green, 2 amber (IRIX's console LED bit)
@@ -187,6 +186,9 @@ protected:
 void ip12_state::machine_start()
 {
 	m_status_led = 1;
+
+	if (m_gio64)
+		m_gio64->install_gfx_card(m_cpu->space(AS_PROGRAM), 0x1f00'0000);
 
 	// An uncached read of a PIC1 register stalls the R3000 while it goes
 	// out over the memory controller (about 1us here, an estimate). The
@@ -500,7 +502,7 @@ void ip12_state::ip12_map(address_map &map)
 
 	map(0x1000'0000, 0x1eff'ffff).lr32([this]() { m_cpu->berr_w(1); return 0; }, "buserror"); // vme
 
-	// 1f3f'0000-1f3f'7fff // lg1 (indigo_map)
+	// 1f00'0000-1f3f'ffff // graphics (indigo_map); lg1 is at 1f3f'0000-1f3f'7fff
 	// 1f3f'8000-1f3f'ffff // lg2x2 second head
 
 	// 0x1f40'0000-0x1f5'ffff gio slot 0
@@ -540,7 +542,7 @@ void ip12_state::indigo_map(address_map &map)
 {
 	ip12_map(map);
 
-	map(0x1f3f'0000, 0x1f3f'7fff).m(m_gfx, FUNC(sgi_lg1_device::map));
+	map(0x1f00'0000, 0x1f3f'ffff).rw(m_gio64, FUNC(gio64_device::read32), FUNC(gio64_device::write32));
 }
 
 void ip12_state::pi4d3x_map(address_map &map)
@@ -866,10 +868,14 @@ void ip12_state::indigo(machine_config &config)
 	m_cpu->set_idle_branch(0x80015ac8, 0x1560fff2);
 
 	ip12(config);
-	config.set_default_layout(layout_sgi_status4x3);
 
-	SGI_LG1(config, m_gfx);
-	m_gfx->write_vblank().set(FUNC(ip12_state::vblank_w));
+	// the graphics board; only the slot's own window is decoded
+	GIO64(config, m_gio64, m_cpu);
+	m_gio64->interrupt_cb<0>().set(m_int, FUNC(sgi_int2_device::lio0_w<sgi_int2_device::LIO0_GIO0>));
+	m_gio64->interrupt_cb<2>().set(FUNC(ip12_state::vblank_w));
+	// the PROM's Express code waits for retrace edges in VRSTAT
+	m_gio64->interrupt_cb<2>().append(m_int, FUNC(sgi_int2_device::vrstat_w));
+	GIO64_SLOT(config, "gio64_gfx", m_gio64, gio64_slot_device::GIO64_SLOT_GFX, indigo_gfx_cards, "lg1");
 
 	m_pic->set_input_default(DEVICE_INPUT_DEFAULTS_NAME(indigo_pic1));
 	m_nvram->default_data(indigo_nvram, sizeof(indigo_nvram));

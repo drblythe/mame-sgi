@@ -244,3 +244,149 @@ void sgi_vc1_device::write(offs_t offset, u8 data)
 		break;
 	}
 }
+
+/*
+ * Video timing. The frame table at VID_EP is a word (the line count: the
+ * VC1 stops there, the IRIX tables' end marker being lost when an odd-sized
+ * table is loaded a word at a time), then
+ * entries of a 16-bit line list address and an 8-bit count of lines that
+ * use it, ending with address 0xffff. A line list is entries of state bytes
+ * (more follow while bit 7 is clear) and a duration byte: bits 6-0 the
+ * duration in 5-pixel units, bit 7 set on the line's last entry. Bit 1 of
+ * an entry's first state byte is set over the active pixels. (The IRIX
+ * PROM's tables: 1680 x 1065 with 1280 x 1024 active from pixel 350, line
+ * 34, at 60 Hz; 1690 x 1064, from 360, 33, at 72 Hz.)
+ */
+bool sgi_vc1_device::timing(video_timing &t) const
+{
+	unsigned const RAM_SIZE = 0x8000;
+	u16 fp = vid_ep() + 2;
+	unsigned const lines = ram16(vid_ep());
+	unsigned y = 0, htotal = 0;
+	int x0 = -1, x1 = 0, y0 = -1, y1 = 0;
+	unsigned active = 0;
+	int last_sync = -1;
+	u16 first_lp = 0; // the first active line's list
+	for (unsigned entries = 0; entries < 256; entries++, fp += 3)
+	{
+		u16 lp = ram16(fp);
+		u16 const line_lp = lp;
+		unsigned const count = ram(fp + 2);
+		if (lp == 0xffff || y >= lines)
+			break;
+		// one line of the list
+		unsigned x = 0, sync = 0;
+		int ax0 = -1, ax1 = 0;
+		for (unsigned steps = 0; steps < RAM_SIZE; )
+		{
+			u8 state = ram(lp++);
+			u8 const first = state;
+			while (!(state & 0x80) && steps++ < RAM_SIZE)
+				state = ram(lp++);
+			u8 const duration = ram(lp++);
+			unsigned const n = (duration & 0x7f) * 5;
+			if (first & 0x20)
+				sync += n;
+			if (first & 0x02)
+			{
+				if (ax0 < 0)
+					ax0 = x;
+				ax1 = x + n;
+			}
+			x += n;
+			steps++;
+			if (duration & 0x80)
+				break;
+		}
+		htotal = std::max(htotal, x);
+		// a vertical sync line: sync (bit 5) over more than a quarter of the
+		// line (horizontal sync alone is a few percent; interlaced formats
+		// have half-line sync)
+		if (count && sync * 4 > x)
+			last_sync = y + count;
+		if (ax0 >= 0 && count)
+		{
+			if (y0 < 0)
+			{
+				y0 = y;
+				x0 = ax0;
+				first_lp = line_lp;
+				x1 = ax1;
+			}
+			y1 = y + count;
+			active += count;
+		}
+		y += count;
+	}
+	// a table being loaded, or not one: its first word is the line count
+	if (y0 < 0 || y != lines || htotal < 256 || htotal > 4096 || y < 256 || y > 2048)
+		return false;
+	t.htotal = htotal;
+	t.vtotal = y;
+	t.x0 = x0;
+	t.width = x1 - x0;
+	t.y0 = y0;
+	t.height = y1 - y0;
+	t.active_lines = active;
+	// sync at the end of the frame comes before the next frame's lines
+	t.sync_end = (last_sync > y0) ? last_sync - int(y) : last_sync;
+	t.cursor_x0 = cursor_start(first_lp, x0);
+	return true;
+}
+
+/*
+ * Where the cursor's x count starts on a line, from two state signals of
+ * its line list: bit 2 of the state bytes with (b & 0x53) == 0x50 and bit 2
+ * of those with (b & 0x5b) == 0x13; the count starts where both are set,
+ * the last time they become so at or before the active area (x0). Each
+ * signal holds from one line into the next. The GR2 timing tables put it
+ * 250 pixels before the active area at 60 Hz and 240 at 72 Hz, and the
+ * cursor-workaround tables (line lists at 0x400, which IRIX selects while
+ * the cursor is away from the left edge) at the active area itself: the
+ * kernel adds those 250/240 to the cursor x it writes near the left edge.
+ */
+int sgi_vc1_device::cursor_start(u16 lp, int x0) const
+{
+	unsigned const RAM_SIZE = 0x8000;
+	bool a = false, b = false;
+	auto state = [&a, &b](u8 v)
+	{
+		if ((v & 0x53) == 0x50)
+			a = BIT(v, 2);
+		if ((v & 0x5b) == 0x13)
+			b = BIT(v, 2);
+	};
+	// one pass for the signals at the line's end, one for the start
+	int start = -1;
+	for (unsigned pass = 0; pass < 2; pass++)
+	{
+		u16 p = lp;
+		unsigned x = 0;
+		bool prev = a && b;
+		if (pass == 1 && prev)
+			start = 0;
+		for (unsigned steps = 0; steps < RAM_SIZE; steps++)
+		{
+			if (pass == 1 && int(x) > x0)
+				break;
+			u8 v;
+			do
+			{
+				v = ram(p++);
+				state(v);
+			} while (!(v & 0x80) && ++steps < RAM_SIZE);
+			u8 const duration = ram(p++);
+			if (pass == 1)
+			{
+				bool const now = a && b;
+				if (now && !prev)
+					start = x;
+				prev = now;
+			}
+			x += (duration & 0x7f) * 5;
+			if (duration & 0x80)
+				break;
+		}
+	}
+	return start;
+}

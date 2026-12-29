@@ -56,6 +56,7 @@ protected:
 	void unmap_banks(unsigned offset);
 	void map_banks(unsigned offset);
 	void gdma_next();
+	void gdma_step();
 	void gdma_push();
 
 private:
@@ -88,6 +89,10 @@ private:
 	bool m_gdma_last;  // last descriptor of the transfer
 	u32 m_gdma_addr;   // buffer address
 	u32 m_gdma_count;  // bytes remaining
+	u32 m_gdma_gio;    // graphics register address, 0 for the GR1 path
+	u32 m_gdma_width;  // bytes a line
+	u32 m_gdma_lines;  // lines after the current one
+	s32 m_gdma_stride; // bytes from a line's end to the next line
 };
 
 DECLARE_DEVICE_TYPE(SGI_PIC1, sgi_pic1_device)

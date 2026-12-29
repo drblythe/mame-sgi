@@ -5,6 +5,16 @@ on, then a counter. Newest first. Items collect under "Not yet released"
 until the next tag. Each release on GitHub has the same notes and the
 built binaries.
 
+## Not yet released
+
+### Added
+
+- **Express graphics (GR2) on the Indigos** (R3000, R4000, R4400) **and the
+  Indigo2** (XZ, Elan and Extreme), running SGI's own microcode on the
+  emulated command processor and geometry engines. The Indigo's graphics
+  board is now a slot (`-gio64_gfx lg1`, `xs`, `xsz`, `xs24`, `xs24z`,
+  `xz`, `elan` or `extreme`); LG1 stays the default.
+
 ## mame0289-sgi004 (2026-12-28)
 
 The Personal IRIS joins: the 4D/35 with GR1 graphics in every option,

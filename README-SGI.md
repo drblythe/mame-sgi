@@ -38,10 +38,10 @@ The tree builds two ways:
 | `indy_4613` | Indy, R4600 133 MHz |
 | `indy_5015` | Indy, R5000 150 MHz |
 | `challenge_s` | Challenge S, R5000SC 180 MHz (new; no graphics, serial console) |
-| `indigo2_4415` | Indigo2, R4400 150 MHz, XL graphics (see [Indigo2](#indigo2)) |
-| `indigo_r4000` | IRIS Indigo, R4000 100 MHz, LG1 graphics (see [Indigo](#indigo)) |
-| `indigo_r4400` | IRIS Indigo, R4400 150 MHz, LG1 graphics |
-| `indigo` | IRIS Indigo, R3000A 33 MHz, LG1 graphics, IRIX 5.3 (see [Indigo R3000](#indigo-r3000)) |
+| `indigo2_4415` | Indigo2, R4400 150 MHz, XL or Express (GR2) graphics (see [Indigo2](#indigo2)) |
+| `indigo_r4000` | IRIS Indigo, R4000 100 MHz, LG1 or Express (GR2) graphics (see [Indigo](#indigo)) |
+| `indigo_r4400` | IRIS Indigo, R4400 150 MHz, LG1 or Express (GR2) graphics |
+| `indigo` | IRIS Indigo, R3000A 33 MHz, LG1 or Express (GR2) graphics, IRIX 5.3 (see [Indigo R3000](#indigo-r3000)) |
 | `pi4d35` | Personal IRIS 4D/35, R3000A 36 MHz, GR1 graphics with all options incl. Turbo, IRIX 5.3 (see [Personal IRIS](#personal-iris)) |
 | `pi4d25` | Personal IRIS 4D/25, R2000A 20 MHz, GR1 graphics, IRIX 5.3 |
 | `pi4d20` | Personal IRIS 4D/20, R2000A 12.5 MHz, GR1 graphics, IRIX 5.3 |
@@ -116,8 +116,9 @@ LLVM 23 fails on a few upstream 0.289 files. MSVC builds are untested.
 - The Indy's and Indigo2's graphics board is MAME's `-gio64_gfx` slot:
   `xl24` (the 24-bit XL, the default) or `xl8` (the 8-bit XL8: 8 bit
   planes, dithered RGB). Both run the desktop, IRIS GL and OpenGL. The
-  Indigo's LG1 graphics are built into the machine, so it has no such
-  option, and the Challenge S has no graphics board.
+  Indigo2 also takes `xz`, `elan` and `extreme` (see [Indigo2](#indigo2)). The
+  Indigos have the same slot with their own boards (see
+  [Indigo R3000](#indigo-r3000)). The Challenge S has no graphics board.
 - On a monitor the same size as the emulated screen, `-nowindow` (full
   screen) is more practical than a window. Add `-nounevenstretch` so MAME
   scales only by whole numbers: the screen is then shown 1:1, unblurred,
@@ -221,6 +222,20 @@ that form; `setenv console d1`), then leave MAME normally so the EEPROM is
 saved. The machine has three RAM banks (Machine Configuration), 128 MB by
 default and up to 384 MB, and a second SCSI bus.
 
+Next to the XL boards, `-gio64_gfx` takes three Express (GR2) boards, all
+with 24 bitplanes and a Z buffer:
+
+| Option | Board |
+|---|---|
+| `xz` | XZ (GR5): 4 geometry engines |
+| `elan` | Elan (GR3): 4 geometry engines |
+| `extreme` | Extreme (GU1): 8 geometry engines, 2 raster engines |
+
+They need IRIX's Express software, which IRIX installs only when such a
+board is in the machine: a disk made on the Indy or with XL graphics has
+none. The screen is 1280x1024 at 60 or 72 Hz (Machine Configuration); other
+video formats run at the wrong rate.
+
 ### Indigo
 
 The Indigo is an IP20 board and needs its own IRIX installation: the Indy
@@ -254,7 +269,7 @@ are not affected.
 ### Indigo R3000
 
 `indigo` is the first IRIS Indigo, the IP12 board: a 33 MHz R3000A with the
-same LG1 graphics, audio, SCSI and Ethernet as the R4000/R4400 models and its
+same LG1 graphics (by default), audio, SCSI and Ethernet as the R4000/R4400 models and its
 own memory controller. It runs IRIX 5.3, installed from the IRIX 5.3 CD
 image; the R4x00 Indigos' IRIX 6.5 doesn't run on it. The ROM set is
 `indigo.zip` (`ip12prom.070-8088-xxx.u56`, PROM 4.0.1 Rev C, the default,
@@ -284,6 +299,28 @@ address, which a real board has from the factory and which this PROM has
 no command to set. A new NVRAM starts with 08:00:69:12:34:58 (the PROM's
 other defaults: autoboot, console on the screen). For a serial console,
 `setenv console d` in the Command Monitor.
+
+The graphics board is chosen with `-gio64_gfx`, on the R4000 and R4400
+Indigo too:
+
+| Option | Board |
+|---|---|
+| `lg1` | entry graphics, 8 bitplanes, 1024x768 (the default) |
+| `xs` | XS: 1 geometry engine, 8 bitplanes |
+| `xsz` | XS with Z buffer |
+| `xs24` | XS24: 1 geometry engine, 24 bitplanes |
+| `xs24z` | XS24 with Z buffer |
+| `xz` | XZ: 2 geometry engines, 24 bitplanes, Z buffer |
+| `elan` | Elan: 4 geometry engines, 24 bitplanes, Z buffer |
+| `extreme` | Extreme: 8 geometry engines, 2 raster engines, 24 bitplanes, Z buffer |
+
+All but `lg1` are Express (GR2) boards at 1280x1024, at 60 or 72 Hz (Machine
+Configuration). SGI sold the Extreme for the Indigo2, not for the Indigo.
+
+IRIX installs only the software for the board that is in the machine, so a
+disk installed with `lg1` has no driver for the Express boards and the
+other way round. Use a disk for each, or install with the board you want to
+use.
 
 ### Personal IRIS
 
