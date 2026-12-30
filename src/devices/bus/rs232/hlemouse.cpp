@@ -434,7 +434,9 @@ INPUT_CHANGED_MEMBER(hle_msystems_device_base::input_changed)
 {
 	if (is_transmit_register_empty())
 	{
+		// idle: the next byte is the first of a packet
 		assert(0U == m_phase);
+		m_phase = 4U;
 		tra_complete();
 	}
 }
@@ -504,7 +506,9 @@ TIMER_CALLBACK_MEMBER(hle_msystems_device_base::start_mouse)
 {
 	if (is_transmit_register_empty())
 	{
+		// idle: the next byte is the first of a packet
 		assert(0U == m_phase);
+		m_phase = 4U;
 		tra_complete();
 	}
 }
