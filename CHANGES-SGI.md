@@ -22,6 +22,12 @@ built binaries.
   17% faster in host time, polygons 5%, and an animation runs 8% more
   frames.
 
+### Fixed
+
+- **Slow mouse movement on the Indigos and the Personal IRIS**: the serial
+  mouse lost the first packet after every rest, so small or very slow
+  movements didn't reach IRIX at all.
+
 ## mame0289-sgi004 (2026-12-28)
 
 The Personal IRIS joins: the 4D/35 with GR1 graphics in every option,
