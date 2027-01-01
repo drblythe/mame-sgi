@@ -1,14 +1,14 @@
 # SGI workstations: a fork of MAME 0.289
 
 This is a fork of [MAME](https://github.com/mamedev/mame) 0.289 that makes
-MAME's SGI machines run IRIX well enough for regular use: the Indy and
-Challenge S (IP24), the Indigo2 (IP22) and the Indigo (IP20) IRIX 6.5, and
-the R3000 Indigo (IP12) and the Personal IRIS 4D/20, 4D/25 and 4D/35 IRIX
-5.3:
-boot to the desktop, run the window system, OpenGL and IRIS GL programs,
-networking, audio, SCSI disks, CD-ROMs and DAT tape, and save and restore
-state. On a modern x86-64 Linux host an Indy boots IRIX to the login prompt
-in about a minute.
+MAME's SGI workstations run IRIX well enough for regular use. It covers the
+Indy, Indigo2, Indigo and Personal IRIS, with Newport, Express, Entry and
+Eclipse graphics; [Machines](#machines) has the complete list.
+
+They boot to the desktop and run the window system, OpenGL and IRIS GL
+programs, networking, audio, SCSI disks, CD-ROMs and DAT tape, and save and
+restore state. On a modern x86-64 Linux host an Indy boots IRIX to the
+login prompt in about a minute.
 
 It has been tested with many IRIS GL and OpenGL test and demo programs, and
 many emulation bugs found that way are fixed: in the SGI drivers and in code
@@ -32,19 +32,24 @@ The tree builds two ways:
 
 ## Machines
 
-| Name | Machine |
-|---|---|
-| `indy_4610` | Indy, R4600 100 MHz |
-| `indy_4613` | Indy, R4600 133 MHz |
-| `indy_5015` | Indy, R5000 150 MHz |
-| `challenge_s` | Challenge S, R5000SC 180 MHz (new; no graphics, serial console) |
-| `indigo2_4415` | Indigo2, R4400 150 MHz, XL or Express (GR2) graphics (see [Indigo2](#indigo2)) |
-| `indigo_r4000` | IRIS Indigo, R4000 100 MHz, LG1 or Express (GR2) graphics (see [Indigo](#indigo)) |
-| `indigo_r4400` | IRIS Indigo, R4400 150 MHz, LG1 or Express (GR2) graphics |
-| `indigo` | IRIS Indigo, R3000A 33 MHz, LG1 or Express (GR2) graphics, IRIX 5.3 (see [Indigo R3000](#indigo-r3000)) |
-| `pi4d35` | Personal IRIS 4D/35, R3000A 36 MHz, GR1 graphics with all options incl. Turbo, IRIX 5.3 (see [Personal IRIS](#personal-iris)) |
-| `pi4d25` | Personal IRIS 4D/25, R2000A 20 MHz, GR1 graphics, IRIX 5.3 |
-| `pi4d20` | Personal IRIS 4D/20, R2000A 12.5 MHz, GR1 graphics, IRIX 5.3 |
+| Name | Machine | CPU | Graphics | IRIX |
+|---|---|---|---|---|
+| `indy_4610` | [Indy](#indy-and-challenge-s) | R4600 100 MHz | Newport | 6.5 |
+| `indy_4613` | Indy | R4600 133 MHz | Newport | 6.5 |
+| `indy_5015` | Indy | R5000 150 MHz | Newport | 6.5 |
+| `challenge_s` | [Challenge S](#indy-and-challenge-s) | R5000SC 180 MHz | none (serial console) | 6.5 |
+| `indigo2_4415` | [Indigo2](#indigo2) | R4400 150 MHz | Newport, Express | 6.5 |
+| `indigo_r4400` | [IRIS Indigo](#indigo) | R4400 150 MHz | Entry, Express | 6.5 |
+| `indigo_r4000` | IRIS Indigo | R4000 100 MHz | Entry, Express | 6.5 |
+| `indigo` | IRIS Indigo | R3000A 33 MHz | Entry, Express | 5.3 |
+| `pi4d35` | [Personal IRIS 4D/35](#personal-iris) | R3000A 36 MHz | Eclipse | 5.3 |
+| `pi4d25` | Personal IRIS 4D/25 | R2000A 20 MHz | Eclipse | 5.3 |
+| `pi4d20` | Personal IRIS 4D/20 | R2000A 12.5 MHz | Eclipse | 5.3 |
+
+The graphics families are Newport (XL8 and XL24), Express (GR2: XS to
+Extreme), Entry (LG1) and Eclipse (GR1, with its bitplane, Z buffer and
+Turbo options). [Machine details](#machine-details) gives the CPU and
+graphics choices of each machine and how to select them.
 
 The Indy with IRIX 6.5 is what is tested most.
 
@@ -113,12 +118,9 @@ LLVM 23 fails on a few upstream 0.289 files. MSVC builds are untested.
 - The Indy keyboard takes all keys. Scroll Lock toggles MAME's own hotkeys
   (Tab for the menu, F6/F7 to save/load state, Esc to quit). While they are
   on, the keys also reach the emulated keyboard.
-- The Indy's and Indigo2's graphics board is MAME's `-gio64_gfx` slot:
-  `xl24` (the 24-bit XL, the default) or `xl8` (the 8-bit XL8: 8 bit
-  planes, dithered RGB). Both run the desktop, IRIS GL and OpenGL. The
-  Indigo2 also takes `xz`, `elan` and `extreme` (see [Indigo2](#indigo2)). The
-  Indigos have the same slot with their own boards (see
-  [Indigo R3000](#indigo-r3000)). The Challenge S has no graphics board.
+- The graphics board is a slot, `-gio64_gfx`, on the Indy, Indigo2 and
+  Indigo, and a set of Machine Configuration options on the Personal IRIS:
+  see [Machine details](#machine-details).
 - On a monitor the same size as the emulated screen, `-nowindow` (full
   screen) is more practical than a window. Add `-nounevenstretch` so MAME
   scales only by whole numbers: the screen is then shown 1:1, unblurred,
@@ -195,7 +197,43 @@ only data lines.
 - On the Indy, `-wavwrite` records four channels: the analog output (left,
   right), then the AES digital output (left, right).
 
-### Challenge S console
+### Save states
+
+Save states work: F6 saves (pick a slot), F7 loads, and `-state SLOT` on
+the command line starts from one. A state holds the machine, not the disk:
+IRIX keeps writing to the CHD after the save, and loading the state over a
+disk that has moved on corrupts the filesystem. Keep the disk with the
+state: save, quit MAME, copy the CHD, and resume later from that copy
+(`-hard1 copy.chd -state 1`). States may not load after updating the
+fork.
+
+With `-autosave`, MAME saves the machine when you quit and loads it again
+the next time you start that machine without `-state`, so IRIX carries on
+where it was. The saved state belongs to the machine, not the disk: it is
+only safe if the disk isn't used in between (not booted without
+`-autosave`, not swapped for another image or an older copy).
+
+## Machine details
+
+### Indy and Challenge S
+
+CPU:
+
+| Name | CPU |
+|---|---|
+| `indy_4610` | R4600 100 MHz |
+| `indy_4613` | R4600 133 MHz |
+| `indy_5015` | R5000 150 MHz |
+| `challenge_s` | R5000SC 180 MHz |
+
+Graphics, chosen with `-gio64_gfx` (Indy only):
+
+| Option | Board |
+|---|---|
+| `xl24` | Newport XL, 24 bitplanes (the default) |
+| `xl8` | Newport XL8, 8 bitplanes, dithered RGB |
+
+Both boards run the desktop, IRIS GL and OpenGL.
 
 The Challenge S has no graphics board or keyboard: its console is serial
 port 1, MAME's `ioc2:rs232b` slot, at 9600 baud. Its default NVRAM already
@@ -212,6 +250,24 @@ Once IRIX is up you can also log in over the network.
 
 ### Indigo2
 
+CPU: R4400 150 MHz (`indigo2_4415`).
+
+Graphics, chosen with `-gio64_gfx`:
+
+| Option | Board |
+|---|---|
+| `xl24` | Newport XL, 24 bitplanes (the default) |
+| `xl8` | Newport XL8, 8 bitplanes, dithered RGB |
+| `xz` | Express XZ (GR5): 4 geometry engines, 24 bitplanes, Z buffer |
+| `elan` | Express Elan (GR3): 4 geometry engines, 24 bitplanes, Z buffer |
+| `extreme` | Express Extreme (GU1): 8 geometry engines, 2 raster engines, 24 bitplanes, Z buffer |
+
+- The Express boards need IRIX's Express software, which IRIX installs only
+  when such a board is in the machine: a disk made on the Indy or with XL
+  graphics has none.
+- The Express screen is 1280x1024 at 60 or 72 Hz (Machine Configuration);
+  other video formats run at the wrong rate.
+
 The Indigo2 boots the same IRIX 6.5 disk as the Indy: IRIX rebuilds its
 kernel for the Indigo2 on the first boot. It passes the same tests as the
 Indy. Its PROM keeps its settings in a serial EEPROM, which starts out with
@@ -222,59 +278,78 @@ that form; `setenv console d1`), then leave MAME normally so the EEPROM is
 saved. The machine has three RAM banks (Machine Configuration), 128 MB by
 default and up to 384 MB, and a second SCSI bus.
 
-Next to the XL boards, `-gio64_gfx` takes three Express (GR2) boards, all
-with 24 bitplanes and a Z buffer:
+### Indigo
+
+CPU:
+
+| Name | CPU |
+|---|---|
+| `indigo_r4400` | R4400 150 MHz |
+| `indigo_r4000` | R4000 100 MHz |
+| `indigo` | R3000A 33 MHz |
+
+Graphics, chosen with `-gio64_gfx` on all three:
 
 | Option | Board |
 |---|---|
-| `xz` | XZ (GR5): 4 geometry engines |
-| `elan` | Elan (GR3): 4 geometry engines |
-| `extreme` | Extreme (GU1): 8 geometry engines, 2 raster engines |
+| `lg1` | Entry (LG1): 8 bitplanes, 1024x768 (the default) |
+| `xs` | Express XS: 1 geometry engine, 8 bitplanes |
+| `xsz` | Express XS with Z buffer |
+| `xs24` | Express XS24: 1 geometry engine, 24 bitplanes |
+| `xs24z` | Express XS24 with Z buffer |
+| `xz` | Express XZ: 2 geometry engines, 24 bitplanes, Z buffer |
+| `elan` | Express Elan: 4 geometry engines, 24 bitplanes, Z buffer |
+| `extreme` | Express Extreme: 8 geometry engines, 2 raster engines, 24 bitplanes, Z buffer |
 
-They need IRIX's Express software, which IRIX installs only when such a
-board is in the machine: a disk made on the Indy or with XL graphics has
-none. The screen is 1280x1024 at 60 or 72 Hz (Machine Configuration); other
-video formats run at the wrong rate.
+- With `lg1`, `-nomaximize` opens the window at the board's 1024x768.
+- The Express (GR2) boards show 1280x1024 at 60 or 72 Hz (Machine
+  Configuration).
+- SGI sold the Extreme for the Indigo2, not for the Indigo.
+- IRIX installs only the software for the board that is in the machine, so
+  a disk installed with `lg1` has no driver for the Express boards and the
+  other way round. Use a disk for each, or install with the board you want
+  to use.
 
-### Indigo
+#### R4000 and R4400 Indigo
 
-The Indigo is an IP20 board and needs its own IRIX installation: the Indy
-and Indigo2 share one IRIX 6.5 disk (IP22 and IP24 are one kernel family,
-rebuilt for the machine at its first boot), which the IP20 can't run. IRIX
-6.5.22 is the last release that supports the IP20, and MAME runs its
-installer from the CD images as the hardware does. The ROM set
-(`indigo_r4400.zip` or `indigo_r4000.zip` with
+The R4000 and R4400 Indigo are the IP20 board, which needs its own IRIX
+installation: the Indy and Indigo2 share one IRIX 6.5 disk (IP22 and IP24
+are one kernel family, rebuilt for the machine at its first boot), which
+the IP20 can't run. IRIX 6.5.22 is the last release that supports the IP20,
+and MAME runs its installer from the CD images as the hardware does. The
+ROM set (`indigo_r4400.zip` or `indigo_r4000.zip` with
 `ip20prom.070-8116-005.bin`) goes in the ROM path, and the keyboard's
 `sgi_kbd.zip` too if you select the keyboard that runs its 8031 firmware
 (`-keyboard_port keyboard_8031`; the default keyboard needs no ROM). Both
 models run on the MIPS III recompiler (a build option,
 `MAME_SGI_IP20_R4000_INTERPRETER` in `src/mame/sgi/ip20.cpp`, selects
-MAME's separate R4000 interpreter instead). Its LG1 graphics show
-1024x768: with `-nomaximize` the window opens at that size. Audio, input
-and output, runs SGI's own DSP56001 microcode, as IRIX loads it. The AES
-digital audio input and output are not emulated. It has 128 MB of RAM by
-default and takes up to 384 MB (three banks of 4x32M) in Machine
-Configuration.
+MAME's separate R4000 interpreter instead). Audio, input and output, runs
+SGI's own DSP56001 microcode, as IRIX loads it. The AES digital audio input
+and output are not emulated. They have 128 MB of RAM by default and take up
+to 384 MB (three banks of 4x32M) in Machine Configuration.
 
-IRIS GL programs that draw flat-shaded polygons with the Z buffer on show
-them broken on this machine: each triangle comes out as a few rows running
-to the edge of the window, the rest missing. This is a bug in IRIX
-6.5.22's IRIS GL library for the LG1 (`/usr/gfx/arch/IP20LG1MC/libgl.so`
-and `IP20LG1MC32/libgl.so`), not in the emulation: the library's routine
-for these triangles stores two edge slopes and reads one of them back
-twice, so real hardware draws the same. IRIX 5.3's library for the board
-has it right. Gouraud shading, drawing without the Z buffer and OpenGL
-are not affected.
+Some things look like emulation bugs but come from IRIX 6.5.22's software
+for the Entry board, and should be the same on the real machine:
 
-### Indigo R3000
+- IRIS GL programs that draw flat-shaded polygons with the Z buffer on show
+  them broken: each triangle comes out as a few rows running to the edge of
+  the window, the rest missing. This is a bug in IRIX 6.5.22's IRIS GL
+  library for the LG1 (`/usr/gfx/arch/IP20LG1MC/libgl.so` and
+  `IP20LG1MC32/libgl.so`), not in the emulation: the library's routine for
+  these triangles stores two edge slopes and reads one of them back twice,
+  so real hardware draws the same. IRIX 5.3's library for the board has it
+  right. Gouraud shading, drawing without the Z buffer and OpenGL are not
+  affected.
 
-`indigo` is the first IRIS Indigo, the IP12 board: a 33 MHz R3000A with the
-same LG1 graphics (by default), audio, SCSI and Ethernet as the R4000/R4400 models and its
-own memory controller. It runs IRIX 5.3, installed from the IRIX 5.3 CD
-image; the R4x00 Indigos' IRIX 6.5 doesn't run on it. The ROM set is
-`indigo.zip` (`ip12prom.070-8088-xxx.u56`, PROM 4.0.1 Rev C, the default,
-and `ip12prom.070-8088-002.u56`, Rev D); `sgi_kbd.zip` is needed only for
-the keyboard that runs its 8031 firmware.
+#### R3000 Indigo
+
+`indigo` is the first IRIS Indigo, the IP12 board, with the same graphics
+boards, audio, SCSI and Ethernet as the R4x00 models and its own memory
+controller. It runs IRIX 5.3, installed from the IRIX 5.3 CD image; the
+R4x00 Indigos' IRIX 6.5 doesn't run on it. The ROM set is `indigo.zip`
+(`ip12prom.070-8088-xxx.u56`, PROM 4.0.1 Rev C, the default, and
+`ip12prom.070-8088-002.u56`, Rev D); `sgi_kbd.zip` is needed only for the
+keyboard that runs its 8031 firmware.
 
 To install, attach the CD image (`-cdrom`, SCSI ID 4) and from the PROM's
 Command Monitor start the CD's standalone shell and its disk utility to
@@ -300,46 +375,18 @@ no command to set. A new NVRAM starts with 08:00:69:12:34:58 (the PROM's
 other defaults: autoboot, console on the screen). For a serial console,
 `setenv console d` in the Command Monitor.
 
-The graphics board is chosen with `-gio64_gfx`, on the R4000 and R4400
-Indigo too:
-
-| Option | Board |
-|---|---|
-| `lg1` | entry graphics, 8 bitplanes, 1024x768 (the default) |
-| `xs` | XS: 1 geometry engine, 8 bitplanes |
-| `xsz` | XS with Z buffer |
-| `xs24` | XS24: 1 geometry engine, 24 bitplanes |
-| `xs24z` | XS24 with Z buffer |
-| `xz` | XZ: 2 geometry engines, 24 bitplanes, Z buffer |
-| `elan` | Elan: 4 geometry engines, 24 bitplanes, Z buffer |
-| `extreme` | Extreme: 8 geometry engines, 2 raster engines, 24 bitplanes, Z buffer |
-
-All but `lg1` are Express (GR2) boards at 1280x1024, at 60 or 72 Hz (Machine
-Configuration). SGI sold the Extreme for the Indigo2, not for the Indigo.
-
-IRIX installs only the software for the board that is in the machine, so a
-disk installed with `lg1` has no driver for the Express boards and the
-other way round. Use a disk for each, or install with the board you want to
-use.
-
 ### Personal IRIS
 
-The Personal IRIS 4D/35 (`pi4d35`) has the IP12 board of the R3000 Indigo,
-at 36 MHz, with GR1 graphics instead of LG1; the 4D/20 and 4D/25
-(`pi4d20`, `pi4d25`) have the older IP6 board (R2000A) with the same GR1.
-All three run IRIX 5.3, which needs the GR1 software and, on the 4D/20 and
-4D/25, the IP6 kernel. The ROM sets are `pi4d35.zip`
-(`ip12prom.070-8086-002.u61`, PROM 4.0.1 Rev C, the default;
-`ip12prom.002be.u61`, Rev D, and `ip12prom.070-8045-002.u61`, 4.0 Rev A)
-and `pi4d20.zip` (`070_8000_007_boot_0.h1c5` to `_3.h1e6`, also used by
-the 4D/25). PROM Rev D drives only LG1 and GR2 boards: with GR1 it can't
-open its console.
+CPU:
 
-The 4D/30 (`pi4d30`) is present too, but untested: no dump of its PROM is
-available, so it can't start.
+| Name | CPU |
+|---|---|
+| `pi4d35` | 4D/35, R3000A 36 MHz |
+| `pi4d25` | 4D/25, R2000A 20 MHz |
+| `pi4d20` | 4D/20, R2000A 12.5 MHz |
 
-GR1's options are in Machine Configuration, named as SGI sold them; change
-them before a cold boot:
+Graphics: Eclipse (GR1) on all three. Its options are in Machine
+Configuration, named as SGI sold them; change them before a cold boot:
 
 | Setting | Choices | Default |
 |---|---|---|
@@ -347,6 +394,18 @@ them before a cold boot:
 | Z Buffer (ZB3 option) | Yes / No | Yes |
 | Turbo (TG option) | Yes / No | No |
 | Cursor | single color (one Bt431) or two color (an owner modification) | single |
+
+The 4D/35 has the IP12 board of the R3000 Indigo, the 4D/25 and 4D/20 the
+older IP6 board. All three run IRIX 5.3, which needs the GR1 software and,
+on the 4D/20 and 4D/25, the IP6 kernel. The ROM sets are `pi4d35.zip`
+(`ip12prom.070-8086-002.u61`, PROM 4.0.1 Rev C, the default;
+`ip12prom.002be.u61`, Rev D, and `ip12prom.070-8045-002.u61`, 4.0 Rev A)
+and `pi4d20.zip` (`070_8000_007_boot_0.h1c5` to `_3.h1e6`, also used by the
+4D/25). PROM Rev D drives only LG1 and GR2 boards: with GR1 it can't open
+its console.
+
+The 4D/30 (`pi4d30`) is present too, but untested: no dump of its PROM is
+available, so it can't start.
 
 The geometry engine (GE5) runs SGI's microcode, as IRIX loads it, with its
 floating point unit; Turbo adds four TMS320C30 DSPs that take commands in
@@ -407,22 +466,6 @@ to label the disk and start the installer; in inst, `sh`, then
 `mkdir /mnt; mount -r /dev/dsk/dks0d6s7 /mnt; exit`, and `from /mnt/dist`,
 `go`. inst picks the IP6 kernel and the GR1 software. About 30 minutes on
 the 4D/35 and 70 on the 4D/20 with a fast host.
-
-### Save states
-
-Save states work: F6 saves (pick a slot), F7 loads, and `-state SLOT` on
-the command line starts from one. A state holds the machine, not the disk:
-IRIX keeps writing to the CHD after the save, and loading the state over a
-disk that has moved on corrupts the filesystem. Keep the disk with the
-state: save, quit MAME, copy the CHD, and resume later from that copy
-(`-hard1 copy.chd -state 1`). States may not load after updating the
-fork.
-
-With `-autosave`, MAME saves the machine when you quit and loads it again
-the next time you start that machine without `-state`, so IRIX carries on
-where it was. The saved state belongs to the machine, not the disk: it is
-only safe if the disk isn't used in between (not booted without
-`-autosave`, not swapped for another image or an older copy).
 
 ## Performance
 
