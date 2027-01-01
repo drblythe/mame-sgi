@@ -6,7 +6,7 @@ body:
     value: |
       ## Important: Read First
 
-      This repository is a fork of MAME 0.289 for the SGI Indy and Challenge S (see README-SGI.md). Issues are for reproducible problems in this fork, not for support requests or discussion.
+      This repository is a fork of MAME 0.289 for SGI workstations: the Indy, Challenge S, Indigo2, Indigo and Personal IRIS (see README-SGI.md). Issues are for reproducible problems in this fork, not for support requests or discussion.
 
       Before reporting an issue:
       * Please check that the problem happens with the latest `sgi-master`.
@@ -49,7 +49,7 @@ body:
   attributes:
     label: Emulated machine and software
     description: |
-      The machine short name, IRIX version and disk image (for example the IRIXNet prebuilt IRIX 6.5 CHD, or your own install), and any settings you changed in the Machine Configuration menu (RAM, Ethernet link speed, AES connection). Include the IRIX program involved, if any.
+      The machine short name (e.g. `indy_4610`, `indigo2_4415`, `indigo_r4400`, `pi4d35`), the graphics board if it isn't the default, IRIX version and disk image (for example the IRIXNet prebuilt IRIX 6.5 CHD, or your own install), and any settings you changed in the Machine Configuration menu (RAM, Ethernet link speed, AES connection). Include the IRIX program involved, if any.
     placeholder: |
       indy_4610, IRIX 6.5.22 (IRIXNet prebuilt CHD), 256 MB RAM, Ethernet Unlimited
       Program: /usr/sbin/apanel
@@ -80,7 +80,7 @@ body:
   attributes:
     label: Expected behaviour
     description: |
-      A concise description of what you expect should happen. If you have a real Indy or Challenge S, how it behaves there helps a lot.
+      A concise description of what you expect should happen. If you have the real machine, how it behaves there helps a lot.
   validations:
     required: true
 
