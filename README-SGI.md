@@ -514,7 +514,7 @@ over a boot; they don't add up to a single figure.
 Releases are tagged `mame0289-sgiNNN`, with built binaries for Linux
 x86-64, Linux ARM64 and Windows x64 on the repository's Releases page.
 What changed in each is in [CHANGES-SGI.md](CHANGES-SGI.md). Latest:
-`mame0289-sgi004` (2026-12-28).
+`mame0289-sgi005` (2027-01-01).
 
 ## Contact
 

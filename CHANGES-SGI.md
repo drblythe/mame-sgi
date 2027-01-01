@@ -5,7 +5,11 @@ on, then a counter. Newest first. Items collect under "Not yet released"
 until the next tag. Each release on GitHub has the same notes and the
 built binaries.
 
-## Not yet released
+## mame0289-sgi005 (2027-01-01)
+
+Express (GR2) graphics on the Indigos and the Indigo2, faster drawing on
+the Newport machines, and a mouse fix for the Indigos and the Personal
+IRIS.
 
 ### Added
 
